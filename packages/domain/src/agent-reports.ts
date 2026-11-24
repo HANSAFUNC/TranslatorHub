@@ -66,11 +66,15 @@ export interface AgentReportWriteInput {
   issues: readonly {
     kind: AgentIssueKind;
     tool: string;
-    error_code?: string;
+    // The three optional text fields admit `null` because the wire does: a caller that fills its JSON
+    // from a template emits `null` for what it is not filling in, and a type that only says `undefined`
+    // would make every one of those calls a lie about what actually arrives. `optionalText` below is
+    // where the two spellings become one.
+    error_code?: string | null;
     title: string;
     detail: string;
-    screen?: string;
-    severity?: string;
+    screen?: string | null;
+    severity?: string | null;
     input?: unknown;
     response?: unknown;
   }[];
@@ -357,8 +361,11 @@ export async function listAgentReports(
 export async function setAgentReportStatus(
   tenant: TenantPrisma,
   actor: ActorContext,
-  input: { fingerprint: string; status: AgentIssueStatusValue; note?: string },
+  input: { fingerprint: string; status: AgentIssueStatusValue; note?: string | null },
 ): Promise<{ updated: number }> {
+  // `note: null` is a caller saying "no note", the same as leaving it out — and it is how a tool that
+  // fills its JSON from a template always says it (see `optionalText`).
+  const note = optionalText(input.note);
   return withPlatformStaff(tenant, actor, async (tx) => {
     const updated = await tx.agentReportIssue.updateMany({
       where: { fingerprint: input.fingerprint },
@@ -367,7 +374,7 @@ export async function setAgentReportStatus(
         // A note is prose a person writes for the next reader, so it is scanned and cut like the rest
         // of the free text here — and it is SQL NULL, not `''`, when none was given, so that "no note"
         // and "an empty note" stay different answers.
-        resolvedNote: input.note === undefined ? null : clip(scanProse(input.note), AGENT_REPORT_DETAIL_MAX),
+        resolvedNote: note === undefined ? null : clip(scanProse(note), AGENT_REPORT_DETAIL_MAX),
       },
     });
     return { updated: updated.count };
@@ -513,7 +520,16 @@ async function resolveReport(
  */
 function collapseByFingerprint(issues: AgentReportWriteInput['issues']): PreparedIssue[] {
   const byFingerprint = new Map<string, PreparedIssue>();
-  for (const issue of issues) {
+  for (const wire of issues) {
+    // The one place the wire's optional text fields are folded to the single convention `undefined`,
+    // before anything reads them: the fingerprint hashes them and the row stores them, and neither
+    // should have to know that the caller may have spelled "not set" as `null`. See `optionalText`.
+    const issue: FoldedIssue = {
+      ...wire,
+      error_code: optionalText(wire.error_code),
+      screen: optionalText(wire.screen),
+      severity: optionalText(wire.severity),
+    };
     const fingerprint = fingerprintIssue(issue);
     const merged = byFingerprint.get(fingerprint);
     if (merged) {
@@ -525,8 +541,21 @@ function collapseByFingerprint(issues: AgentReportWriteInput['issues']): Prepare
   return [...byFingerprint.values()];
 }
 
+/**
+ * One wire-shaped issue after the fold: a field the caller did not set is `undefined`, never `null`.
+ *
+ * The split is the module's own. `AgentReportWriteInput` says what the wire may send, `null` included;
+ * this says what the code past the entrance works with, so that every read below is a plain
+ * `=== undefined` check rather than a decision about which spelling of "nothing" it got.
+ */
+type FoldedIssue = Omit<AgentReportWriteInput['issues'][number], 'error_code' | 'screen' | 'severity'> & {
+  error_code?: string;
+  screen?: string;
+  severity?: string;
+};
+
 /** One wire-shaped issue, mapped to the columns it is stored in. */
-function toRow(issue: AgentReportWriteInput['issues'][number], fingerprint: string): PreparedIssue['row'] {
+function toRow(issue: FoldedIssue, fingerprint: string): PreparedIssue['row'] {
   const evidence = prepareIssueEvidence(issue.input, issue.response);
   return {
     kind: STORED_KIND[issue.kind],
@@ -552,6 +581,27 @@ function toRow(issue: AgentReportWriteInput['issues'][number], fingerprint: stri
     evidenceReturn: evidence.response,
     fingerprint,
   };
+}
+
+/**
+ * An optional field the wire sent, with its JSON `null` read as "not set".
+ *
+ * A caller that fills its JSON from a template — which is what an Agent does — emits `null` for every
+ * optional field it is not filling in, so this is the ordinary shape of the input rather than a corner.
+ * This repository's types for those fields said `string | undefined`, and the `null` therefore arrived
+ * at code that only ever expected a string: `clip` asks for `text.length`, throws `TypeError`, and the
+ * whole report is lost over one unset optional field. So the two spellings of "nothing" are folded into
+ * one where the wire's fields enter this module, and `undefined` is the only convention from there on —
+ * every optional column writes SQL NULL for it.
+ *
+ * Folded once, at the entrance, rather than defensively inside `clip`: `clip` and `scanProse` keep one
+ * job each, and a `null` reaching them is a bug rather than a second input shape. Required fields
+ * (`summary`, `title`, `detail`, `tool`) are deliberately not folded — a `null` there is a caller
+ * sending a malformed report, which the tool's schema rejects by field name, not something to quietly
+ * store as empty text.
+ */
+function optionalText(value: string | null | undefined): string | undefined {
+  return value ?? undefined;
 }
 
 /**

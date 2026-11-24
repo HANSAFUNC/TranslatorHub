@@ -279,6 +279,21 @@ describe('agent reports', () => {
     expect(bareRow.severity!.length).toBeLessThanOrEqual(AGENT_REPORT_CODE_MAX);
     expect(bareRow.severity).toContain('…[truncated]');
 
+    // An optional field the wire sends as an explicit `null` is the same as one it left out. Agents
+    // emit `null` for what they are not filling in — that is the shape `report_session` actually meets,
+    // not a corner — and a `null` that reached `clip` would throw on `text.length` and take the whole
+    // report with it. So the call has to succeed and the columns have to come back NULL. `screen` rides
+    // along as the fourth optional text field on the wire.
+    const explicitNulls = await report({
+      sessionId: 's8',
+      issues: [issue({ title: '可选字段都是 null', error_code: null, severity: null, screen: null })],
+    });
+    expect(explicitNulls.recorded).toBe(1);
+    const explicitRow = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReportIssue.findUniqueOrThrow({ where: { id: explicitNulls.issues[0]!.id } }),
+    );
+    expect(explicitRow).toMatchObject({ errorCode: null, severity: null, screen: null });
+
     // The report row says who filed it. `writeAgentReport` reached over MCP is the common case, but
     // "common" is not "only": a report from an interactive actor says `user` instead of leaning on the
     // column's `mcp` default.
@@ -461,5 +476,14 @@ describe('agent reports', () => {
     expect(fixedNow[0]).toMatchObject({ occurrences: 4, openCount: 1, fixedCount: 3 });
     expect((await listReports({ status: 'wontfix' })).some((group) => group.fingerprint === fingerprint)).toBe(false);
     expect((await listReports({ kind: 'omission' })).some((group) => group.fingerprint === fingerprint)).toBe(false);
+
+    // Declining a group needs no note, and the wire says that with an explicit `null` rather than by
+    // leaving the field out: the call succeeds, and the note column is SQL NULL on every row it touched
+    // — the note the group had is gone, which is what "declined without a note" means.
+    const declined = await setAgentReportStatus(tenant, platformActor, { fingerprint, status: 'wontfix', note: null });
+    expect(declined.updated).toBe(4);
+    const declinedRows = await rowsFor(organizationA, fingerprint);
+    expect(declinedRows.map((row) => row.resolvedNote)).toEqual([null, null, null]);
+    expect(declinedRows.map((row) => row.status)).toEqual(['WONTFIX', 'WONTFIX', 'WONTFIX']);
   }, 60_000);
 });
