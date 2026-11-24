@@ -310,12 +310,16 @@ model AgentReportIssue {
 - [ ] **Step 2: 生成迁移并挂 RLS**
 
 ```bash
-pnpm --filter @localehub/database migrate:dev -- --create-only --name agent_reports
+# 注意：**不要**在 pnpm 后面加 `--`。字面的 `--` 会经 run-with-env 传下去、终止 prisma 的选项解析，
+# `--name` 不生效，prisma 就停在一个交互式 `? Enter a name for the new migration:` 提示上无限等待
+# （没有报错、库里也没有活动，看起来像卡住）。
+pnpm --filter @localehub/database migrate:dev --create-only --name agent_reports
 python3 scripts/append-rls.py packages/database/prisma/migrations/<上一步生成的目录>
 ```
 
 Expected：迁移目录里出现 `migration.sql`（含两张表的 `CREATE TABLE`）与追加的 `tenant_isolation` 策略；
-`grep -c tenant_isolation packages/database/prisma/migrations/<dir>/migration.sql` 输出 `2`。
+`grep -c 'CREATE POLICY' packages/database/prisma/migrations/<dir>/migration.sql` 输出 `2`
+（`grep -c tenant_isolation` 会是 `4`：`append-rls.py` 每张表都写 `DROP POLICY IF EXISTS` + `CREATE POLICY`）。
 
 - [ ] **Step 3: 应用迁移并生成客户端**
 
@@ -329,7 +333,8 @@ Expected：`migrate:deploy` 输出 `Applying migration ...`，无错误；`prism
 - [ ] **Step 4: 验证 RLS 真的生效（手工一次，结果写进提交信息）**
 
 ```bash
-docker exec localehub-postgres-1 psql -U localehub -d localehub -c "\d+ agent_report_issues" | grep -i policy
+docker exec localehub-postgres-1 psql -U postgres -d localehub -c "\d+ agent_report_issues" | grep -i policy
+# 容器里的超级用户是 postgres（不是 localehub，-U localehub 会报 role does not exist）
 ```
 
 Expected：列出 `tenant_isolation`，且 `USING (organization_id = current_organization_id() OR rls_bypassed())`。
