@@ -128,6 +128,170 @@ describe('the Remote MCP tool registry', () => {
       'translation_version_id',
     ]);
   });
+
+  /**
+   * The feedback loop: one tool every Agent calls at wrap-up, two the platform team calls back.
+   *
+   * They are pinned together because the loop only closes if all three hold. A report that cannot be
+   * filed never reaches anybody; a queue nobody can read or mark leaves the reports exactly where
+   * they were — in a table, unanswered. Each assertion below is one of the ways the loop breaks.
+   */
+  it('registers the feedback tools, and the write side is open to every authenticated token', () => {
+    expect(REMOTE_MCP_TOOLS).toContain('report_session');
+    expect(REMOTE_MCP_TOOLS).toContain('get_agent_reports');
+    expect(REMOTE_MCP_TOOLS).toContain('update_agent_report');
+
+    // The defining absence, and the reason this tool is in no other test in this file: every other
+    // write carries a scope, and a scope the default token lacks would keep the very Agent that hit
+    // the wall from reporting it — the loop would never ring. The organization comes from the token.
+    expect(REMOTE_MCP_TOOL_SCOPES.report_session).toBeUndefined();
+    // The two maintenance tools are gated on `actor.isPlatformAdmin` inside the handler rather than
+    // on a scope: the read crosses every tenant, and no organization-scoped value should grant that.
+    expect(REMOTE_MCP_TOOL_SCOPES.get_agent_reports).toBeUndefined();
+    expect(REMOTE_MCP_TOOL_SCOPES.update_agent_report).toBeUndefined();
+  });
+
+  it('takes a closing report with the summary required and the issue count capped', () => {
+    const schema = remoteToolSchemas.report_session;
+    const issue = { kind: 'ui', tool: 'upload_screen_mockup', title: '标记点落在画布外', detail: 'y=4.64 画到了画布外' };
+    const report = (over: Record<string, unknown>) =>
+      schema.safeParse({ summary: '收尾：导完 12 个 key，还剩 3 屏没传', ...over });
+
+    // A session that went fine still files: the summary is the part that is always written, and it is
+    // what gives the issues of the next report their context.
+    expect(report({}).success).toBe(true);
+    expect(report({ issues: [] }).success).toBe(true);
+    expect(report({ issues: [issue] }).success).toBe(true);
+    // Without a summary it is not a report.
+    expect(schema.safeParse({ issues: [issue] }).success).toBe(false);
+    expect(report({ summary: '' }).success).toBe(false);
+    // 21 issues is a runaway caller, not a bigger report. The domain refuses the same count, and this
+    // says so by field name before the call travels anywhere to find out.
+    expect(report({ issues: Array.from({ length: 20 }, () => issue) }).success).toBe(true);
+    expect(report({ issues: Array.from({ length: 21 }, () => issue) }).success).toBe(false);
+    // The fields that define an issue are required one by one; a missing one is refused where it is.
+    for (const missing of ['kind', 'tool', 'title', 'detail'] as const) {
+      expect(report({ issues: [{ ...issue, [missing]: undefined }] }).success, missing).toBe(false);
+    }
+  });
+
+  it('closes the two enums an Agent chooses from, and takes null for what it did not set', () => {
+    const schema = remoteToolSchemas.report_session;
+    const issue = (over: Record<string, unknown>) =>
+      schema.safeParse({ summary: '收尾', issues: [{ kind: 'ui', tool: 't', title: 'x', detail: 'y', ...over }] });
+
+    for (const kind of ['ui', 'omission']) expect(issue({ kind }).success, kind).toBe(true);
+    // The wire is lowercase and the column is not; `'UI'` arriving here would be the column's spelling.
+    for (const kind of ['UI', 'omission ', 'other']) expect(issue({ kind }).success, kind).toBe(false);
+
+    for (const severity of ['blocker', 'friction', 'nit']) expect(issue({ severity }).success, severity).toBe(true);
+    // The domain lent `severity` a length constant only because no severity type existed there; this is
+    // the layer where it is a closed set, so free text stops here rather than being stored as prose.
+    expect(issue({ severity: 'critical' }).success).toBe(false);
+    expect(issue({ severity: 'blocker ' }).success).toBe(false);
+
+    // An Agent filling its JSON from a template emits `null` for everything it is not filling in. The
+    // domain folds those to absent already, so a schema that refused them would be the one place a
+    // whole report is lost — over a field the caller never meant to set.
+    expect(
+      schema.safeParse({
+        summary: '收尾',
+        project_id: null,
+        session_id: null,
+        issues: [
+          {
+            kind: 'omission',
+            tool: 'import_translations',
+            title: 'x',
+            detail: 'y',
+            error_code: null,
+            screen: null,
+            severity: null,
+            input: null,
+            response: null,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('filters the maintenance read and lets triage set only the three statuses', () => {
+    const read = remoteToolSchemas.get_agent_reports;
+    expect(read.safeParse({}).success).toBe(true);
+    expect(read.safeParse({ status: 'open', kind: 'ui', limit: 20 }).success).toBe(true);
+    // `null` from a template means "the default", not a malformed filter.
+    expect(read.safeParse({ status: null, kind: null, limit: null }).success).toBe(true);
+    expect(read.safeParse({ status: 'closed' }).success).toBe(false);
+    expect(read.safeParse({ kind: 'UI' }).success).toBe(false);
+
+    const triage = remoteToolSchemas.update_agent_report;
+    const set = (status: string) => triage.safeParse({ fingerprint: 'a'.repeat(32), status });
+    for (const status of ['open', 'fixed', 'wontfix']) expect(set(status).success, status).toBe(true);
+    for (const status of ['FIXED', 'done', '']) expect(set(status).success, status).toBe(false);
+    // The fingerprint is the whole address of the change: without it there is no group to move.
+    expect(triage.safeParse({ status: 'fixed' }).success).toBe(false);
+    expect(triage.safeParse({ fingerprint: 'a'.repeat(32), status: 'fixed', note: null }).success).toBe(true);
+  });
+
+  it('names the fields of the three feedback tools', () => {
+    // Pinned like `mark_applied` above: a field added here is a field every caller grows, and one
+    // dropped is a capability the tool silently stops having.
+    expect(Object.keys(remoteToolSchemas.report_session.shape).sort()).toEqual([
+      'issues',
+      'project_id',
+      'session_id',
+      'summary',
+    ]);
+    expect(Object.keys(remoteToolSchemas.get_agent_reports.shape).sort()).toEqual(['kind', 'limit', 'status']);
+    expect(Object.keys(remoteToolSchemas.update_agent_report.shape).sort()).toEqual(['fingerprint', 'note', 'status']);
+  });
+
+  it('tells an Agent when to file a report, what belongs in one, and what does not', () => {
+    // The description is the deliverable: it is what an Agent reads before deciding whether this call
+    // is part of its job, so the sentences it has to contain are pinned here rather than trusted.
+    const description = remoteToolSchemas.report_session.description ?? '';
+
+    // Who is reading. An Agent's transcript is normally written for the person it worked for, and a
+    // report written for that reader is one the maintenance side cannot act on.
+    expect(description).toContain('给平台的反馈通道');
+    expect(description).toContain('不是给用户');
+    // When: every wrap-up, including the ones that went fine — the summary is half the contract.
+    expect(description).toContain('收尾');
+    expect(description).toContain('即使一切顺利');
+    // What, in the words an Agent recognises its own problem in.
+    expect(description).toContain('UI 问题');
+    expect(description).toContain('遗漏');
+    expect(description).toContain('界面还原不对');
+    expect(description).toContain('该传的屏没传');
+    expect(description).toContain('该导的 key 没导');
+    // What not: the two kinds of report that would fill the queue with work the platform cannot do.
+    expect(description).toContain('不要报');
+    expect(description).toContain('用户的业务问题');
+    expect(description).toContain('别的产品的 bug');
+    // The evidence, which is the difference between a fixable report and a complaint.
+    expect(description).toContain('原始输入');
+    expect(description).toContain('平台的返回');
+    // The optional project, said out loud, so a caller with no project still files.
+    expect(description).toContain('project_id');
+  });
+
+  it('says the maintenance tools are platform-side, grouped by fingerprint, and group-wide', () => {
+    const read = remoteToolSchemas.get_agent_reports.description ?? '';
+    expect(read).toContain('只对平台侧开放');
+    // Grouping and recurrence are why the read is usable at all: ten reports of one wall is a line.
+    expect(read).toContain('指纹');
+    expect(read).toContain('出现次数');
+    // The count a maintenance agent works from is in each field's own description, not only here.
+    expect(remoteToolSchemas.get_agent_reports.shape.status.description).toContain('默认');
+    expect(remoteToolSchemas.update_agent_report.shape.fingerprint.description).toContain('指纹');
+
+    const triage = remoteToolSchemas.update_agent_report.description ?? '';
+    expect(triage).toContain('只对平台侧开放');
+    // The surprise this sentence exists to prevent: the change lands in every organization, not only in
+    // the one whose report the reader happened to open.
+    expect(triage).toContain('所有组织');
+    expect(triage).toContain('整个指纹');
+  });
 });
 
 /**

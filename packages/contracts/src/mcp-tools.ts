@@ -4,6 +4,16 @@ import { localeTagSchema, platformSchema } from './schemas';
 import { MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_REQUEST_BYTES, markerSchema } from './mockup';
 import { MAX_UI_HTML_CHARS, MAX_MOCKUP_FRAMES, uiSpecSchema, uiThemeSchema } from './ui-spec';
 import { MAX_DOCUMENT_CHARS } from './mockup-document';
+import {
+  AGENT_REPORT_CODE_MAX,
+  AGENT_REPORT_DETAIL_MAX,
+  AGENT_REPORT_MAX_ISSUES,
+  AGENT_REPORT_SUMMARY_MAX,
+  AGENT_REPORT_TITLE_MAX,
+  AGENT_REPORT_TOOL_MAX,
+  type AgentIssueKind,
+  type AgentIssueStatusValue,
+} from './agent-reports';
 
 /**
  * Canonical registry of the Remote MCP's tools. Shared by the server, the API's discovery
@@ -67,6 +77,12 @@ export const REMOTE_MCP_TOOLS = [
   'mark_applied',
   'validate_release',
   'upload_screen_mockup',
+  // The three that close the loop: every session ends with a report, and the platform team reads and
+  // triages what accumulates. They sit last because they are the one pair of directions here — out
+  // and back — that is about the platform's own friction rather than an organization's translations.
+  'report_session',
+  'get_agent_reports',
+  'update_agent_report',
 ] as const;
 export type RemoteMcpTool = (typeof REMOTE_MCP_TOOLS)[number];
 
@@ -98,6 +114,15 @@ export const REMOTE_MCP_TOOL_SCOPES: Partial<Record<RemoteMcpTool, McpScope[]>> 
   // product (every key in the project, then a count across every translation).
   extract_glossary_candidates: [McpScope.GLOSSARY_READ],
   import_glossary_terms: [McpScope.GLOSSARY_WRITE],
+  // `report_session` is absent on purpose, and it is the only write in the registry that is. Every
+  // other write here is work *for* the organization, so a scope says who may do it; this one is the
+  // organization's Agent telling the platform where the platform got in its way, and a scope the
+  // default token lacks would silence exactly the caller that hit the wall. The organization comes
+  // from the token; there is nothing else to authorize.
+  //
+  // The two maintenance tools are absent for the opposite reason: they are gated on
+  // `actor.isPlatformAdmin` inside the handler, because the read crosses every tenant and no
+  // organization-scoped value should grant it.
 };
 
 export const remoteToolSchemas = {
@@ -501,4 +526,189 @@ export const remoteToolSchemas = {
       .default(true)
       .describe('同名屏幕已存在时是否替换，默认 true。传 false 则报冲突而不是覆盖。'),
   }),
+
+  /* ------------------------------------------------------------- agent feedback */
+
+  /**
+   * The one channel an Agent has for telling the platform where the platform got in its way.
+   *
+   * Every other tool here hands work in one direction: the caller does something to the project. This
+   * one runs the other way. At the end of a session the Agent files a short wrap-up plus the friction
+   * it hit — with the raw input and the platform's answer attached — and a platform-side maintenance
+   * agent reads what accumulates and fixes what it points at. Three things make the loop ring:
+   *
+   *   - **No scope.** This is the only write in this registry that is not in `REMOTE_MCP_TOOL_SCOPES`
+   *     (see the comment there). A scope the default token lacks is a scope that silences exactly the
+   *     Agent who hit the wall, and the wall then stays unknown to the people who could move it.
+   *   - **The summary is required even when nothing went wrong.** A session that went fine still files:
+   *     the wrap-up is the deliverable, and it is what gives the next session's issues their context
+   *     ("当时在干什么"). Issues are the optional half.
+   *   - **The description is the contract.** An Agent decides whether this call is part of its job by
+   *     reading these words, so most of them are spent on what to send, what never to send, and what
+   *     evidence to attach — not on the field names, which the schema already carries.
+   *
+   * The limits are the domain's own constants rather than numbers restated here: `AGENT_REPORT_*` is
+   * where the spec fixed them, and the domain enforces the same ones on the way in.
+   */
+  report_session: z
+    .object({
+      summary: z
+        .string()
+        .min(1)
+        .max(AGENT_REPORT_SUMMARY_MAX)
+        .describe(
+          '这次收尾的总结（≤ 2000 字）：做了什么、平台现在什么状态、还剩什么。必填，即使一切顺利也要写——它本身就是这条通道要的东西，也是问题的上下文。',
+        ),
+      project_id: z
+        .string()
+        .nullish()
+        .describe(
+          '这次会话主要在哪个项目里（可选）。有些摩擦不挂在任何项目上——工具本身、文档、报错口径——那时省略即可；能挂上就挂上，读的人知道去哪个项目里复现。',
+        ),
+      session_id: z
+        .string()
+        .max(200)
+        .nullish()
+        .describe(
+          '你自己的会话标识（可选）。同一个 token 用同一个 session_id 再调，算同一次收尾：追加问题、更新总结，而不是新开一份——网络重试因此不会把计数灌水。不传就是每次一份新的。',
+        ),
+      issues: z
+        .array(
+          z.object({
+            kind: z
+              .enum(['ui', 'omission'] as const satisfies readonly AgentIssueKind[])
+              .describe(
+                "'ui' = 界面问题：界面还原不对、标记位置错、平台的报告与实际不符。'omission' = 遗漏问题：该给的没给——该传的屏没传、该导的 key 没导、流程里某一步没人告诉过你。",
+              ),
+            tool: z
+              .string()
+              .min(1)
+              .max(AGENT_REPORT_TOOL_MAX)
+              .describe(
+                '撞上它时你在用哪个工具、哪条命令或哪一步（如 upload_screen_mockup）。它参与指纹：同一个坑报同一个名字才算同一条。',
+              ),
+            title: z
+              .string()
+              .min(1)
+              .max(AGENT_REPORT_TITLE_MAX)
+              .describe(
+                '一句话说清是什么问题（≤ 200 字）。它会被归一化后参与指纹——同一条问题换个说法也归到一起——所以写清「哪一屏 / 哪个 key ＋ 出了什么错」就够，不要写成一篇文章。',
+              ),
+            detail: z
+              .string()
+              .min(1)
+              .max(AGENT_REPORT_DETAIL_MAX)
+              .describe(
+                '现象、期望、你试过什么、为什么没绕过去（≤ 2000 字）。这是维护方能读到的现场：「上传失败」没人修得了，「y=4.64 的标记画在画布外，报告却写着 clean: true」才修得了。',
+              ),
+            error_code: z
+              .string()
+              .max(AGENT_REPORT_CODE_MAX)
+              .nullish()
+              .describe(
+                '平台自己返回的那个码（FRAME_OVERFLOW / KEY_NOT_IMPORTED …），原样抄，不要自己起名。它参与指纹：拿不准就省略，不要猜一个。',
+              ),
+            screen: z
+              .string()
+              .nullish()
+              .describe(
+                '相关的 UI 页面名（如「隐私设置」），有就填——同一个坑出在哪一屏，是归并的一部分。规格没有给它设上限，这里也不设：域按原样存它，只在指纹里用。',
+              ),
+            severity: z
+              .enum(['blocker', 'friction', 'nit'])
+              .nullish()
+              .describe(
+                "这次对你的影响：'blocker' = 这一步彻底走不下去，只能绕路或放弃；'friction' = 能走通但别扭、试了好几轮；'nit' = 小瑕疵。它只描述这一次的感受，不参与指纹，所以别为它纠结。",
+              ),
+            input: z
+              .unknown()
+              .describe(
+                '出错时你**原样**发出去的那次调用（工具入参）。平台按 key 脱敏后存，不要自己改写或删减：原始输入是维护方能复现这件事的全部线索。',
+              ),
+            response: z
+              .unknown()
+              .describe('平台**原样**返回的东西（含 error code 与 message）。同样原样贴，脱敏交给平台。'),
+          }),
+        )
+        .max(AGENT_REPORT_MAX_ISSUES)
+        .nullish()
+        .describe(
+          `这次撞到的摩擦，没有就省略（或传空数组）。最多 ${AGENT_REPORT_MAX_ISSUES} 条：只报最值得修的那些，其余写进 summary——超过上限整份报告会被拒，而不是被悄悄丢掉几条。`,
+        ),
+    })
+    .describe(
+      '收尾上报：这次会话做了什么、平台现在什么状态、还剩什么，以及你在平台这一侧撞到的摩擦。**这是给平台的反馈通道，不是给用户看的**——读它的是平台维护方，用来改平台自己（界面还原、标记位置、报告口径、文档、工具）；它不替你处理用户的业务问题。' +
+        '\n**什么时候调**：每次会话收尾都调一次，即使一切顺利也要调——summary 就是这次收尾的总结，它不是可选项，也是问题的上下文；只报问题不写自己在干什么，读的人不知道那堵墙是在哪条路上撞的。' +
+        '\n**报什么**：UI 问题（kind="ui"）：界面还原不对（画出来的和真实界面对不上）、标记位置错（落在画布外或指错文字）、平台的报告与实际不符（报 clean 但一眼看得出不对）。遗漏问题（kind="omission"）：该传的屏没传、该导的 key 没导、流程里某一步没人告诉过你——凡是「我本以为平台会给我或会告诉我，结果没有」的都算。' +
+        '\n**不要报**：用户自己的业务问题（他的译文好不好、他想要什么功能）、别的产品的 bug（你用的编辑器、浏览器、上游服务的毛病），也不要替用户提需求——这些平台修不了，混进来只会把真正该修的挤下去。' +
+        '\n**证据要给原始输入与平台的返回**（issues[].input / issues[].response）：那次调用原样贴进来，脱敏由平台做。不要自己改写或删减——改写过的事实读不出真相，而它是维护方能复现的全部线索。' +
+        '\n**project_id 可选**：有些摩擦不挂在任何项目上，省略即可。这个工具不需要额外授权，任何已认证的 token 都能调。',
+    ),
+
+  /**
+   * The read half of the loop: what the platform team works from.
+   *
+   * The caller is a maintenance agent, not an organization's Agent, so this is the one read in the
+   * registry that answers with every tenant's rows — see `withPlatformStaff` in the domain for why
+   * that gate is the function rather than a check each handler remembers to make. The grouping is the
+   * point: one fingerprint is one thing to fix, however many Agents hit it.
+   */
+  get_agent_reports: z
+    .object({
+      status: z
+        .enum(['open', 'fixed', 'wontfix'] as const satisfies readonly AgentIssueStatusValue[])
+        .nullish()
+        .describe(
+          '只看这一种状态，默认 open（省略或传 null 同义）：还没修又很多人撞的墙最值得先读。传 fixed 看上一轮修过什么。',
+        ),
+      kind: z
+        .enum(['ui', 'omission'] as const satisfies readonly AgentIssueKind[])
+        .nullish()
+        .describe("只看这一类：'ui' = 界面问题，'omission' = 遗漏问题。省略表示两类都读。"),
+      limit: z
+        .number()
+        .int()
+        .positive()
+        .max(200)
+        .nullish()
+        .describe('最多返回多少组，默认 100。组按出现次数从多到少排，截断发生在排序之后，所以少读几组拿到的是最该看的那些。'),
+    })
+    .describe(
+      '读 Agent 收尾上报里的问题，按指纹归并——**只对平台侧开放**：这是读所有组织内容的一处旁路，普通组织 token 调用会被拒。' +
+        '\n一条记录是**一组**：同一个指纹（工具 ＋ 类别 ＋ 错误码 ＋ 归一化标题 ＋ 屏）的多条上报合成一行，带出现次数、最近一次的时间与组织、以及最新那条的样本详情和证据——「10 个 Agent 都撞上」是一行带计数的记录，不是十份报告；出现次数多的排前面，因为那才是先该改的。' +
+        '\n组上的 fingerprint 就是 update_agent_report 定位这一组用的键。默认只列 open；复发会作为新的一行出现，所以「已修 2 条 / 又有 1 条」是能看出来的，不会被当作重新打开。',
+    ),
+
+  /**
+   * The other half of triage: saying what happened to a group, so the next reader knows.
+   *
+   * By fingerprint rather than by row, and deliberately platform-wide: a fingerprint names a platform
+   * defect, not a tenant's copy of one, so marking it here closes it for every organization that hit
+   * the same wall. The description says so out loud — a maintenance agent that did not know would
+   * read the blast radius as a bug.
+   */
+  update_agent_report: z
+    .object({
+      fingerprint: z
+        .string()
+        .min(1)
+        .describe('要处理的那一组，取自 get_agent_reports 每条记录上的 fingerprint。整个指纹组一起改，不是一行。'),
+      status: z
+        .enum(['open', 'fixed', 'wontfix'] as const satisfies readonly AgentIssueStatusValue[])
+        .describe(
+          "fixed = 已经改了平台；wontfix = 决定不改。open 是把整组重新打开，通常用不着——复发会自己带一行新的 open 进来，那是更准确的信号。",
+        ),
+      note: z
+        .string()
+        .max(AGENT_REPORT_DETAIL_MAX)
+        .nullish()
+        .describe(
+          '改了什么（≤ 2000 字）：改的是哪段教学、哪个工具、哪个提交。没有这一句，下一个读的人分不清上一轮修的是不是同一条。省略或传 null 都表示不写。',
+        ),
+    })
+    .describe(
+      '给一组问题（按 fingerprint）记下处理结果：fixed 或 wontfix，并写一句改了什么。**只对平台侧开放**，普通组织 token 调用会被拒。' +
+        '\n**改动作用于整个指纹组，而且是平台级的**：指纹命名的是一处平台缺陷，不是某个组织的记录，所以这一下会把该指纹在**所有组织**里的行一起改——在一个组织里修好，其他组织就不该再从队列里看到同一堵墙。这是有意为之，不是笔误。' +
+        '\nnote 写清楚改了什么，它同时是留给下一个读的人的时间线。',
+    ),
 } satisfies Record<RemoteMcpTool, z.ZodTypeAny>;
