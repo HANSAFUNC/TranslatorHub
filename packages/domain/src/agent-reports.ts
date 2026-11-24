@@ -13,24 +13,28 @@ import {
   LocaleHubError,
   fingerprintIssue,
   type AgentIssueKind,
+  type AgentIssueStatusValue,
 } from '@localehub/contracts';
 import { prepareEvidence, scanForSecrets } from './redact';
 
 /**
- * Agent feedback, the write half: what `report_session` puts in the database.
+ * Agent feedback: the half `report_session` writes, and the half platform staff triage from.
  *
  * An Agent's session ends with one call — a summary and 0..n issues, each carrying the raw tool input
  * and the platform's answer. This module turns that into rows in `agent_reports` and
- * `agent_report_issues`. Four things are worth knowing before reading it:
+ * `agent_report_issues`, and reads those rows back as one line per fingerprint. Six things are worth
+ * knowing before reading it:
  *
  *   - **The wire and the columns disagree on purpose, and this is where they meet.** The caller sends
  *     `error_code`, `sessionId` and a lowercase `'ui'`; the columns are `errorCode`, `sessionId` and
  *     `UI`. The mapping happens here and nowhere else, so no snake_case reaches a Prisma call and no
- *     `'ui'` reaches an enum column.
+ *     `'ui'` reaches an enum column — in either direction: what a read hands back speaks the wire
+ *     again.
  *   - **Everything the Agent wrote is scrubbed before it is stored, prose included.** The evidence goes
- *     through `prepareEvidence` (both layers, then a byte budget); `summary`, `title` and `detail` get
- *     the same value-level scan, because free text is exactly where a token comes back at us. A report
- *     that leaks a credential is worse than one that keeps "[redacted]" where the words were.
+ *     through `prepareEvidence` (both layers, then a byte budget); `summary`, `title`, `detail` and
+ *     `severity` get the same value-level scan, because free text is exactly where a token comes back
+ *     at us. A report that leaks a credential is worse than one that keeps "[redacted]" where the
+ *     words were.
  *   - **Nothing is refused for being long, except a runaway issue count.** Field limits cut and mark
  *     (`clip`) rather than reject: the report is the deliverable, and losing it to a long field is the
  *     failure this feature exists to prevent. More than `AGENT_REPORT_MAX_ISSUES` issues is the one
@@ -40,12 +44,21 @@ import { prepareEvidence, scanForSecrets } from './redact';
  *     fingerprint already existed in the organization *before* this call — triage's "how many Agents
  *     hit this wall?"; `occurrences` is how many issues *this call* collapsed into the row it wrote. One
  *     counter would make a retry look like a new discovery, or a new discovery look like a retry.
+ *   - **Cross-organization reading happens in one function.** `withPlatformStaff` is the only caller of
+ *     `withoutTenantScope` here, and the only thing standing between an ordinary token and every
+ *     tenant's rows; its own comment explains why that check cannot live in the callers.
+ *   - **No answer to a blocked Agent is a dead end until somebody reads it.** The read half exists so
+ *     that "10 个 Agent 都撞上" is one line with a count, not ten reports — and so that a fix is
+ *     recorded against the fingerprint, which is what tells the next reader whether this is the same
+ *     wall as last time.
  */
 
 /** What the MCP tool hands the domain, in the tool's own (wire) shape. */
 export interface AgentReportWriteInput {
   organizationId: string;
   actorId: string | null;
+  /** Who is filing: the actor's own kind, because `agent_reports.actor_type` has a default, not a fact. */
+  actorType: 'user' | 'mcp' | 'system';
   mcpClientId: string | null;
   sessionId: string | null;
   projectId: string | null;
@@ -70,8 +83,21 @@ export interface AgentReportWriteResult {
   issues: { id: string; kind: AgentIssueKind; fingerprint: string; occurrences: number; seenBefore: number }[];
 }
 
-/** The wire speaks lowercase, the enum column speaks uppercase. */
+/** The wire speaks lowercase, the enum column speaks uppercase — here and back again. */
 const STORED_KIND: Record<AgentIssueKind, 'UI' | 'OMISSION'> = { ui: 'UI', omission: 'OMISSION' };
+const WIRE_KIND: Record<'UI' | 'OMISSION', AgentIssueKind> = { UI: 'ui', OMISSION: 'omission' };
+
+/** The same disagreement on `status`, written out for both directions. */
+const STORED_STATUS: Record<AgentIssueStatusValue, 'OPEN' | 'FIXED' | 'WONTFIX'> = {
+  open: 'OPEN',
+  fixed: 'FIXED',
+  wontfix: 'WONTFIX',
+};
+const WIRE_STATUS: Record<'OPEN' | 'FIXED' | 'WONTFIX', AgentIssueStatusValue> = {
+  OPEN: 'open',
+  FIXED: 'fixed',
+  WONTFIX: 'wontfix',
+};
 
 /** A value the nullable `Json` columns accept: the prepared evidence, or SQL NULL. */
 type StoredEvidence = Prisma.InputJsonValue | typeof Prisma.DbNull;
@@ -103,7 +129,7 @@ export async function recordAgentReport(
   input: AgentReportWriteInput,
   tx: Prisma.TransactionClient,
 ): Promise<AgentReportWriteResult> {
-  const { organizationId, actorId, mcpClientId, sessionId, projectId } = input;
+  const { organizationId, actorId, actorType, mcpClientId, sessionId, projectId } = input;
 
   // The one thing this path refuses. A report that arrives with 30 issues is a runaway caller, and
   // silently keeping 20 of them would hide exactly what the Agent went out of its way to say.
@@ -136,6 +162,7 @@ export async function recordAgentReport(
   const report = await resolveReport(tx, {
     organizationId,
     actorId,
+    actorType,
     mcpClientId,
     sessionId,
     projectId,
@@ -178,11 +205,15 @@ export async function recordAgentReport(
  * The transaction is opened here, and with the bulk budget: the row count is the caller's to choose
  * (up to `AGENT_REPORT_MAX_ISSUES` issues, one row each), which is the same reason every other
  * caller-bounded write in this repository takes the bulk path.
+ *
+ * `actorType` is the actor's `kind` rather than its optional `actorType`: the column tells a reader who
+ * filed the report, and a field that can be missing would leave the column's `'mcp'` default answering
+ * for a caller that was never an MCP client.
  */
 export async function writeAgentReport(
   tenant: TenantPrisma,
   actor: ActorContext,
-  input: Omit<AgentReportWriteInput, 'organizationId' | 'actorId' | 'mcpClientId'>,
+  input: Omit<AgentReportWriteInput, 'organizationId' | 'actorId' | 'actorType' | 'mcpClientId'>,
 ): Promise<AgentReportWriteResult> {
   return tenant.withOrganizationBulk(actor.organizationId, (tx) =>
     recordAgentReport(
@@ -190,11 +221,231 @@ export async function writeAgentReport(
         ...input,
         organizationId: actor.organizationId,
         actorId: actor.userId,
+        actorType: actor.kind,
         mcpClientId: actor.mcpClientId ?? null,
       },
       tx,
     ),
   );
+}
+
+/* ------------------------------------------------------------------------ read & triage */
+
+/** One fingerprint as triage sees it: the rows behind it collapsed into the single line to work from. */
+export interface AgentReportListItem {
+  fingerprint: string;
+  kind: AgentIssueKind;
+  tool: string;
+  errorCode: string | null;
+  title: string;
+  screen: string | null;
+  /**
+   * Where the group was last seen, and in which project — context for the sample below rather than an
+   * ownership claim. A fingerprint is shared by every organization that hit the same wall, and the fix
+   * this read leads to is a fix to the platform, not to one tenant's copy of the report.
+   */
+  organizationId: string;
+  projectId: string | null;
+  /** Sightings summed over the group's rows: each row counts the wire issues it collapsed itself. */
+  occurrences: number;
+  openCount: number;
+  fixedCount: number;
+  lastSeenAt: Date;
+  /** The newest sighting's words, with that same sighting's evidence behind them. */
+  sampleDetail: string;
+  evidenceInput: unknown;
+  evidenceReturn: unknown;
+}
+
+/** What a maintenance read narrows to. `status` defaults to `open`; nothing else is filtered out. */
+export interface AgentReportFilters {
+  status?: AgentIssueStatusValue;
+  kind?: AgentIssueKind;
+  limit?: number;
+}
+
+/**
+ * How many groups one read returns when the caller names no limit.
+ *
+ * A bound rather than a page: the MCP tool's schema states its own ceiling, and this is what a caller
+ * that asks for nothing gets — enough to see the shape of the backlog, without a payload that grows
+ * with every Agent that ever ran.
+ */
+const DEFAULT_LIST_LIMIT = 100;
+
+/**
+ * Run a maintenance read the way the platform team runs it: every organization's rows, one transaction.
+ *
+ * This is the only place in the domain that calls `withoutTenantScope`, and the only reason the check
+ * below sits here rather than in each caller. That bypass is a session setting — `SET LOCAL
+ * app.bypass_rls = on` — and PostgreSQL asks nothing about who sets it: the policy is
+ * `organization_id = current_organization_id() OR rls_bypassed()`, and the flag *is* `rls_bypassed()`.
+ * A connection that sets it reads every tenant's rows, and the database will not stop it. So the gate
+ * cannot be "a check the tool ought to remember to make": it is this function, and a caller inherits it
+ * by having nowhere else to go.
+ *
+ * `isPlatformAdmin !== true` rather than a truthiness test, because the flag is absent on nearly every
+ * actor and `undefined` has to mean no. An organization role is deliberately not enough: the caller
+ * belonging to *one* organization says nothing about the others this read crosses.
+ */
+export async function withPlatformStaff<T>(
+  tenant: TenantPrisma,
+  actor: ActorContext,
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  if (actor.isPlatformAdmin !== true) {
+    throw new LocaleHubError(
+      // A platform-admin gate is this repository's `ROLE_INSUFFICIENT` + 403 — the API's own
+      // `system/queues` gate reads the same flag and answers the same way — and there is no separate
+      // "forbidden" code in `@localehub/contracts` to reach for.
+      ErrorCode.ROLE_INSUFFICIENT,
+      '只有平台侧能读所有组织的反馈',
+      403,
+    );
+  }
+  return tenant.withoutTenantScope(fn);
+}
+
+/**
+ * The maintenance read: every organization's agent reports, one line per fingerprint.
+ *
+ * Grouping happens in memory over the rows of one `kind`, because the groups are what is small and the
+ * queries are not: a `groupBy` would still need a second pass for the sample row and its evidence, and
+ * the counts that matter (open vs fixed, plus `wontfix` as a filter) are per group rather than per
+ * status. The read is deliberately not row-limited — a `take` on rows would silently shrink the
+ * counters that are the whole point of the read — so `limit` bounds groups after the fact.
+ */
+export async function listAgentReports(
+  tenant: TenantPrisma,
+  actor: ActorContext,
+  filters: AgentReportFilters,
+): Promise<AgentReportListItem[]> {
+  // "Default only open" is the useful default and not a filter the caller has to remember: a wall that
+  // ten Agents hit is worth more than a `fixed` row nobody needs to look at again.
+  const status = filters.status ?? 'open';
+  return withPlatformStaff(tenant, actor, async (tx) => {
+    const rows = await tx.agentReportIssue.findMany({
+      // `kind` is part of the fingerprint itself (it is hashed into it), so narrowing by kind cannot
+      // split a group; `status` is not, which is why it filters whole groups afterwards instead.
+      where: filters.kind === undefined ? {} : { kind: STORED_KIND[filters.kind] },
+      // Oldest first, so each later row overwrites the sample fields: the line a triager reads carries
+      // the newest sighting's words, organization, project and evidence.
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return (
+      collapseRows(rows)
+        .filter((group) => group.counts[status] > 0)
+        .map((group) => group.item)
+        // Most-hit first — "10 个 Agent 都撞上" is the line worth reading — and the most recently seen of
+        // two equally-hit walls first, because a tie has to resolve somehow and "somehow" would mean a
+        // limited read answering differently between calls.
+        .sort((a, b) => b.occurrences - a.occurrences || b.lastSeenAt.getTime() - a.lastSeenAt.getTime())
+        .slice(0, Math.max(0, filters.limit ?? DEFAULT_LIST_LIMIT))
+    );
+  });
+}
+
+/**
+ * Say what happened to one fingerprint: `fixed` if the report led to a change, `wontfix` if it will
+ * not — with a note naming what was changed, because without it the next reader cannot tell whether
+ * last round fixed this wall or a neighbouring one.
+ *
+ * Every row of the fingerprint moves, in every organization: the group is the platform's rather than a
+ * tenant's (see `AgentReportListItem`), and a fix that left another organization's rows open would put
+ * the same wall straight back in the queue of the next Agent that hits it.
+ */
+export async function setAgentReportStatus(
+  tenant: TenantPrisma,
+  actor: ActorContext,
+  input: { fingerprint: string; status: AgentIssueStatusValue; note?: string },
+): Promise<{ updated: number }> {
+  return withPlatformStaff(tenant, actor, async (tx) => {
+    const updated = await tx.agentReportIssue.updateMany({
+      where: { fingerprint: input.fingerprint },
+      data: {
+        status: STORED_STATUS[input.status],
+        // A note is prose a person writes for the next reader, so it is scanned and cut like the rest
+        // of the free text here — and it is SQL NULL, not `''`, when none was given, so that "no note"
+        // and "an empty note" stay different answers.
+        resolvedNote: input.note === undefined ? null : clip(scanProse(input.note), AGENT_REPORT_DETAIL_MAX),
+      },
+    });
+    return { updated: updated.count };
+  });
+}
+
+/** The columns the read half uses, spelled out: the projection is a choice, not an accident. */
+interface IssueRow {
+  organizationId: string;
+  projectId: string | null;
+  kind: 'UI' | 'OMISSION';
+  status: 'OPEN' | 'FIXED' | 'WONTFIX';
+  tool: string;
+  errorCode: string | null;
+  title: string;
+  detail: string;
+  screen: string | null;
+  fingerprint: string;
+  occurrences: number;
+  createdAt: Date;
+  evidenceInput: unknown;
+  evidenceReturn: unknown;
+}
+
+/** A group while it is being built: the counters it is summed from, plus the line the caller reads. */
+interface GroupedReport {
+  item: AgentReportListItem;
+  counts: Record<AgentIssueStatusValue, number>;
+}
+
+/**
+ * Collapse rows into one line per fingerprint.
+ *
+ * Rows must arrive oldest first. The newest row of a group supplies the sample — its words, its
+ * organization, its project, its evidence, its clock — while the counters describe every row the group
+ * has ever had, which is what makes a recurrence visible rather than a reopening: two fixed sightings
+ * and one new open one read as "已修 2 / 又有 1", not as a group that went back to open.
+ */
+function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
+  const byFingerprint = new Map<
+    string,
+    { sample: IssueRow; occurrences: number; counts: Record<AgentIssueStatusValue, number> }
+  >();
+  for (const row of rows) {
+    const group = byFingerprint.get(row.fingerprint) ?? {
+      sample: row,
+      occurrences: 0,
+      counts: { open: 0, fixed: 0, wontfix: 0 },
+    };
+    group.sample = row;
+    group.occurrences += row.occurrences;
+    group.counts[WIRE_STATUS[row.status]] += 1;
+    byFingerprint.set(row.fingerprint, group);
+  }
+
+  return [...byFingerprint.values()].map((group) => {
+    const { sample, occurrences, counts } = group;
+    return {
+      counts,
+      item: {
+        fingerprint: sample.fingerprint,
+        kind: WIRE_KIND[sample.kind],
+        tool: sample.tool,
+        errorCode: sample.errorCode,
+        title: sample.title,
+        screen: sample.screen,
+        organizationId: sample.organizationId,
+        projectId: sample.projectId,
+        occurrences,
+        openCount: counts.open,
+        fixedCount: counts.fixed,
+        lastSeenAt: sample.createdAt,
+        sampleDetail: sample.detail,
+        evidenceInput: sample.evidenceInput,
+        evidenceReturn: sample.evidenceReturn,
+      },
+    };
+  });
 }
 
 /**
@@ -212,6 +463,7 @@ async function resolveReport(
   input: {
     organizationId: string;
     actorId: string | null;
+    actorType: 'user' | 'mcp' | 'system';
     mcpClientId: string | null;
     sessionId: string | null;
     projectId: string | null;
@@ -239,6 +491,9 @@ async function resolveReport(
       organizationId: input.organizationId,
       projectId: input.projectId,
       actorId: input.actorId,
+      // Left as first written on the coalescing path below: a retry under the same token and session is
+      // the same filing, and the kind that opened it is the honest answer for who filed it.
+      actorType: input.actorType,
       mcpClientId: input.mcpClientId,
       sessionId: input.sessionId,
       summary: input.summary,
@@ -284,7 +539,15 @@ function toRow(issue: AgentReportWriteInput['issues'][number], fingerprint: stri
     title: clip(scanProse(issue.title), AGENT_REPORT_TITLE_MAX),
     detail: clip(scanProse(issue.detail), AGENT_REPORT_DETAIL_MAX),
     screen: issue.screen ?? null,
-    severity: issue.severity ?? null,
+    // `severity` is free text here — the spec's `'blocker' | 'friction' | 'nit'` is a shape the tool
+    // schema enforces, not one this column promises — so it gets the prose treatment too: a credential
+    // pasted into any field reaches the database, and this is not a field a triager expects to be long,
+    // so it borrows the smallest ceiling the contract states instead of inventing one.
+    //
+    // Deliberately not part of the fingerprint: `fingerprintIssue` hashes tool, kind, error code, title
+    // and screen, because those say *what went wrong*. Severity says how urgent one sighting felt, so
+    // hashing it would split one wall into two groups the moment two Agents disagreed about the word.
+    severity: issue.severity === undefined ? null : clip(scanProse(issue.severity), AGENT_REPORT_CODE_MAX),
     evidenceInput: evidence.input,
     evidenceReturn: evidence.response,
     fingerprint,
@@ -364,9 +627,17 @@ function prepareIssueEvidence(input: unknown, response: unknown): { input: Store
   return { input: storeable(recut.input.value), response: storeable(recut.response.value) };
 }
 
-/** What the caller sent, as a value the nullable Json column takes: "no evidence" is SQL NULL. */
+/**
+ * What the caller sent, as a value the nullable Json column takes: no evidence is SQL NULL.
+ *
+ * `null` and `undefined` mean the same thing here. The wire says "no evidence" either by leaving the
+ * field out or by sending `null`, and the column's `Json?` has one answer for both. Mapping only
+ * `undefined` to `Prisma.DbNull` left the `null` case relying on a cast the generated client does not
+ * admit — which Prisma happens to accept today, and that is a reason to write the honest value rather
+ * than a reason to keep depending on the accident.
+ */
 function storeable(value: unknown): StoredEvidence {
-  return value === undefined ? Prisma.DbNull : (value as Prisma.InputJsonValue);
+  return value === undefined || value === null ? Prisma.DbNull : (value as Prisma.InputJsonValue);
 }
 
 /** The serialized size of one piece of evidence — the same measurement `prepareEvidence` budgets in. */
