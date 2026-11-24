@@ -88,7 +88,9 @@ export type RemoteMcpTool = (typeof REMOTE_MCP_TOOLS)[number];
 
 /**
  * The scope each tool requires, mirroring the `@RequireScopes` on the REST route that does the
- * same job. A tool with no entry needs only the role its handler asserts.
+ * same job. A tool with no entry needs no scope — what stands in its place is a role the handler
+ * asserts, or, for the maintenance pair below, `withPlatformStaff` in the domain rather than any
+ * check in the handler at all.
  *
  * The MCP server enforced roles but no scopes at all: a token issued for `project.read` alone could
  * call `import_translations` and write. That made every scope a decoration on the one surface where
