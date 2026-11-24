@@ -57,8 +57,15 @@ fi
 # is what creates it, and nothing else does. Without it the build asks Docker Hub for an image by that
 # name and dies on a registry TLS timeout, an error that says nothing about the missing tag. The current
 # image has everything the base is defined as (node_modules + a generated Prisma client), so it is the
-# right stand-in; on a machine with neither, `docker/api.Dockerfile` is the cold path.
+# right stand-in; on a machine with neither, `docker/api.Dockerfile` is the cold path — and that is what
+# the check below says rather than building on top of whatever `latest` happens to resolve to.
 if grep -q "^FROM $IMAGE:base" "$DOCKERFILE" && ! docker image inspect "$IMAGE:base" >/dev/null 2>&1; then
+  if ! docker image inspect "$IMAGE:latest" >/dev/null 2>&1; then
+    echo "== neither $IMAGE:base nor $IMAGE:latest exists on this machine; there is nothing to build on."
+    echo "   The layer build needs a base. On a cold machine use the full build instead:"
+    echo "   docker buildx build --network host -f docker/api.Dockerfile -t localehub-api ."
+    exit 1
+  fi
   echo "== $IMAGE:base is missing; standing in the current image (a cold build here needs the network)"
   docker tag "$IMAGE:latest" "$IMAGE:base"
 fi
