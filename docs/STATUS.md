@@ -2858,9 +2858,9 @@ api/worker/mcp-remote 与 web 各重新部署一次（带 marker）。
 重试就会看起来像新发现，新发现又会看起来像重试。**复发不算重新打开**：标成已修之后再撞上，进来的是一行新的 `open`，
 所以「已修 2 / 又有 1」是能看出来的，而不是一条被打回原形的记录。
 
-**`withPlatformStaff` 是本仓库第一处读租户*内容*的 RLS 旁路**（另外 27 处 `withoutTenantScope` 全是身份管线：
-登录、token 校验、成员查询，那时还没有组织上下文）。而它必须守在代码里，不能指望"每个 handler 记得查一下"：
-旁路是一个会话开关（`SET LOCAL app.bypass_rls = on`），策略写的是
+**`withPlatformStaff` 是本仓库第一处读租户*内容*的 RLS 旁路**（`withoutTenantScope(` 在全仓库有 19 处调用点，
+除这一处外全在身份管线上：登录、token 校验、成员查询——那时还没有组织上下文）。而它必须守在代码里，不能指望
+"每个 handler 记得查一下"：旁路是一个会话开关（`SET LOCAL app.bypass_rls = on`），策略写的是
 `organization_id = current_organization_id() OR rls_bypassed()`——**数据库层不看角色，谁都能把这个开关打开**。
 所以闸门是 `withPlatformStaff` 这个函数本身：跨组织的读只有这一条路进去，调用方继承了它，也就没有地方可以忘。
 普通组织 token 调它得到 `ROLE_INSUFFICIENT`（403），码与理由都随消息一起过线（MCP 的包装层会丢掉 `details`，
@@ -2908,6 +2908,7 @@ api/worker/mcp-remote 与 web 各重新部署一次（带 marker）。
 M 个把它当第一个参数」，而 M 数的是"有 `project_id` 这个字段"——`report_session` 把 `project_id` 放在第二位，所以
 部署后这句话会显示 21，而真正把它当第一个参数的仍是 20（`docs/MCP.md` 里那句是准的，检查脚本也把两者分开钉住了）。
 改这句话要动 web 镜像，这一轮没做。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

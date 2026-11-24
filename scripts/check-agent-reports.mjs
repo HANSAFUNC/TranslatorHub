@@ -74,89 +74,6 @@ function psql(sql) {
   }
 }
 
-/* ---------------------------------------------------------------------- setup */
-
-const runId = Date.now().toString(36);
-/** The title, with the run's own id inside it so this check's rows can be found — and removed. */
-const TITLE = `坐标出框了（${runId}）`;
-
-const login = async (email) => {
-  const response = await call('/auth/login', { method: 'POST', body: { email, password: PASSWORD } });
-  if (response.status >= 300) throw new Error(`login as ${email} failed: ${JSON.stringify(response.body)}`);
-  return response.body.data.token;
-};
-
-const adminSession = await login(ADMIN_EMAIL);
-const ordinarySession = await login(ORDINARY_EMAIL);
-
-const created = await call('/projects', {
-  method: 'POST',
-  token: adminSession,
-  body: { name: `Agent 上报检查 ${runId}`, sourceLocale: 'zh-CN', locales: ['en-US'] },
-});
-if (created.status >= 300) throw new Error(`could not create the probe project: ${JSON.stringify(created.body)}`);
-const project = created.body.data;
-
-/** The two tokens this run minted, revoked at the end however the run ends. */
-const revokeTokens = [];
-
-/**
- * Mint a token, and remember how to revoke it.
- *
- * `ownerSession` is the account whose identity the token carries — and it is what makes the ordinary
- * one ordinary, since `isPlatformAdmin` travels from the user row. The revocation on the other hand
- * goes through the administrator's session whatever the owner: revoking is an organization-level act
- * in this API (`DELETE /mcp-tokens/:id` asserts `PROJECT_MANAGER` at the organization), so the
- * DEVELOPER's session could not revoke even the token it just minted.
- */
-const issueToken = async (ownerSession, body) => {
-  const response = await call('/mcp-tokens', { method: 'POST', token: ownerSession, body });
-  if (response.status >= 300) throw new Error(`token "${body.name}" failed: ${JSON.stringify(response.body)}`);
-  const issued = response.body.data;
-  revokeTokens.push({
-    what: `the ${body.name} token is revoked`,
-    undo: async () => {
-      const revoked = await call(`/mcp-tokens/${issued.id}`, { method: 'DELETE', token: adminSession });
-      if (revoked.status >= 300) throw new Error(JSON.stringify(revoked.body));
-    },
-  });
-  return issued;
-};
-
-const ordinary = await issueToken(ordinarySession, {
-  name: `agent-reports-check-${runId}`,
-  // `project.read` and nothing else. The tool requires no scope at all, and a token that could not
-  // write anything else is the honest shape of the caller this channel exists for.
-  scopes: ['project.read'],
-  // Bound to the probe project: a report is a claim about a project, and the allowlist is the one
-  // authorization that does bind this tool.
-  projectIds: [project.id],
-  expiresInDays: 1,
-});
-const staff = await issueToken(adminSession, {
-  name: `agent-reports-staff-${runId}`,
-  scopes: ['project.read'],
-  projectIds: [],
-  expiresInDays: 1,
-});
-
-// Resolve the SDK from `apps/mcp-remote`, which declares it: `scripts/` has no node_modules.
-const require = createRequire(new URL('../apps/mcp-remote/package.json', import.meta.url));
-const sdk = (id) => pathToFileURL(require.resolve(id)).href;
-const { Client } = await import(sdk('@modelcontextprotocol/sdk/client/index.js'));
-const { StreamableHTTPClientTransport } = await import(sdk('@modelcontextprotocol/sdk/client/streamableHttp.js'));
-
-const connect = async (label, token) => {
-  const client = new Client({ name: `agent-reports-${label}`, version: '0' });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(MCP_URL), { requestInit: { headers: { authorization: `Bearer ${token}` } } }),
-  );
-  return client;
-};
-
-const ordinaryClient = await connect('check', ordinary.token);
-const staffClient = await connect('staff', staff.token);
-
 /**
  * One tool call, with the three shapes a result can take flattened into one.
  *
@@ -182,43 +99,131 @@ async function tool(client, name, args) {
   return { isError: Boolean(result.isError), text, payload };
 }
 
-const offered = (await ordinaryClient.listTools()).tools.map((row) => row.name);
-const feedback = ['report_session', 'get_agent_reports', 'update_agent_report'].filter((name) => offered.includes(name));
-console.log(`the running MCP offers ${offered.length} tools; of the closing three: ${feedback.join(', ') || '(none)'}`);
+/* ---------------------------------------------------------------------- setup */
 
-const issue = (title) => ({
-  kind: 'ui',
-  tool: 'upload_screen_mockup',
-  title,
-  detail: 'y=4.64 的标记画到了画布外，平台的报告却写着 clean: true',
-  error_code: 'FRAME_OVERFLOW',
-  screen: '结算页',
-  severity: 'blocker',
-  input: { project_id: project.id, name: 'checkout', markers: [{ x: 0.06, y: 4.64 }] },
-  // The credential sits where it actually turns up: inside the platform's own answer, which echoes
-  // the request's headers — pasted back verbatim, because that is what the tool's text asks for.
-  response: {
-    success: true,
-    data: {
-      report: { clean: true, findings: [] },
-      request: { headers: { authorization: `Bearer ${PLANTED_TOKEN}` } },
-    },
-  },
-});
+const runId = Date.now().toString(36);
+/** The title, with the run's own id inside it so this check's rows can be found — and removed. */
+const TITLE = `坐标出框了（${runId}）`;
 
-/** The report rows this run leaves behind, so cleanup removes exactly them and nothing else. */
+/* What this run creates, filled in as each piece is. Everything below the `try` can fail — a login,
+   the token mint, `connect`, even `listTools` on an unreachable server — and the cleanup in the
+   `finally` reads whatever was reached, so a half-finished run cannot leave a probe project or a
+   1-day token behind in the shared demo organization. */
+const revokeTokens = [];
 const reportIds = [];
 let fingerprint = '';
+let project = null;
+let adminSession = '';
+let ordinaryClient;
+let staffClient;
 
-const report = (sessionId, title) =>
-  tool(ordinaryClient, 'report_session', {
-    summary: `收尾：把结算页的标记传到平台，还剩 2 屏没传（${runId}）`,
-    project_id: project.id,
-    session_id: sessionId,
-    issues: [issue(title)],
+const login = async (email) => {
+  const response = await call('/auth/login', { method: 'POST', body: { email, password: PASSWORD } });
+  if (response.status >= 300) throw new Error(`login as ${email} failed: ${JSON.stringify(response.body)}`);
+  return response.body.data.token;
+};
+
+/**
+ * Mint a token, and remember how to revoke it.
+ *
+ * `ownerSession` is the account whose identity the token carries — and it is what makes the ordinary
+ * one ordinary, since `isPlatformAdmin` travels from the user row. The revocation on the other hand
+ * goes through the administrator's session whatever the owner: revoking is an organization-level act
+ * in this API (`DELETE /mcp-tokens/:id` asserts `PROJECT_MANAGER` at the organization), so the
+ * DEVELOPER's session could not revoke even the token it just minted.
+ */
+const issueToken = async (ownerSession, body) => {
+  const response = await call('/mcp-tokens', { method: 'POST', token: ownerSession, body });
+  if (response.status >= 300) throw new Error(`token "${body.name}" failed: ${JSON.stringify(response.body)}`);
+  const issued = response.body.data;
+  revokeTokens.push({
+    what: `the ${body.name} token is revoked`,
+    undo: async () => {
+      const revoked = await call(`/mcp-tokens/${issued.id}`, { method: 'DELETE', token: adminSession });
+      if (revoked.status >= 300) throw new Error(JSON.stringify(revoked.body));
+    },
   });
+  return issued;
+};
 
 try {
+  adminSession = await login(ADMIN_EMAIL);
+  const ordinarySession = await login(ORDINARY_EMAIL);
+
+  const created = await call('/projects', {
+    method: 'POST',
+    token: adminSession,
+    body: { name: `Agent 上报检查 ${runId}`, sourceLocale: 'zh-CN', locales: ['en-US'] },
+  });
+  if (created.status >= 300) throw new Error(`could not create the probe project: ${JSON.stringify(created.body)}`);
+  project = created.body.data;
+
+  const ordinary = await issueToken(ordinarySession, {
+    name: `agent-reports-check-${runId}`,
+    // `project.read` and nothing else. The tool requires no scope at all, and a token that could not
+    // write anything else is the honest shape of the caller this channel exists for.
+    scopes: ['project.read'],
+    // Bound to the probe project: a report is a claim about a project, and the allowlist is the one
+    // authorization that does bind this tool.
+    projectIds: [project.id],
+    expiresInDays: 1,
+  });
+  const staff = await issueToken(adminSession, {
+    name: `agent-reports-staff-${runId}`,
+    scopes: ['project.read'],
+    projectIds: [],
+    expiresInDays: 1,
+  });
+
+  // Resolve the SDK from `apps/mcp-remote`, which declares it: `scripts/` has no node_modules.
+  const require = createRequire(new URL('../apps/mcp-remote/package.json', import.meta.url));
+  const sdk = (id) => pathToFileURL(require.resolve(id)).href;
+  const { Client } = await import(sdk('@modelcontextprotocol/sdk/client/index.js'));
+  const { StreamableHTTPClientTransport } = await import(sdk('@modelcontextprotocol/sdk/client/streamableHttp.js'));
+
+  const connect = async (label, token) => {
+    const client = new Client({ name: `agent-reports-${label}`, version: '0' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(MCP_URL), { requestInit: { headers: { authorization: `Bearer ${token}` } } }),
+    );
+    return client;
+  };
+
+  ordinaryClient = await connect('check', ordinary.token);
+  staffClient = await connect('staff', staff.token);
+
+  const offered = (await ordinaryClient.listTools()).tools.map((row) => row.name);
+  const feedback = ['report_session', 'get_agent_reports', 'update_agent_report'].filter((name) => offered.includes(name));
+  console.log(`the running MCP offers ${offered.length} tools; of the closing three: ${feedback.join(', ') || '(none)'}`);
+
+  const issue = (title) => ({
+    kind: 'ui',
+    tool: 'upload_screen_mockup',
+    title,
+    detail: 'y=4.64 的标记画到了画布外，平台的报告却写着 clean: true',
+    error_code: 'FRAME_OVERFLOW',
+    screen: '结算页',
+    severity: 'blocker',
+    input: { project_id: project.id, name: 'checkout', markers: [{ x: 0.06, y: 4.64 }] },
+    // The credential sits where it actually turns up: inside the platform's own answer, which echoes
+    // the request's headers — pasted back verbatim, because that is what the tool's text asks for.
+    response: {
+      success: true,
+      data: {
+        report: { clean: true, findings: [] },
+        request: { headers: { authorization: `Bearer ${PLANTED_TOKEN}` } },
+      },
+    },
+  });
+
+  const report = (sessionId, title) =>
+    tool(ordinaryClient, 'report_session', {
+      summary: `收尾：把结算页的标记传到平台，还剩 2 屏没传（${runId}）`,
+      project_id: project.id,
+      session_id: sessionId,
+      issues: [issue(title)],
+    });
+
   /* --------------------------------------------------- 1–3. the Agent's half */
 
   const first = await report(`check-${runId}-1`, TITLE);
@@ -322,14 +327,28 @@ try {
     }
   }
 } finally {
-  await Promise.all([ordinaryClient.close(), staffClient.close()]);
+  // The clients may never have been reached (a setup failure), and closing a transport is teardown
+  // rather than an assertion, so each close is best-effort.
+  for (const client of [ordinaryClient, staffClient]) {
+    try {
+      await client?.close();
+    } catch {
+      /* the connection is going away either way */
+    }
+  }
 
-  // What this run left behind, removed in the order it went in: the rows, then the credentials that
-  // wrote them, then the project they were about. A failure in here is a check failure — the demo
+  // What this run left behind, removed in the order it went in: the rows, the credentials that wrote
+  // them, then the project they were about. A failure in here is a check failure — the demo
   // organization is shared, and leaving a probe project behind is how the next run starts confused.
+  //
+  // A step whose work never happened says SKIP instead of `ok`: an `ok` for nothing is the
+  // vacuous-pass shape this check is here to catch, and the first version of it printed exactly that
+  // (`ok the closing reports … are removed` on a run that never filed one).
   const steps = [
     {
       what: 'the closing reports this run filed are removed from the database',
+      when: fingerprint !== '' || reportIds.length > 0,
+      nothing: 'no report row was ever filed',
       undo: async () => {
         if (fingerprint) psql(`delete from agent_report_issues where fingerprint = '${fingerprint}'`);
         if (reportIds.length) {
@@ -340,6 +359,8 @@ try {
     ...revokeTokens,
     {
       what: 'the probe project is cleaned up',
+      when: project !== null,
+      nothing: 'the probe project was never created',
       undo: async () => {
         const removed = await call(`/projects/${project.id}?confirmName=${encodeURIComponent(project.name)}`, {
           method: 'DELETE',
@@ -351,6 +372,12 @@ try {
   ];
 
   for (const step of steps) {
+    // `when` is opt-in: the steps that always have work to do (the tokens this run minted) leave it
+    // out, and only the conditional ones carry it.
+    if (step.when === false) {
+      console.log(`SKIP: ${step.what} — ${step.nothing}`);
+      continue;
+    }
     try {
       await step.undo();
       check(true, step.what);
