@@ -105,12 +105,42 @@ export function prepareEvidence(
     return { value: scanned.value, redacted: scanned.redacted, truncated: false };
   }
   return {
-    value: {
-      truncated: true,
-      bytes,
-      preview: Buffer.from(serialized, 'utf8').subarray(0, maxBytes).toString('utf8'),
-    },
+    value: truncatedMarker(serialized, bytes, maxBytes),
     redacted: scanned.redacted,
     truncated: true,
   };
+}
+
+/** The first `bytes` bytes of `text`, decoded as UTF-8. */
+function takeBytes(text: string, bytes: number): string {
+  return Buffer.from(text, 'utf8').subarray(0, bytes).toString('utf8');
+}
+
+/**
+ * The marker that stands in for over-sized evidence, sized so it still fits once it is serialized.
+ *
+ * A preview is a piece of JSON text, so the caller serializing the marker escapes it a *second*
+ * time: quotes and backslashes double, and a payload dense in either one comes out at nearly twice
+ * the budget. Slicing `maxBytes` off the front and trusting that number was therefore wrong — the
+ * budget has to cover the escaped form, which is what whoever stores the report will actually write.
+ *
+ * So the cut is measured rather than assumed: start at the budget, serialize the marker, and shrink
+ * by the overflow ratio until it fits. Chosen over a flat worst-case cut (a sixth of the budget,
+ * say) because a preview is the part that makes a report reproducible, and the flat cut would throw
+ * away most of it even for payloads that escape to nothing. Re-measuring every round also means the
+ * bound holds for inputs nobody pictured, instead of for the shapes with a known escape ratio.
+ *
+ * The loop always shrinks by at least a byte, so it terminates; it only gives up at an empty
+ * preview, below which the marker's own ~40 bytes of keys are what a caller asked for by passing a
+ * `maxBytes` that small.
+ */
+function truncatedMarker(serialized: string, bytes: number, maxBytes: number): Record<string, unknown> {
+  let keep = maxBytes;
+  for (;;) {
+    const marker = { truncated: true, bytes, preview: takeBytes(serialized, keep) };
+    const size = Buffer.byteLength(JSON.stringify(marker), 'utf8');
+    if (size <= maxBytes || keep === 0) return marker;
+    const scaled = Math.floor((keep * maxBytes) / size);
+    keep = Math.max(0, Math.min(scaled, keep - 1));
+  }
 }

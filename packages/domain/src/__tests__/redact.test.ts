@@ -53,7 +53,32 @@ describe('prepareEvidence', () => {
   });
 
   it('redacts before truncating, so a secret near the cut is not half-kept', () => {
-    const prepared = prepareEvidence({ detail: `${'x'.repeat(4000)} lh_mcp_9f2a1c7b4e8d3a6f5c2b1a9e8d7c6b5a` });
-    expect(JSON.stringify(prepared.value)).not.toContain('lh_mcp_9f2a');
+    // Over budget with the token in the part that survives: truncate first and the marker carries
+    // the raw token, or a cut-off piece of it that no longer looks like a credential to the scanner.
+    const prepared = prepareEvidence({ detail: `lh_mcp_9f2a1c7b4e8d3a6f5c2b1a9e8d7c6b5a ${'x'.repeat(5000)}` });
+    expect(prepared.truncated).toBe(true);
+    const marker = JSON.stringify(prepared.value);
+    expect(marker).not.toContain('lh_mcp_9f2a');
+    expect(marker).toContain('[redacted]');
+  });
+
+  it('keeps the marker inside the budget even though a preview is escaped a second time', () => {
+    // The preview is JSON text, so serializing the marker escapes it again: quotes and backslashes
+    // double. The budget has to cover what actually gets written, not the slice that was taken.
+    const payloads = ['"'.repeat(6000), '\\'.repeat(6000), `汉${'\\"'.repeat(3000)}`];
+    for (const payload of payloads) {
+      const prepared = prepareEvidence({ payload });
+      expect(prepared.truncated, payload.slice(0, 4)).toBe(true);
+      expect(
+        Buffer.byteLength(JSON.stringify(prepared.value), 'utf8'),
+        payload.slice(0, 4),
+      ).toBeLessThanOrEqual(4096);
+      // Still a preview to read, not an empty marker.
+      expect((prepared.value as { preview: string }).preview.length).toBeGreaterThan(0);
+    }
+
+    // And the bound follows the caller's budget, not the default.
+    const custom = prepareEvidence({ payload: '"'.repeat(6000) }, 1024);
+    expect(Buffer.byteLength(JSON.stringify(custom.value), 'utf8')).toBeLessThanOrEqual(1024);
   });
 });
