@@ -211,7 +211,7 @@ Expected: FAIL — `Failed to resolve import "../agent-reports"`
 
 - [ ] **Step 3: Implement `packages/contracts/src/agent-reports.ts`**
 
-`normalizeIssueTitle`：去首尾空白 → `\s+` 压成一个空格 → 去掉句末的 `。．.!！?？；;` → ASCII 字母转小写（中文不动）。
+`normalizeIssueTitle`：去掉全部空白（含换行）→ 去掉句末的 `。．.!！?？；;` → ASCII 字母转小写（中文不动）。
 
 `fingerprintIssue`：用 Node 的 `createHash('sha256')` 对 `[tool, kind, error_code ?? '', normalizeIssueTitle(title), screen ?? ''].join('\u0000')` 取十六进制前 32 位（与仓库别处的 `contentHash` 同一种做法）。
 
