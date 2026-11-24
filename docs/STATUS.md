@@ -2825,6 +2825,89 @@ Postgres 自己完成恢复（"ready to accept connections"），三个检查随
 **验证**：`pnpm test` 577 通过、`pnpm typecheck` 16 个 workspace 全过、lint 0 warning；
 `check-mcp-sketch-guide`、`check-marker-look`、`check-replica`、`check-inline-edit`、`check-device-capture` 全部通过；
 api/worker/mcp-remote 与 web 各重新部署一次（带 marker）。
+
+### 1.83 收尾上报：Agent 撞到的摩擦，从「会话结束时蒸发」变成一条能修的回路
+
+**为什么做**：Agent 撞上一堵墙、绕过去、把活干完，那次摩擦就只留在它自己的对话记录里。本文件里最近几轮修的东西
+几乎都是这么来的——§1.79 那个「渲染成空白、报告却写着 `clean: true`」是靠人逐屏看图才发现的，§1.80 里五处过时的
+分批建议是人工审出来的——而 Agent 本来就是唯一实时看见这些的人：它是撞上的那一个，也常常是唯一能把「我原样发了
+什么、平台原样回了什么」交出来的人。所以给它一条回传的路，而且这条路不能有门槛：一个撞了墙、手里只有默认 Token
+的 Agent，正是最需要说话的那一个，一个它拿不到的 scope 就正好把这句话堵回去。
+
+**三个工具、一个回路**（`report_session` → `get_agent_reports` → `update_agent_report`）：
+
+| 工具 | 谁能调 | 做什么 |
+| --- | --- | --- |
+| `report_session` | 任何已认证的 token（**不要求 scope，也不要求角色**） | 收尾：**summary 必填**（做了什么 / 平台现在什么状态 / 还剩什么，一切顺利也要写）+ ≤ 20 条问题，每条带原始输入与平台的返回 |
+| `get_agent_reports` | 平台侧（`isPlatformAdmin`） | 按**指纹**归并地读：十个 Agent 报过的同一个坑是一行带 `occurrences`；默认只列 `open`，出现多的排前面 |
+| `update_agent_report` | 平台侧 | 按指纹给整组记结果（`fixed` / `wontfix` / `open`）与一句「改了什么」 |
+
+**两张表**：`agent_reports`（一次收尾一行：组织、项目、token、summary、问题数；唯一键
+`(organization_id, mcp_client_id, session_id)`，所以同一个 token 用同一个 `session_id` 重试是**同一份**收尾而不是
+两份，网络重试不会把计数灌水；这个唯一键按 Postgres 的规矩把 NULL 当互不相同，所以不传 `session_id` 的调用就是每
+次新开一份——有意如此，令牌是"每次一份"，人才是"一个人"）与 `agent_report_issues`（一条问题一行：类别、状态、
+工具、错误码、标题、详情、屏、严重度、两段证据 jsonb、指纹、`occurrences`、`resolved_note`）。两张表都登记进
+`scripts/append-rls.py` 的 `TENANT_TABLES`，各带一条 `tenant_isolation` 策略；而**平台侧那次读要走一次显式旁路**。
+
+**指纹与归并的取舍**。指纹是 `tool + kind + error_code + 归一化后的 title + screen` 的 sha256 前 32 位。标题先
+归一化：**去掉全部空白**而不是"折成一个空格"——中文不写空格，换行只是排版噪声，而"同一个坑分两行写"恰恰是要归并
+的那种；再去掉句末标点、ASCII 转小写。所以「坐标出框了」与「坐标出框了。」是一条，换工具、换错误码、换屏是另一条。
+**`error_code` 是显式字段而不是从返回文本里解析出来的**：解析出来的码不稳定，而不稳定的键既会把该分开的合并、也会
+把该合并的分开。`title` 只用于指纹，存下来的仍是 Agent 的原话——页面读到的始终是人话。两个计数器回答两个不同的
+问题：`seenBefore` 是"这次之前这个组织里已经有几行"，`occurrences` 是"这一次调用把几条并进了这一行"——只留一个，
+重试就会看起来像新发现，新发现又会看起来像重试。**复发不算重新打开**：标成已修之后再撞上，进来的是一行新的 `open`，
+所以「已修 2 / 又有 1」是能看出来的，而不是一条被打回原形的记录。
+
+**`withPlatformStaff` 是本仓库第一处读租户*内容*的 RLS 旁路**（另外 27 处 `withoutTenantScope` 全是身份管线：
+登录、token 校验、成员查询，那时还没有组织上下文）。而它必须守在代码里，不能指望"每个 handler 记得查一下"：
+旁路是一个会话开关（`SET LOCAL app.bypass_rls = on`），策略写的是
+`organization_id = current_organization_id() OR rls_bypassed()`——**数据库层不看角色，谁都能把这个开关打开**。
+所以闸门是 `withPlatformStaff` 这个函数本身：跨组织的读只有这一条路进去，调用方继承了它，也就没有地方可以忘。
+普通组织 token 调它得到 `ROLE_INSUFFICIENT`（403），码与理由都随消息一起过线（MCP 的包装层会丢掉 `details`，
+所以"为什么被拒"必须写在句子里）。
+
+**限流为什么必须走 Redis**：这个 server 无状态、可能多副本，进程内的 `Map` 会让"每个 token 每分钟 6 次"的预算
+乘以副本数——限制一旦乘起来就不再是限制。所以 `INCR` + `EXPIRE ... NX` 放在一个 pipeline 里（固定窗口，与
+`apps/api` 已有的限流同一套），键按 token 走；Redis 不可用时降级成进程内计数并**打一行日志**——弱化的限制仍是
+限制，但得有人知道它弱化了。第 7 次被拒时会告诉调用方还要等几秒，因为"太频繁"这三个字只会让人立刻重试。
+
+**验证（本机容器栈，部署之后）**：
+
+| 检查 | 结果 |
+| --- | --- |
+| `scripts/check-agent-reports.mjs`（新增） | 自建探针项目与两把 token（一把只带 `project.read` 的普通 token、一把平台管理员的），八步依次走完：上报 → 同指纹再去重计数 → 平台侧读取 → 标 `fixed` → 复发可见。**21 行全 `ok`** |
+| 证据脱敏 | **从库里读出来，不是问工具**：故意塞进 `response` 的假 token（`lh_mcp_…`）在 `agent_report_issues.evidence_return` 里是 `[redacted]`；psql 读到该指纹 3 行，token 字符串不在任何一行里 |
+| 部署前 / 部署后 | 部署前普通 token 调 `report_session` 得到 `-32602 Tool report_session not found`（运行中的镜像早于这一轮），部署后 25 个工具、三个都在——**这条顺序本身就是这次任务的意义** |
+| 部署 | `scripts/deploy-local.sh 'report_session:/app/packages/contracts/dist/mcp-tools.js'`，marker 核对通过，api/worker/mcp-remote 三个容器同时换到同一个镜像 ID，api healthy |
+| `pnpm lint` / `pnpm typecheck` | 0 error / 0 warning；16 个 workspace 全过 |
+| `vitest run --project unit` | **609 通过**（38 个文件） |
+| `pnpm test:integration` | **201 通过**（15 个文件），含此前因"线上答 22、本地常量 25"而红的那条 `skill-delivery`——部署之后它绿了，那正是这次部署要证明的事 |
+| `check-mcp-tool-pages` / `check-mcp-sketch-guide` / `check-mcp-onboarding` | 全绿 |
+
+**顺手补上的守卫（它才是这一轮真正防住下一次的东西）**：文档里的数字此前只在"页面对得上注册表"这一条不变量下
+被检查过——而页面是从 API **数**出来的，所以注册表在 22 的那轮它对得上，文档里过时的 22 却没有任何断言会响。
+现在 `check-mcp-tool-pages.mjs` 还会读两篇活文档里写下的数字（工具总数、读写拆分、`project_id` 的取法），并与注册表
+逐条比对；部署前这四条**全部报红**（文档 25 / 注册表 22），部署后绿。写工具集合只有一处真值
+（`apps/mcp-remote/src/server.ts` 的 `WRITE_TOOLS`），脚本直接从那个文件里读，所以"加了工具却忘了加进 `WRITE_TOOLS`"
+会失败在检查里，而不是变成客户端收到的一个被标成只读的写工具。
+
+**踩到的坑（都是这次部署自己撞出来的，前两条与这个功能无关）**：
+1. **层构建不会重新生成 Prisma 客户端。** `docker/local-layer.Dockerfile` 依赖基础镜像里已有的那份，而这一轮
+   schema 长了两个模型——于是 `pnpm build` 在 domain 包上直接编译失败（`Property 'agentReportIssue' does not exist`）。
+   缺 delegate 是编译错误，缺字段就是运行时错误，所以 `generate` 现在写进了那个 Dockerfile；离线可跑（引擎已在
+   镜像里，`generate` 不需要 datasource URL，实测 265ms）。
+2. **`localehub-api:base` 这个 tag 不在时，构建会去 Docker Hub 找同名镜像并甩一个 TLS 超时**——报错里没有一个字
+   提到"缺的是本地 tag"。`scripts/deploy-local.sh` 现在缺了就先用当前镜像顶上。
+3. **DEVELOPER 撤不掉自己刚签的 token**（`DELETE /mcp-tokens/:id` 要组织级 `PROJECT_MANAGER`）。所以检查脚本的清理
+   改用管理员会话撤 token——这本身是"撤销是组织级动作"的正确表现，但第一版脚本没料到，清理会红一行。
+
+**没做的**：`listAgentReports` 会把命中的行全部读进内存再归并（表还小，行数量级小，但内存跟的是"看见几次"而不是
+"几组"）；`occurrences` 数的是"看见几次"、`openCount`/`fixedCount` 数的是"几行"（同一次调用里合并过就不等），只有
+前者写进了教学；跨组织的 `updateMany` 按 `fingerprint` 走不到 `(organization_id, fingerprint)` 复合索引，会 seq scan；
+同一个 session 的并发重试仍可能撞 P2002（先查后建）。**还有一处会漂的话**：web 的 `/mcp` 页第 2 步写「N 个工具里有
+M 个把它当第一个参数」，而 M 数的是"有 `project_id` 这个字段"——`report_session` 把 `project_id` 放在第二位，所以
+部署后这句话会显示 21，而真正把它当第一个参数的仍是 20（`docs/MCP.md` 里那句是准的，检查脚本也把两者分开钉住了）。
+改这句话要动 web 镜像，这一轮没做。
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
