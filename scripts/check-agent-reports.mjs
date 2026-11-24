@@ -4,8 +4,9 @@
  * Every other check in this directory asks whether one surface *says* the right thing. This one
  * drives the loop the feature exists for and asks whether it closes:
  *
- *   report → the same wall counted, not duplicated → the platform side reads it →
- *   the group is marked fixed → the next sighting comes back as a new `open` row.
+ *   report → the same wall counted, not duplicated → the platform side reads it, with the newest
+ *   sighting's wrap-up attached → the group is marked fixed → the next sighting comes back as a new
+ *   `open` row, and a call that collapsed two issues into it says so in the column.
  *
  * The last step is read straight out of Postgres, and that is deliberate: the one promise that must
  * not be taken on trust is that a credential pasted into a report is `[redacted]` on disk. Asking
@@ -216,17 +217,24 @@ try {
     },
   });
 
-  const report = (sessionId, title) =>
+  /**
+   * One closing report, with the wrap-up the tool requires and the issues this step is about.
+   *
+   * The `what` half of the summary is what makes the read's context assertions below discriminating:
+   * the last report of the run says something no earlier report said, so a group that answers with the
+   * *newest* sighting's summary is distinguishable from one that answers with the first sighting's.
+   */
+  const report = (sessionId, issues, what = '把结算页的标记传到平台') =>
     tool(ordinaryClient, 'report_session', {
-      summary: `收尾：把结算页的标记传到平台，还剩 2 屏没传（${runId}）`,
+      summary: `收尾：${what}，还剩 2 屏没传（${runId}）`,
       project_id: project.id,
       session_id: sessionId,
-      issues: [issue(title)],
+      issues,
     });
 
   /* --------------------------------------------------- 1–3. the Agent's half */
 
-  const first = await report(`check-${runId}-1`, TITLE);
+  const first = await report(`check-${runId}-1`, [issue(TITLE)]);
   check(!first.isError, 'a token holding only project.read can file a closing report', first.text.slice(0, 200));
   check(Boolean(first.payload?.reportId), 'the report comes back with its id', String(first.payload?.reportId));
   check(
@@ -243,7 +251,7 @@ try {
   } else {
     // A second Agent describing the same wall never uses the same words: one sentence-final
     // punctuation mark is the smallest honest difference, and it must not become a second group.
-    const second = await report(`check-${runId}-2`, `${TITLE}！`);
+    const second = await report(`check-${runId}-2`, [issue(`${TITLE}！`)]);
     if (second.payload?.reportId) reportIds.push(second.payload.reportId);
     check(
       second.payload?.issues?.[0]?.fingerprint === fingerprint,
@@ -289,7 +297,7 @@ try {
       `fixedCount: ${fixedGroup?.fixedCount}, openCount: ${fixedGroup?.openCount}`,
     );
 
-    const third = await report(`check-${runId}-3`, TITLE);
+    const third = await report(`check-${runId}-3`, [issue(TITLE), issue(TITLE)], '修好之后又撞上，这一次一次报了两条');
     if (third.payload?.reportId) reportIds.push(third.payload.reportId);
     const openNow = await tool(staffClient, 'get_agent_reports', { limit: 200 });
     const recurrence = openNow.payload?.find?.((row) => row.fingerprint === fingerprint);
@@ -298,6 +306,22 @@ try {
       recurrence?.fixedCount === 2,
       'with the fixed ones still beside it — 已修 2 / 又有 1，不是重新打开',
       `fixedCount: ${recurrence?.fixedCount}`,
+    );
+    // One row in that call, two issues in it. `occurrences` sums the column across the group's rows, so
+    // four is only the right answer if the collapse count reached disk: a read that counted rows would
+    // say three, and the third sighting would look like an ordinary one second after the second.
+    check(
+      recurrence?.occurrences === 4 && recurrence?.openCount === 1,
+      'a call that collapsed two issues counts two sightings in one row',
+      `occurrences: ${recurrence?.occurrences}, openCount: ${recurrence?.openCount}`,
+    );
+    // The wrap-up travels with the line, and it is the newest sighting's: this run's third report is
+    // the only one that says what this sentence says, so a read answering with the first sighting's
+    // summary fails here.
+    check(
+      /修好之后又撞上/.test(recurrence?.summary ?? ''),
+      'the group arrives with the newest sighting’s wrap-up, not the first one’s',
+      String(recurrence?.summary ?? '').slice(0, 80),
     );
 
     /* ------------------------------------------------------ 7. the gate itself */
@@ -314,12 +338,24 @@ try {
 
     let rowCount = '';
     let evidence = '';
+    let collapsedOccurrences = '';
     try {
       rowCount = psql(`select count(*) from agent_report_issues where fingerprint = '${fingerprint}'`);
       evidence = psql(
         `select coalesce(string_agg(evidence_return::text, ' | '), '') from agent_report_issues where fingerprint = '${fingerprint}'`,
       );
+      // The collapse count as the column holds it, which is the only place it can be *stored*: the
+      // response says what this call merged, and the read above only aggregates. Both were green once
+      // while the column kept its default of 1 on every row.
+      collapsedOccurrences = psql(
+        `select occurrences from agent_report_issues where fingerprint = '${fingerprint}' and status = 'OPEN'`,
+      );
       check(Number(rowCount) === 3, 'the group is three rows in the database', `${rowCount} 行`);
+      check(
+        Number(collapsedOccurrences) === 2,
+        'the row that collapsed two issues carries the count in the column',
+        `occurrences: ${collapsedOccurrences}`,
+      );
       check(evidence.includes('[redacted]'), 'the planted credential in the stored evidence is [redacted]');
       check(!evidence.includes(PLANTED_TOKEN), 'and the token itself is nowhere in the stored rows');
     } catch (error) {
@@ -391,4 +427,4 @@ if (failures) {
   console.error(`\nRESULT: ${failures} check(s) failed`);
   process.exit(1);
 }
-console.log('\nRESULT: 反馈回路通了：上报 → 同一指纹归并计数 → 平台侧读取与标记 → 复发作为新的 open 出现，证据里的 token 是 [redacted]');
+console.log('\nRESULT: 反馈回路通了：上报 → 同一指纹归并计数（含一次调用里合并两条）→ 平台侧读取（带最新那次收尾的总结）与标记 → 复发作为新的 open 出现，证据里的 token 是 [redacted]');
