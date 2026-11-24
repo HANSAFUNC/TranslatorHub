@@ -2881,7 +2881,7 @@ api/worker/mcp-remote 与 web 各重新部署一次（带 marker）。
 | 部署 | `scripts/deploy-local.sh 'report_session:/app/packages/contracts/dist/mcp-tools.js'`，marker 核对通过，api/worker/mcp-remote 三个容器同时换到同一个镜像 ID，api healthy |
 | `pnpm lint` / `pnpm typecheck` | 0 error / 0 warning；16 个 workspace 全过 |
 | `vitest run --project unit` | **611 通过**（38 个文件） |
-| `pnpm test:integration` | **201 通过**（15 个文件），含此前因"线上答 22、本地常量 25"而红的那条 `skill-delivery`——部署之后它绿了，那正是这次部署要证明的事 |
+| `pnpm test:integration` | **202 通过**（15 个文件），含此前因"线上答 22、本地常量 25"而红的那条 `skill-delivery`——部署之后它绿了，那正是这次部署要证明的事 |
 | `check-mcp-tool-pages` / `check-mcp-sketch-guide` / `check-mcp-onboarding` | 全绿 |
 
 **顺手补上的守卫（它才是这一轮真正防住下一次的东西）**：文档里的数字此前只在"页面对得上注册表"这一条不变量下
