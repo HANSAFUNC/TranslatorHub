@@ -412,7 +412,9 @@ it('keeps one organization’s reports out of another’s reach', async () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test:integration -- agent-reports`
+Run: `npx vitest run --project integration agent-reports`
+（**不要**用 `pnpm test:integration -- agent-reports`：那个 `--` 之后的过滤词不会生效，整跑 15 个文件。
+Task 4 的实现者实测过。）
 Expected: FAIL — `writeAgentReport is not a function`（或模块不存在）
 
 - [ ] **Step 3: Implement `packages/domain/src/agent-reports.ts`（写入部分）**
@@ -427,7 +429,7 @@ Expected: FAIL — `writeAgentReport is not a function`（或模块不存在）
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `pnpm test:integration -- agent-reports`
+Run: `npx vitest run --project integration agent-reports`
 Expected: PASS（3 条）
 
 - [ ] **Step 5: Commit**
@@ -472,7 +474,7 @@ it('groups by fingerprint, counts recurrence after a fix, and marks the whole gr
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test:integration -- agent-reports`
+Run: `npx vitest run --project integration agent-reports`
 Expected: FAIL — `withPlatformStaff is not a function`
 
 - [ ] **Step 3: Implement the three functions**
@@ -481,8 +483,8 @@ Expected: FAIL — `withPlatformStaff is not a function`
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `pnpm test:integration -- agent-reports`
-Expected: PASS（5 条）
+Run: `npx vitest run --project integration agent-reports`
+Expected: PASS（整个集成套件 + 新增的几条；Task 4 已有 3 条，本任务再加 2 条）
 
 - [ ] **Step 5: Commit**
 
@@ -550,7 +552,7 @@ git commit -m "feat(contracts): report_session / get_agent_reports / update_agen
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test:integration -- agent-reports`
+Run: `npx vitest run --project integration agent-reports`
 Expected: FAIL — 工具不存在
 
 - [ ] **Step 3: Implement**
@@ -564,7 +566,7 @@ Expected: FAIL — 工具不存在
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `pnpm test:integration -- agent-reports`
+Run: `npx vitest run --project integration agent-reports`
 Expected: PASS；`pnpm --filter @localehub/mcp-remote typecheck` 通过
 
 - [ ] **Step 5: Commit**
