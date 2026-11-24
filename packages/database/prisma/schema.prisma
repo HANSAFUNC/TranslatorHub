@@ -246,6 +246,8 @@ model Organization {
   auditLogs              AuditLog[]
   translationMemory      TranslationMemoryEntry[]
   webhooks               Webhook[]
+  agentReports           AgentReport[]
+  agentReportIssues      AgentReportIssue[]
 
   @@map("organizations")
 }
@@ -1184,4 +1186,66 @@ model ScreenMockupMarker {
   @@index([mockupId])
   @@index([organizationId, key])
   @@map("screen_mockup_markers")
+}
+
+/* -------------------------------------------------------- agent feedback */
+
+enum AgentIssueKind {
+  UI
+  OMISSION
+}
+
+enum AgentIssueStatus {
+  OPEN
+  FIXED
+  WONTFIX
+}
+
+model AgentReport {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  projectId      String?  @map("project_id") @db.Uuid
+  actorId        String?  @map("actor_id") @db.Uuid
+  actorType      String   @default("mcp") @map("actor_type")
+  mcpClientId    String?  @map("mcp_client_id") @db.Uuid
+  sessionId      String?  @map("session_id")
+  summary        String
+  issueCount     Int      @map("issue_count")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  issues       AgentReportIssue[]
+
+  @@unique([organizationId, mcpClientId, sessionId])
+  @@index([organizationId, createdAt])
+  @@map("agent_reports")
+}
+
+model AgentReportIssue {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  reportId       String            @map("report_id") @db.Uuid
+  projectId      String?           @map("project_id") @db.Uuid
+  kind           AgentIssueKind
+  status         AgentIssueStatus  @default(OPEN)
+  tool           String
+  errorCode      String?           @map("error_code")
+  title          String
+  detail         String
+  screen         String?
+  severity       String?
+  evidenceInput  Json?             @map("evidence_input")
+  evidenceReturn Json?             @map("evidence_return")
+  fingerprint    String
+  occurrences    Int               @default(1)
+  resolvedNote   String?           @map("resolved_note")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  report       AgentReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, fingerprint])
+  @@index([organizationId, status, createdAt])
+  @@map("agent_report_issues")
 }
