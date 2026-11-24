@@ -10,7 +10,7 @@
 /* eslint-disable no-undef -- `WebSocket` is a Node global the flat config does not list. */
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const CDP = 'http://127.0.0.1:9381';
 const WEB = process.env.WEB ?? 'http://localhost:3000';
@@ -80,7 +80,11 @@ const counts = await evaluate(`(async () => {
   const tools = body.data?.remote ?? [];
   return {
     tools: tools.length,
+    names: tools.map((t) => t.name),
     projectScoped: tools.filter((t) => t.inputSchema && t.inputSchema.properties && 'project_id' in t.inputSchema.properties).length,
+    // The docs make a sharper claim than "has a project_id": it is the *first* parameter there. The
+    // JSON object's key order is the schema's declaration order, which is what the claim is about.
+    firstParam: tools.filter((t) => t.inputSchema && t.inputSchema.properties && Object.keys(t.inputSchema.properties)[0] === 'project_id').length,
     said: (document.body.innerText.match(/(\\d+) 个工具里有 (\\d+) 个/) ?? []).slice(1).map(Number),
     // The onboarding steps are on the tab the page opens on; this runs before the check moves to
     // the tool table, so a missing sentence means the page is wrong rather than that we looked away.
@@ -91,6 +95,77 @@ check(
   counts.said[0] === counts.tools && counts.said[1] === counts.projectScoped,
   'the onboarding step counts the tools it actually has',
   `页面说 ${counts.said.join(' / ') || (counts.sawSentence ? '（没解析出数字）' : '（这一步不在当前标签页）')}，注册表是 ${counts.tools} / ${counts.projectScoped}`,
+);
+
+/* -------------------------------------------- the numbers the documents print */
+
+/**
+ * The registry's size as the documents state it, held to the registry.
+ *
+ * Why this exists: "22 个工具" survived a whole feature cycle in four files, and this check passed
+ * the entire time — because it compared the page against the API, and the page *counts* from the
+ * API, so the invariant held at 22 while every number a reader actually read was wrong. Prose is
+ * where the drift lives, so the prose is read here and compared to the same registry. Three
+ * claims, one per thing that moves: the total, the read/write split, and the `project_id` count.
+ */
+const doc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+
+/**
+ * The tools the server declares as writes, read out of the file that declares them.
+ *
+ * There is no second copy to compare against: `WRITE_TOOLS` in `apps/mcp-remote/src/server.ts` is
+ * where "this call changes the platform" is decided, and it is what the `readOnlyHint` a client
+ * sees is built from. Comments inside the literal are stripped first — one of them names
+ * `get_agent_reports`, which is the read between the two writes.
+ */
+function writeToolsFromServer() {
+  const source = doc('apps/mcp-remote/src/server.ts');
+  const literal = /const WRITE_TOOLS = new Set<string>\(\[([\s\S]*?)\]\)/.exec(source);
+  if (!literal) throw new Error('WRITE_TOOLS is not in apps/mcp-remote/src/server.ts any more; this check needs updating');
+  return [...literal[1].replace(/\/\/[^\n]*/g, '').matchAll(/'([a-z_]+)'/g)].map((match) => match[1]);
+}
+
+const writeTools = writeToolsFromServer();
+const mcpDoc = doc('docs/MCP.md');
+
+// `N 个工具`, in both living documents. At least three statements have to be found, or a reworded
+// sentence would retire the assertion without anybody noticing that it had.
+const totals = [
+  ...['docs/README.md', 'docs/MCP.md'].flatMap((name) =>
+    [...doc(name).matchAll(/(\d+) 个工具/g)].map((match) => ({ name, said: Number(match[1]) })),
+  ),
+];
+const wrongTotals = totals.filter((row) => row.said !== counts.tools);
+check(
+  totals.length >= 3 && wrongTotals.length === 0,
+  'every "N 个工具" the docs state is the registry’s size',
+  wrongTotals.length ? wrongTotals.map((row) => `${row.name}: ${row.said}`).join(', ') : `${totals.length} 处，都是 ${counts.tools}`,
+);
+
+// The read/write split, which is a subtraction over the same registry and is broken by adding a
+// tool before adding it to `WRITE_TOOLS` — a mistake that would reach a client as a write it is
+// told is read-only.
+const readOnlySaid = [...mcpDoc.matchAll(/其余 (\d+) 个为只读/g)].map((match) => Number(match[1]));
+const readOnlyExpected = counts.tools - writeTools.length;
+check(
+  readOnlySaid.length > 0 && readOnlySaid.every((said) => said === readOnlyExpected),
+  'the read/write split the docs state is the one the server declares',
+  `docs 说 ${readOnlySaid.join('/') || '（没解析出）'}，server 声明 ${writeTools.length} 个写工具，注册表 ${counts.tools} 个 → 只读 ${readOnlyExpected}`,
+);
+
+const unregistered = writeTools.filter((name) => !counts.names.includes(name));
+check(unregistered.length === 0, 'every tool the server declares as a write is a registered tool', unregistered.join(', '));
+
+// The `project_id` sentence. It is the *first* parameter there, not merely present — `report_session`
+// takes it second, so the docs' 20 and the web page's own "has a project_id" count (21) are two
+// different claims, and this pins the narrower one.
+const projectIdSaid = /(\d+) 个工具里有 (\d+) 个把它当第一个参数/.exec(mcpDoc);
+check(
+  projectIdSaid !== null && Number(projectIdSaid[1]) === counts.tools && Number(projectIdSaid[2]) === counts.firstParam,
+  'the project_id count in the docs is the number of tools that take it first',
+  projectIdSaid
+    ? `docs 说 ${projectIdSaid[1]} / ${projectIdSaid[2]}，注册表是 ${counts.tools} / ${counts.firstParam}`
+    : '（没解析出）',
 );
 
 // The tools live under their own tab (the page opens on the guide), so a reader gets there by clicking
