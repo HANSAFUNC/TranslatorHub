@@ -3,27 +3,39 @@ import type { ActorContext } from '@localehub/permissions';
 import {
   AGENT_EVIDENCE_MAX_BYTES,
   AGENT_ISSUE_MAX_BYTES,
+  AGENT_REPORT_CODE_MAX,
+  AGENT_REPORT_DETAIL_MAX,
+  AGENT_REPORT_MAX_ISSUES,
+  AGENT_REPORT_SUMMARY_MAX,
+  AGENT_REPORT_TITLE_MAX,
+  AGENT_REPORT_TOOL_MAX,
   ErrorCode,
   LocaleHubError,
   fingerprintIssue,
   type AgentIssueKind,
 } from '@localehub/contracts';
-import { prepareEvidence } from './redact';
+import { prepareEvidence, scanForSecrets } from './redact';
 
 /**
  * Agent feedback, the write half: what `report_session` puts in the database.
  *
  * An Agent's session ends with one call — a summary and 0..n issues, each carrying the raw tool input
  * and the platform's answer. This module turns that into rows in `agent_reports` and
- * `agent_report_issues`. Three things are worth knowing before reading it:
+ * `agent_report_issues`. Four things are worth knowing before reading it:
  *
  *   - **The wire and the columns disagree on purpose, and this is where they meet.** The caller sends
  *     `error_code`, `sessionId` and a lowercase `'ui'`; the columns are `errorCode`, `sessionId` and
  *     `UI`. The mapping happens here and nowhere else, so no snake_case reaches a Prisma call and no
  *     `'ui'` reaches an enum column.
- *   - **Evidence is scrubbed and bounded before it is stored.** `prepareEvidence` redacts first by key
- *     name and then by the shapes a credential takes, and truncates only afterwards (see `redact.ts`).
- *     A report that leaks a token is worse than one that keeps "[redacted]" where the evidence was.
+ *   - **Everything the Agent wrote is scrubbed before it is stored, prose included.** The evidence goes
+ *     through `prepareEvidence` (both layers, then a byte budget); `summary`, `title` and `detail` get
+ *     the same value-level scan, because free text is exactly where a token comes back at us. A report
+ *     that leaks a credential is worse than one that keeps "[redacted]" where the words were.
+ *   - **Nothing is refused for being long, except a runaway issue count.** Field limits cut and mark
+ *     (`clip`) rather than reject: the report is the deliverable, and losing it to a long field is the
+ *     failure this feature exists to prevent. More than `AGENT_REPORT_MAX_ISSUES` issues is the one
+ *     thing that *is* refused — a caller sending 30 has a bug, and silently dropping reported problems
+ *     would be worse than telling it so.
  *   - **Two counters answer two different questions.** `seenBefore` is how many rows with this
  *     fingerprint already existed in the organization *before* this call — triage's "how many Agents
  *     hit this wall?"; `occurrences` is how many issues *this call* collapsed into the row it wrote. One
@@ -91,7 +103,22 @@ export async function recordAgentReport(
   input: AgentReportWriteInput,
   tx: Prisma.TransactionClient,
 ): Promise<AgentReportWriteResult> {
-  const { organizationId, actorId, mcpClientId, sessionId, projectId, summary } = input;
+  const { organizationId, actorId, mcpClientId, sessionId, projectId } = input;
+
+  // The one thing this path refuses. A report that arrives with 30 issues is a runaway caller, and
+  // silently keeping 20 of them would hide exactly what the Agent went out of its way to say.
+  if (input.issues.length > AGENT_REPORT_MAX_ISSUES) {
+    throw new LocaleHubError(
+      ErrorCode.VALIDATION_ERROR,
+      `一次收尾最多 ${AGENT_REPORT_MAX_ISSUES} 条问题，这次带了 ${input.issues.length} 条。只报最值得修的那些，其余写进 summary。`,
+      422,
+      { limit: AGENT_REPORT_MAX_ISSUES, actual: input.issues.length },
+    );
+  }
+
+  // Prose, so it gets the same scan the issue fields get — and the same ceiling, cut rather than
+  // refused.
+  const summary = clip(scanProse(input.summary), AGENT_REPORT_SUMMARY_MAX);
 
   const issues = collapseByFingerprint(input.issues);
 
@@ -248,18 +275,54 @@ function toRow(issue: AgentReportWriteInput['issues'][number], fingerprint: stri
   const evidence = prepareIssueEvidence(issue.input, issue.response);
   return {
     kind: STORED_KIND[issue.kind],
-    tool: issue.tool,
-    errorCode: issue.error_code ?? null,
+    // `tool` and `error_code` are identifiers, not prose: cut to their own limits, never scanned
+    // (the same reason `fingerprintIssue` hashes them as given).
+    tool: clip(issue.tool, AGENT_REPORT_TOOL_MAX),
+    errorCode: issue.error_code === undefined ? null : clip(issue.error_code, AGENT_REPORT_CODE_MAX),
     // Stored as the Agent wrote it. Normalisation exists to make two spellings of one issue share a
     // fingerprint; the page that reads these rows shows human words, and those are the Agent's.
-    title: issue.title,
-    detail: issue.detail,
+    title: clip(scanProse(issue.title), AGENT_REPORT_TITLE_MAX),
+    detail: clip(scanProse(issue.detail), AGENT_REPORT_DETAIL_MAX),
     screen: issue.screen ?? null,
     severity: issue.severity ?? null,
     evidenceInput: evidence.input,
     evidenceReturn: evidence.response,
     fingerprint,
   };
+}
+
+/**
+ * Appended to a field that was longer than its limit, so a reader can tell a cut from a short answer.
+ */
+const TRUNCATED_MARKER = '…[truncated]';
+
+/**
+ * A field the Agent wrote as prose, with anything credential-shaped replaced by `[redacted]`.
+ *
+ * `summary`, `title` and `detail` are free text — exactly where an Agent pastes an upstream error, a
+ * header or a URL back at us — so they get the same value-level scan the evidence gets. Scanning
+ * happens before `clip` for the same reason `prepareEvidence` redacts before it truncates: cutting
+ * first can leave part of a token in what is kept.
+ *
+ * Structured identifiers (`tool`, `error_code`, `screen`) are deliberately not scanned: they name
+ * platform things, and rewriting one would corrupt the identity the fingerprint is built from.
+ */
+function scanProse(text: string): string {
+  return scanForSecrets(text).value as string;
+}
+
+/**
+ * Hold a field inside its limit without losing the report.
+ *
+ * A rejected report is worse than a long one — the report is the whole deliverable — so an over-long
+ * field is cut and marked rather than refused. The marker is counted inside the limit, so a stored
+ * value is never longer than its constant allows; a limit too small to hold the marker gets a plain
+ * cut rather than a value longer than the limit.
+ */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  if (max <= TRUNCATED_MARKER.length) return text.slice(0, max);
+  return text.slice(0, max - TRUNCATED_MARKER.length) + TRUNCATED_MARKER;
 }
 
 /**

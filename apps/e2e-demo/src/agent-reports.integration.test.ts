@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient, TenantPrisma } from '@localehub/database';
+import { AGENT_REPORT_DETAIL_MAX, AGENT_REPORT_MAX_ISSUES, AGENT_REPORT_SUMMARY_MAX } from '@localehub/contracts';
 import { writeAgentReport } from '@localehub/domain';
 
 /**
@@ -14,6 +15,8 @@ import { writeAgentReport } from '@localehub/domain';
  *   - the wire's lowercase `ui` and snake_case `error_code` become Prisma's `UI` and `errorCode`;
  *   - the title is stored as the Agent wrote it, while only the fingerprint sees the normalised form
  *     (that is why "坐标出框了" and "坐标出框了！" are one issue and still two readable rows);
+ *   - a credential pasted into free text is scrubbed, and a field over its limit is cut and marked
+ *     rather than refused — the report is the deliverable;
  *   - `seenBefore` counts rows that already existed, and `occurrences` counts the ones this call
  *     merged — two different questions that a single counter would answer wrongly;
  *   - the rows carry `organization_id`, so RLS answers another organization with nothing.
@@ -41,6 +44,9 @@ const ISSUE: IssueInput = {
 };
 
 const issue = (over: Partial<IssueInput> = {}): IssueInput => ({ ...ISSUE, ...over });
+
+/** A credential-shaped string, of the kind an Agent pastes back at the platform inside its prose. */
+const TOKEN = 'lh_mcp_abcdefghijklmnopqrstuvwxyz012345';
 
 const emailA = `agent-reports-a-${runId}@localehub.dev`;
 const emailB = `agent-reports-b-${runId}@localehub.dev`;
@@ -131,7 +137,12 @@ afterAll(async () => {
 
 describe('agent reports', () => {
   it('stores issues with their evidence, and counts a repeat as seen-before', async () => {
-    const first = await report({ sessionId: 's1', issues: [issue({ title: '坐标出框了' })] });
+    const first = await report({
+      sessionId: 's1',
+      // The token sits in `detail`, not in the evidence: free text is where a credential actually
+      // arrives, and it is the field a key-name filter walks straight past.
+      issues: [issue({ title: '坐标出框了', detail: `平台返回里有「Authorization: Bearer ${TOKEN}」` })],
+    });
     expect(first.recorded).toBe(1);
     expect(first.issues[0]!.seenBefore).toBe(0);
 
@@ -157,18 +168,56 @@ describe('agent reports', () => {
     });
     expect(stored.evidenceInput).toEqual(ISSUE.input);
     expect(stored.evidenceReturn).toEqual(ISSUE.response);
+    // Nothing anywhere in the row carries the credential, and the sentence it sat in is still readable.
+    expect(stored.detail).toContain('[redacted]');
+    expect(JSON.stringify(stored)).not.toContain(TOKEN);
 
     // A retry that carries the same session id is the same closing report, not a second one — that is
     // what keeps a retried call from inflating the counts.
     const retried = await report({ sessionId: 's2', issues: [issue({ title: '坐标出框了！' })] });
     expect(retried.reportId).toBe(second.reportId);
     expect(retried.issues[0]!.seenBefore).toBe(2);
+
+    // An over-long field loses its tail, not the report: both are cut, marked, and stored inside the
+    // limit the contract states.
+    const long = { detail: `开头：${'长'.repeat(4000)}`, summary: '总'.repeat(3000) };
+    const clipped = await report({
+      sessionId: 's4',
+      summary: long.summary,
+      issues: [issue({ title: '超长的 detail', detail: long.detail })],
+    });
+    expect(clipped.recorded).toBe(1);
+    const clippedRow = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReportIssue.findUniqueOrThrow({ where: { id: clipped.issues[0]!.id } }),
+    );
+    expect(clippedRow.detail.length).toBeLessThanOrEqual(AGENT_REPORT_DETAIL_MAX);
+    expect(clippedRow.detail).toContain('…[truncated]');
+    expect(clippedRow.detail.startsWith('开头：')).toBe(true);
+    const clippedReport = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReport.findUniqueOrThrow({ where: { id: clipped.reportId } }),
+    );
+    expect(clippedReport.summary.length).toBeLessThanOrEqual(AGENT_REPORT_SUMMARY_MAX);
+    expect(clippedReport.summary).toContain('…[truncated]');
+    expect(clippedReport.issueCount).toBe(1);
   }, 60_000);
 
   it('collapses identical issues inside one call and counts them', async () => {
     const result = await report({ sessionId: 's3', issues: [issue({}), issue({})] });
     expect(result.recorded).toBe(1);
     expect(result.issues[0]!.occurrences).toBe(2);
+
+    // The ceiling on one call is the one thing refused rather than trimmed: keeping 20 of 30 problems
+    // and saying nothing would hide exactly what the Agent went out of its way to report.
+    await expect(
+      report({
+        sessionId: 'too-many',
+        issues: Array.from({ length: AGENT_REPORT_MAX_ISSUES + 1 }, (_, index) => issue({ title: `问题 ${index}` })),
+      }),
+    ).rejects.toThrow(`最多 ${AGENT_REPORT_MAX_ISSUES} 条`);
+    const refused = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReport.count({ where: { sessionId: 'too-many' } }),
+    );
+    expect(refused).toBe(0);
   }, 60_000);
 
   it('keeps one organization’s reports out of another’s reach', async () => {
