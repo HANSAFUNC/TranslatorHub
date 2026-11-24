@@ -25,8 +25,12 @@ interface FakeRedis {
  * A Redis just real enough: the pipeline the limiter uses, and a TTL it can read.
  *
  * `fail` makes `exec()` reject the way an unreachable server does, which is the degradation path.
+ * `commandErrorAt` makes one *command* fail instead, which is the shape ioredis actually answers
+ * with: `exec()` still resolves, and that command's entry holds the error — index 0 is the `INCR`,
+ * index 1 the `EXPIRE`. `ttl` overrides the answer, for the state a failed `EXPIRE` leaves behind:
+ * a key that exists with no expiry, which real Redis reports as -1.
  */
-function fakeRedis(options: { fail?: boolean } = {}): IORedis & FakeRedis {
+function fakeRedis(options: { fail?: boolean; commandErrorAt?: number; ttl?: number } = {}): IORedis & FakeRedis {
   const counters: FakeRedis['counters'] = new Map();
   const windowMs = 60_000;
   return {
@@ -45,6 +49,15 @@ function fakeRedis(options: { fail?: boolean } = {}): IORedis & FakeRedis {
         },
         async exec() {
           if (options.fail) throw new Error('ECONNREFUSED');
+          if (options.commandErrorAt !== undefined) {
+            // Nothing is counted on this path: a command that failed did not run, so the counter in
+            // `counters` is untouched — which is exactly why the limiter cannot read a number out of
+            // the errored entry.
+            return [
+              [options.commandErrorAt === 0 ? new Error('READONLY You can’t write against a read only replica.') : null, 1],
+              [options.commandErrorAt === 1 ? new Error('READONLY You can’t write against a read only replica.') : null, 1],
+            ];
+          }
           const now = Date.now();
           const existing = counters.get(key);
           const entry = !existing || existing.expiresAt <= now ? { count: 0, expiresAt: now + windowMs } : existing;
@@ -56,6 +69,7 @@ function fakeRedis(options: { fail?: boolean } = {}): IORedis & FakeRedis {
       return pipeline;
     },
     async ttl(key: string) {
+      if (options.ttl !== undefined) return options.ttl;
       const entry = counters.get(key);
       if (!entry) return -2;
       return Math.ceil((entry.expiresAt - Date.now()) / 1_000);
@@ -132,6 +146,40 @@ describe('the report limiter', () => {
     // The calls are still counted — in this process, which is weaker than Redis but is a limit. An
     // "unavailable Redis means no limit" reading would make an outage the way to get around it.
     expect((await limit('token')).allowed).toBe(false);
+  });
+
+  it('does not fail open when a command fails inside a resolved pipeline, either command', async () => {
+    // The half of the outage the `catch` never sees: ioredis resolves `exec()` with the Error in the
+    // failed command's own entry, so an `INCR` error read as `Number(null)` is 0 and `?? 1` is 1 —
+    // allowed, on every call, for as long as the replica stays read-only. An `EXPIRE` error is worse:
+    // the count climbs on a bucket that never expires. Both are failures of the Redis path, so both
+    // have to reach the same degradation the rejected `exec()` does.
+    for (const commandErrorAt of [0, 1]) {
+      quiet();
+      const limit = createReportLimiter(fakeRedis({ commandErrorAt, ttl: commandErrorAt === 1 ? -1 : undefined }), 6);
+
+      for (let call = 1; call <= 6; call += 1) {
+        expect((await limit('token')).allowed, `command ${commandErrorAt}, call ${call}`).toBe(true);
+      }
+      expect((await limit('token')).allowed, `command ${commandErrorAt}`).toBe(false);
+    }
+  });
+
+  it('a failed EXPIRE does not ban the token: the window it never started still ends', async () => {
+    quiet();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-24T00:00:00.000Z'));
+    // A bucket with no TTL is what a failed `EXPIRE` leaves, and `ttl` answering -1 is how Redis
+    // reports one. Reading that as "the window is still 60 seconds away" (or counting the bucket at
+    // all) refuses the token on every call from here on, while always saying "wait 60 seconds" — a
+    // ban wearing a rate limit's message. Degrading to the local counter means the minute ends.
+    const limit = createReportLimiter(fakeRedis({ commandErrorAt: 1, ttl: -1 }), 6);
+
+    for (let call = 1; call <= 6; call += 1) await limit('token');
+    expect((await limit('token')).allowed).toBe(false);
+
+    vi.setSystemTime(new Date('2026-11-24T00:01:01.000Z'));
+    expect((await limit('token')).allowed).toBe(true);
   });
 
   it('says once that the limit is per-process, not once per call', async () => {

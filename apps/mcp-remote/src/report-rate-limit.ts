@@ -14,9 +14,10 @@ import IORedis from 'ioredis';
  * the same fixed window `apps/api/src/common/rate-limit.ts` uses: the window starts with the first
  * report and later ones do not extend it, so a steady stream cannot hold a bucket open forever.
  *
- * When Redis is unreachable the limit degrades to a per-process counter and stays a limit — weaker
- * than the shared one, but an outage must not be the way around it — and says so once in the log,
- * because a silently weakened limit is a limit nobody checks afterwards.
+ * When Redis is unreachable — or answers with an error for the commands this needs — the limit
+ * degrades to a per-process counter and stays a limit — weaker than the shared one, but an outage
+ * must not be the way around it — and says so once in the log, because a silently weakened limit is a
+ * limit nobody checks afterwards.
  */
 
 /**
@@ -88,8 +89,19 @@ export function createReportLimiter(redis: IORedis | null, perMinute = REPORT_LI
       const pipeline = redis.multi();
       pipeline.incr(bucket);
       pipeline.expire(bucket, WINDOW_SECONDS, 'NX');
-      const results = (await pipeline.exec()) as [Error | null, number][] | null;
-      const count = Number(results?.[0]?.[1] ?? 1);
+      const results = (await pipeline.exec()) as [Error | null, unknown][] | null;
+      // A rejected `exec()` is not the only way this fails. ioredis resolves the promise when a
+      // *command* failed, with the Error in that command's own entry, so the shape `[Error, null]` is
+      // an outage wearing a successful result's clothes. Reading the number next to it anyway is how a
+      // limiter stops limiting: an `INCR` error would read as a count of 1 — allowed, on every call,
+      // for as long as the replica stays read-only — and the `catch` below, whose whole job is to
+      // degrade to the local counter, would never fire. An `EXPIRE` error is the other half of it: the
+      // bucket exists with no TTL, so the count climbs into a window that never ends and the token is
+      // refused forever, always told to wait 60 seconds. Both are failures of the Redis path.
+      const failed = results?.find(([error]) => error instanceof Error)?.[0];
+      if (!results || failed) throw failed instanceof Error ? failed : new Error('the pipeline returned no results');
+
+      const count = Number(results[0]![1]);
       const ttl = Number(await redis.ttl(bucket));
       return {
         allowed: count <= perMinute,
