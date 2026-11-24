@@ -327,6 +327,21 @@ describe('agent reports', () => {
     expect(result.recorded).toBe(1);
     expect(result.issues[0]!.occurrences).toBe(2);
 
+    // The count has to reach the column, not only the response: the response is this call's own
+    // arithmetic, and the read sums what is on disk. A `2` that lived only in the response would make
+    // every group's count equal its row count — the collapse invisible to the one reader who has to
+    // see it, and `AgentReportListItem.occurrences`'s own docstring a lie.
+    const stored = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReportIssue.findUniqueOrThrow({ where: { id: result.issues[0]!.id } }),
+    );
+    expect(stored.occurrences).toBe(2);
+
+    // The same group, read the way triage reads it: one row, two sightings. `openCount` counts rows,
+    // so the two counters disagreeing here is the fact that makes a collapse visible at all.
+    const collapsed = (await listReports({})).filter((row) => row.fingerprint === result.issues[0]!.fingerprint);
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]).toMatchObject({ occurrences: 2, openCount: 1, fixedCount: 0 });
+
     // The ceiling on one call is the one thing refused rather than trimmed: keeping 20 of 30 problems
     // and saying nothing would hide exactly what the Agent went out of its way to report.
     await expect(
@@ -339,6 +354,40 @@ describe('agent reports', () => {
       tx.agentReport.count({ where: { sessionId: 'too-many' } }),
     );
     expect(refused).toBe(0);
+  }, 60_000);
+
+  it('answers with the newest sighting’s wrap-up, not just its words', async () => {
+    // A title of this run's own, and two summaries that cannot be confused with each other: the point
+    // is that the line a maintainer reads arrives with the sentence the Agent wrote about what it was
+    // doing — the context the summary is required for — and that it is the *newest* one.
+    const title = `收尾要跟着问题一起回来 ${runId}`;
+    const summaries = [`第一次：导到一半撞上了（${runId}）`, `第二次：这次走完了（${runId}）`];
+    const first = await report({ sessionId: 'w1', summary: summaries[0], issues: [issue({ title, detail: '第一次撞上' })] });
+    const second = await report({ sessionId: 'w2', summary: summaries[1], issues: [issue({ title, detail: '第二次撞上' })] });
+    const fingerprint = second.issues[0]!.fingerprint;
+    expect(first.issues[0]!.fingerprint).toBe(fingerprint);
+
+    // Rows and reports read out of the database, not out of the two write responses. Which sighting is
+    // the newest is decided the way the read decides it — `(createdAt, id)` — because `created_at` is a
+    // millisecond column and two sightings can share one.
+    const rows = await tenant.withOrganization(organizationA, (tx) => tx.agentReportIssue.findMany({ where: { fingerprint } }));
+    expect(rows).toHaveLength(2);
+    const reports = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReport.findMany({ where: { id: { in: rows.map((row) => row.reportId) } } }),
+    );
+    // Both wrap-ups are really in the database and they differ, so the answer below can only be
+    // right by picking one of them — and it has to be the one the newest row names.
+    expect(new Set(reports.map((row) => row.summary))).toEqual(new Set(summaries));
+    const byId = new Map(reports.map((row) => [row.id, row]));
+    const newest = [...rows].sort(
+      (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1),
+    ).at(-1)!;
+
+    const found = (await listReports({})).filter((row) => row.fingerprint === fingerprint);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.summary).toBe(byId.get(newest.reportId)!.summary);
+    expect(found[0]!.reportId).toBe(newest.reportId);
+    expect(found[0]!.sessionId).toBe(byId.get(newest.reportId)!.sessionId);
   }, 60_000);
 
   it('keeps one organization’s reports out of another’s reach', async () => {

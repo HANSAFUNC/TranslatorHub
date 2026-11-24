@@ -6,6 +6,7 @@ import {
   AGENT_REPORT_CODE_MAX,
   AGENT_REPORT_DETAIL_MAX,
   AGENT_REPORT_MAX_ISSUES,
+  AGENT_REPORT_SCREEN_MAX,
   AGENT_REPORT_SUMMARY_MAX,
   AGENT_REPORT_TITLE_MAX,
   AGENT_REPORT_TOOL_MAX,
@@ -50,7 +51,8 @@ import { prepareEvidence, scanForSecrets } from './redact';
  *   - **No answer to a blocked Agent is a dead end until somebody reads it.** The read half exists so
  *     that "10 个 Agent 都撞上" is one line with a count, not ten reports — and so that a fix is
  *     recorded against the fingerprint, which is what tells the next reader whether this is the same
- *     wall as last time.
+ *     wall as last time. Each line carries the newest sighting's own words *and* that report's
+ *     wrap-up, because "what was the Agent doing when it hit this" is the first question triage asks.
  */
 
 /** What the MCP tool hands the domain, in the tool's own (wire) shape. */
@@ -122,6 +124,10 @@ interface PreparedIssue {
     evidenceInput: StoredEvidence;
     evidenceReturn: StoredEvidence;
     fingerprint: string;
+    // The column the read sums over a fingerprint's rows, so it is part of the row rather than a
+    // number that lives only in the response: a collapse inside one call is invisible to triage
+    // until it is written down.
+    occurrences: number;
   };
 }
 
@@ -250,6 +256,21 @@ export interface AgentReportListItem {
    */
   organizationId: string;
   projectId: string | null;
+  /**
+   * The wrap-up of the report the newest sighting came in on: what that Agent was doing, what state it
+   * left the platform in, what it still had to do — in its own words.
+   *
+   * The write side requires it of every session, including the ones that went fine, and says so at
+   * length; this is where it pays off. An issue on its own is a sentence about a defect, and the
+   * question triage has to answer first is "on which road did the Agent hit it" — which is a question
+   * only this field answers. Like everything else here it is scrubbed free text, and like the whole
+   * read it is platform-staff-only: `agent_reports` is a tenant table behind RLS, and this read is the
+   * one path that opens the bypass.
+   */
+  summary: string;
+  /** The report the sample belongs to, and the session it was filed under when the caller named one. */
+  reportId: string;
+  sessionId: string | null;
   /** Sightings summed over the group's rows: each row counts the wire issues it collapsed itself. */
   occurrences: number;
   openCount: number;
@@ -335,6 +356,11 @@ export async function listAgentReports(
       // Oldest first, so each later row overwrites the sample fields: the line a triager reads carries
       // the newest sighting's words, organization, project and evidence.
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      // The wrap-up of the report the row came in on, so a group arrives with the sentence describing
+      // what the Agent was doing when it hit the wall — the summary's stated purpose. A join inside
+      // this transaction, so it inherits the same single RLS bypass `withPlatformStaff` opened and
+      // adds no second way into `agent_reports`.
+      include: { report: { select: { id: true, summary: true, sessionId: true } } },
     });
     return (
       collapseRows(rows)
@@ -397,6 +423,8 @@ interface IssueRow {
   createdAt: Date;
   evidenceInput: unknown;
   evidenceReturn: unknown;
+  /** The report this row was filed in — where the wrap-up that gives the row its context lives. */
+  report: { id: string; summary: string; sessionId: string | null };
 }
 
 /** A group while it is being built: the counters it is summed from, plus the line the caller reads. */
@@ -409,9 +437,10 @@ interface GroupedReport {
  * Collapse rows into one line per fingerprint.
  *
  * Rows must arrive oldest first. The newest row of a group supplies the sample — its words, its
- * organization, its project, its evidence, its clock — while the counters describe every row the group
- * has ever had, which is what makes a recurrence visible rather than a reopening: two fixed sightings
- * and one new open one read as "已修 2 / 又有 1", not as a group that went back to open.
+ * organization, its project, its report's wrap-up, its evidence, its clock — while the counters describe
+ * every row the group has ever had, which is what makes a recurrence visible rather than a reopening:
+ * two fixed sightings and one new open one read as "已修 2 / 又有 1", not as a group that went back to
+ * open.
  */
 function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
   const byFingerprint = new Map<
@@ -443,6 +472,12 @@ function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
         screen: sample.screen,
         organizationId: sample.organizationId,
         projectId: sample.projectId,
+        // From the sample's own report, so the wrap-up on the line is the one that belongs to the
+        // words and the evidence beside it — a session's second sighting should not be explained by
+        // the summary of its first.
+        summary: sample.report.summary,
+        reportId: sample.report.id,
+        sessionId: sample.report.sessionId,
         occurrences,
         openCount: counts.open,
         fixedCount: counts.fixed,
@@ -517,9 +552,15 @@ async function resolveReport(
  * Two Agents describing one wall never choose the same words, and neither does one Agent reporting the
  * same issue twice in a call. The first of a group supplies the row — its words, its evidence — and the
  * rest are counted in `occurrences`: the group is one thing to fix, hit N times.
+ *
+ * The rows are built once every issue has been seen, because the count is only final then and
+ * `occurrences` is one of the columns. That column is what the read sums to get a group's sighting
+ * count, so a group whose issues were collapsed inside one call says 2 while it has one row — the
+ * difference between "how many times was this hit" and "how many rows does it have", which is exactly
+ * the difference a recurrence has to be visible through.
  */
 function collapseByFingerprint(issues: AgentReportWriteInput['issues']): PreparedIssue[] {
-  const byFingerprint = new Map<string, PreparedIssue>();
+  const byFingerprint = new Map<string, { issue: FoldedIssue; fingerprint: string; occurrences: number }>();
   for (const wire of issues) {
     // The one place the wire's optional text fields are folded to the single convention `undefined`,
     // before anything reads them: the fingerprint hashes them and the row stores them, and neither
@@ -530,15 +571,25 @@ function collapseByFingerprint(issues: AgentReportWriteInput['issues']): Prepare
       screen: optionalText(wire.screen),
       severity: optionalText(wire.severity),
     };
+    // Hashed here, on the folded value and *before* `toRow` scans and cuts anything: the fingerprint
+    // has to name the issue the Agent sent, not the row that ends up stored. Moving this line below
+    // the row construction would re-key every group already in the database the moment storage
+    // started treating a field differently from the hash — `screen` is the field that just did.
     const fingerprint = fingerprintIssue(issue);
     const merged = byFingerprint.get(fingerprint);
     if (merged) {
       merged.occurrences += 1;
       continue;
     }
-    byFingerprint.set(fingerprint, { kind: issue.kind, fingerprint, occurrences: 1, row: toRow(issue, fingerprint) });
+    byFingerprint.set(fingerprint, { issue, fingerprint, occurrences: 1 });
   }
-  return [...byFingerprint.values()];
+
+  return [...byFingerprint.values()].map((group) => ({
+    kind: group.issue.kind,
+    fingerprint: group.fingerprint,
+    occurrences: group.occurrences,
+    row: toRow(group.issue, group.fingerprint, group.occurrences),
+  }));
 }
 
 /**
@@ -555,7 +606,7 @@ type FoldedIssue = Omit<AgentReportWriteInput['issues'][number], 'error_code' | 
 };
 
 /** One wire-shaped issue, mapped to the columns it is stored in. */
-function toRow(issue: FoldedIssue, fingerprint: string): PreparedIssue['row'] {
+function toRow(issue: FoldedIssue, fingerprint: string, occurrences: number): PreparedIssue['row'] {
   const evidence = prepareIssueEvidence(issue.input, issue.response);
   return {
     kind: STORED_KIND[issue.kind],
@@ -567,7 +618,12 @@ function toRow(issue: FoldedIssue, fingerprint: string): PreparedIssue['row'] {
     // fingerprint; the page that reads these rows shows human words, and those are the Agent's.
     title: clip(scanProse(issue.title), AGENT_REPORT_TITLE_MAX),
     detail: clip(scanProse(issue.detail), AGENT_REPORT_DETAIL_MAX),
-    screen: issue.screen ?? null,
+    // `screen` is the one field of the fingerprint the Agent words itself — `tool` and `error_code`
+    // name platform things, a screen name is whatever it decided to call the page it was looking at —
+    // so it is treated as the free text it is: scanned like the title, then cut to its own limit. The
+    // fingerprint is unaffected: it hashed the folded value in `collapseByFingerprint`, before this
+    // function ran, so nothing already grouped re-keys when this treatment changes.
+    screen: issue.screen === undefined ? null : clip(scanProse(issue.screen), AGENT_REPORT_SCREEN_MAX),
     // `severity` is free text here — the spec's `'blocker' | 'friction' | 'nit'` is a shape the tool
     // schema enforces, not one this column promises — so it gets the prose treatment too: a credential
     // pasted into any field reaches the database, and this is not a field a triager expects to be long,
@@ -580,6 +636,7 @@ function toRow(issue: FoldedIssue, fingerprint: string): PreparedIssue['row'] {
     evidenceInput: evidence.input,
     evidenceReturn: evidence.response,
     fingerprint,
+    occurrences,
   };
 }
 
@@ -612,13 +669,15 @@ const TRUNCATED_MARKER = '…[truncated]';
 /**
  * A field the Agent wrote as prose, with anything credential-shaped replaced by `[redacted]`.
  *
- * `summary`, `title` and `detail` are free text — exactly where an Agent pastes an upstream error, a
- * header or a URL back at us — so they get the same value-level scan the evidence gets. Scanning
- * happens before `clip` for the same reason `prepareEvidence` redacts before it truncates: cutting
- * first can leave part of a token in what is kept.
+ * `summary`, `title`, `detail` and `severity` are free text — exactly where an Agent pastes an upstream
+ * error, a header or a URL back at us — so they get the same value-level scan the evidence gets, and
+ * `screen` is the fifth: it is the one caller-typed field that is *also* part of the fingerprint, and
+ * being hashed as sent is no reason to store a credential verbatim. Scanning happens before `clip` for
+ * the same reason `prepareEvidence` redacts before it truncates: cutting first can leave part of a
+ * token in what is kept.
  *
- * Structured identifiers (`tool`, `error_code`, `screen`) are deliberately not scanned: they name
- * platform things, and rewriting one would corrupt the identity the fingerprint is built from.
+ * Structured identifiers (`tool`, `error_code`) are deliberately not scanned: they name platform
+ * things, and rewriting one would corrupt the identity the fingerprint is built from.
  */
 function scanProse(text: string): string {
   return scanForSecrets(text).value as string;
