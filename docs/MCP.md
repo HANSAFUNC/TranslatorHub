@@ -299,9 +299,11 @@ apply report，所以 Agent 的落地在同步历史里和人跑 CLI 的落地�
 其余工具与 REST 对应路由一致：只需要角色。`translation.apply` 不在默认 scope 集合里，所以默认签发的
 Token 推得上去、落不下来——这正是规格要的分离。
 
-收尾那三个（§2.12）都不在这张表里：`report_session` **不要求任何 scope**（唯一一个这样做的写工具），
-另两个的闸门是**平台侧身份**而不是 scope——跨组织的读没有哪个组织级授权配得上它，所以那次检查留在
-domain 的 `withPlatformStaff` 里，由 handler 继承（见 §2.12）。
+收尾那三个（§2.12）都不在这张表里：`report_session` **不要求任何 scope，也不要求任何角色**——不在表里的写工具
+不止它一个（`create_project`、`translate_entries`、`submit_review` 同样没有 scope），但那三个各自要求一个角色，
+`report_session` 两者都不查：撞墙的人未必有权限，而一条报不上来的墙就等于没人知道。另两个的闸门是**平台侧身份**
+而不是 scope——跨组织的读没有哪个组织级授权配得上它，所以那次检查留在 domain 的 `withPlatformStaff` 里，
+由 handler 继承（见 §2.12）。
 
 ### 2.7 MCP 自己教怎么用：instructions / 资源 / 提示词 / 字段描述
 
@@ -654,7 +656,7 @@ Agent 这一侧：
 
 | 谁 | 工具 | 做什么 |
 | --- | --- | --- |
-| 任何已认证的 Agent | `report_session` | 收尾：**总结必填**（做了什么 / 平台现在什么状态 / 还剩什么，**即使一切顺利也要写**）+ 最多 20 条问题，每条带原始输入与平台的返回。**不需要 scope**——默认签发的 Token 就能调，否则「没权限」正好挡住撞墙的那个人 |
+| 任何已认证的 Agent | `report_session` | 收尾：**总结必填**（做了什么 / 平台现在什么状态 / 还剩什么，**即使一切顺利也要写**）+ 最多 20 条问题，每条带原始输入与平台的返回。**不需要 scope，也不要求角色**——默认签发的 Token 就能调，否则「没权限」正好挡住撞墙的那个人 |
 | 平台维护侧 | `get_agent_reports` | 按**指纹**归并地读：同一个坑十个 Agent 报过就是一行带 `occurrences`；默认只列 `open`，出现次数多的排前面 |
 | 平台维护侧 | `update_agent_report` | 给一组记下处理结果（`fixed` / `wontfix`，或把整组重新 `open`）与一句「改了什么」 |
 
@@ -666,8 +668,8 @@ Agent 这一侧：
 **`omission`** = 遗漏（该传的屏没传、该导的 key 没导、流程里某一步没人告诉过你）。证据（`issues[].input` /
 `issues[].response`）由 Agent **原样贴**，脱敏在平台这一侧做（`[redacted]`）——改写过的事实读不出真相。
 
-**闸门与限额**：`report_session` 是唯一没有 scope 的写工具，代价是任何人都能循环调用它，所以按
-**Token 每分钟 6 次**限流（第 7 次会告诉调用方还要等几秒）；计数器放在 Redis，因为这个 server 无状态且
+**闸门与限额**：`report_session` **不要求 scope，也不要求角色**——一个撞了墙、手里只有默认 Token 的 Agent 也能把墙报回来；
+代价是任何人都能循环调用它，所以按 **Token 每分钟 6 次**限流（第 7 次会告诉调用方还要等几秒）；计数器放在 Redis，因为这个 server 无状态且
 多副本，进程内的 Map 会让预算随副本数翻倍。另两个工具**只对平台侧开放**：那次读跨所有组织，闸门是 domain 的
 `withPlatformStaff`（校验 `actor.isPlatformAdmin`，再走一次事务内的 `withoutTenantScope` RLS 旁路，
 见 [DATABASE.md](./DATABASE.md#4-租户隔离rls)），而不是 scope——没有哪个组织级授权配得上跨组织的读。

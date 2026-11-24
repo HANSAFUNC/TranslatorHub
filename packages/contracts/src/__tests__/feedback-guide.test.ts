@@ -41,9 +41,10 @@ describe('the wrap-up is taught before the session starts', () => {
   });
 
   it('keeps the wrap-up out of what a session is judged on, so it is not read as a failure report', () => {
-    // "即使一切顺利也要调" is what stops an agent treating the summary as something only a broken
-    // session owes. Pinned because dropping it turns the whole channel into a bug tracker.
-    expect(REMOTE_MCP_INSTRUCTIONS).toContain('即使');
+    // "即使一切顺利也要写" is what stops an agent treating the summary as something only a broken
+    // session owes. Pinned as that phrase rather than as "即使", which almost any sentence in this
+    // register would satisfy — a two-character token is not a requirement.
+    expect(REMOTE_MCP_INSTRUCTIONS).toContain('即使一切顺利也要写');
   });
 });
 

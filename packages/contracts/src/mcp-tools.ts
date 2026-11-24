@@ -114,11 +114,13 @@ export const REMOTE_MCP_TOOL_SCOPES: Partial<Record<RemoteMcpTool, McpScope[]>> 
   // product (every key in the project, then a count across every translation).
   extract_glossary_candidates: [McpScope.GLOSSARY_READ],
   import_glossary_terms: [McpScope.GLOSSARY_WRITE],
-  // `report_session` is absent on purpose, and it is the only write in the registry that is. Every
-  // other write here is work *for* the organization, so a scope says who may do it; this one is the
-  // organization's Agent telling the platform where the platform got in its way, and a scope the
-  // default token lacks would silence exactly the caller that hit the wall. The organization comes
-  // from the token; there is nothing else to authorize.
+  // `report_session` is absent on purpose. It is not the only write missing from this map —
+  // `create_project`, `translate_entries` and `submit_review` are gated by a role instead — but it is
+  // the only one missing *for the caller's sake*. Every other write here is work *for* the
+  // organization, so a scope says who may do it; this one is the organization's Agent telling the
+  // platform where the platform got in its way, and a scope — or a role — the token lacks is exactly
+  // what would silence the caller that hit the wall. The organization comes from the token; there is
+  // nothing else to authorize.
   //
   // The two maintenance tools are absent for the opposite reason. There is no scope that could
   // grant them: the read crosses every tenant, and the gate is inherited from `withPlatformStaff`
@@ -539,9 +541,11 @@ export const remoteToolSchemas = {
    * it hit — with the raw input and the platform's answer attached — and a platform-side maintenance
    * agent reads what accumulates and fixes what it points at. Three things make the loop ring:
    *
-   *   - **No scope.** This is the only write in this registry that is not in `REMOTE_MCP_TOOL_SCOPES`
-   *     (see the comment there). A scope the default token lacks is a scope that silences exactly the
-   *     Agent who hit the wall, and the wall then stays unknown to the people who could move it.
+   *   - **No scope, and no role.** It shares the no-scope half with `create_project`,
+   *     `translate_entries` and `submit_review`, but unlike those three it asserts no role either —
+   *     and the check every other write here makes (a scope, a role, or the maintenance pair's
+   *     platform-side identity) is a check the token that hit the wall may well fail. A wall nobody
+   *     can report stays unknown to the people who could move it.
    *   - **The summary is required even when nothing went wrong.** A session that went fine still files:
    *     the wrap-up is the deliverable, and it is what gives the next session's issues their context
    *     ("当时在干什么"). Issues are the optional half.
