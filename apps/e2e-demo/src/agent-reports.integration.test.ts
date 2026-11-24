@@ -1,22 +1,30 @@
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { PrismaClient, TenantPrisma } from '@localehub/database';
 import {
   AGENT_REPORT_CODE_MAX,
   AGENT_REPORT_DETAIL_MAX,
   AGENT_REPORT_MAX_ISSUES,
   AGENT_REPORT_SUMMARY_MAX,
+  DEFAULT_MCP_SCOPES,
 } from '@localehub/contracts';
 import { listAgentReports, setAgentReportStatus, writeAgentReport } from '@localehub/domain';
+import { ensureApi, ensureRemoteMcp, type ApiHandle } from './api-harness';
 
 /**
  * Agent feedback: where `report_session` puts what an Agent said, and how the platform team reads it
  * back.
  *
- * No HTTP surface exists for it yet — the three tools that call this arrive in a later task — so the
- * suite drives the domain the way `apps/cli/src/seed.ts` drives the tenant client: an organization, an
- * actor, and the real database. What that buys over a seam is the part worth pinning, because every
- * one of them is a place where two representations meet:
+ * Two halves, and they answer different questions. The first drives the domain — an organization, an
+ * actor, and the real database — which is where the storage rules live and where a seam would hide
+ * them. The second drives the *tools* through a real MCP client over Streamable HTTP, which is the
+ * only way to see what this feature actually is: an Agent, holding a token it was not given
+ * deliberately, telling the platform where the platform got in its way.
+ *
+ * The domain half pins, one at a time, the places where two representations meet:
  *
  *   - the wire's lowercase `ui` and snake_case `error_code` become Prisma's `UI` and `errorCode`, in
  *     both directions;
@@ -30,6 +38,11 @@ import { listAgentReports, setAgentReportStatus, writeAgentReport } from '@local
  *   - the maintenance read is the one thing here that is *not* tenant-scoped: it answers with every
  *     organization's rows behind a platform-staff gate, and the test that refuses an ordinary owner
  *     is the test that keeps the RLS bypass from being a capability anyone holds.
+ *
+ * The second half pins what only a real call can show: that the token an Agent already has is enough
+ * to file a report and not enough to read the queue, that the project allowlist still binds when the
+ * report names a project, and that the seventh report in a minute is refused with a delay the caller
+ * can act on.
  */
 
 const runId = Date.now().toString(36);
@@ -486,4 +499,390 @@ describe('agent reports', () => {
     expect(declinedRows.map((row) => row.resolvedNote)).toEqual([null, null, null]);
     expect(declinedRows.map((row) => row.status)).toEqual(['WONTFIX', 'WONTFIX', 'WONTFIX']);
   }, 60_000);
+});
+
+/* ------------------------------------------------------------ the loop, over MCP */
+
+const ROOT = resolve(__dirname, '../../..');
+const API_BASE = process.env.LOCALEHUB_API_URL ?? 'http://localhost:3001/api/v1';
+/** A port of its own, so this suite never talks to a server it did not start. */
+const MCP_PORT = 3035;
+const PASSWORD = 'agent-reports-password-123';
+const STAFF_EMAIL = `agent-reports-staff-${runId}@localehub.dev`;
+
+/**
+ * The platform's own default scope set, unchanged.
+ *
+ * The point of the first test below is what this list does **not** contain: no `translation.write`,
+ * no `glossary.write`, no `translation.review`. `report_session` is the one write in the registry
+ * with no scope of its own — a scope the default token lacks would silence exactly the Agent that
+ * hit the wall — so a token nobody customized can file a report while the same token is refused on
+ * every other write here.
+ */
+const DEFAULT_SCOPES = DEFAULT_MCP_SCOPES;
+
+interface Envelope<T> {
+  success: boolean;
+  data?: T;
+  error?: { code?: string; message?: string; requestId?: string };
+}
+
+/** The API, for the two things MCP cannot do: log in, and mint a token. */
+async function httpCall<T>(
+  path: string,
+  options: { method?: string; body?: unknown; token?: string } = {},
+): Promise<{ status: number; body: Envelope<T> }> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: options.method ?? 'GET',
+    headers: {
+      'content-type': 'application/json',
+      ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+    },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+  const text = await response.text();
+  return { status: response.status, body: text ? (JSON.parse(text) as Envelope<T>) : { success: false } };
+}
+
+/** The MCP result payload, unwrapped from the content block. */
+function mcpPayload<T>(result: unknown): T {
+  const blocks = (result as { content?: { type: string; text?: string }[] }).content ?? [];
+  const block = blocks[0];
+  return JSON.parse(block && block.type === 'text' && block.text ? block.text : '{}') as T;
+}
+
+function mcpTransport(token: string): StreamableHTTPClientTransport {
+  return new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${MCP_PORT}/mcp`), {
+    requestInit: { headers: { authorization: `Bearer ${token}` } },
+  });
+}
+
+/**
+ * One issue in the tool's own shape — with the `null`s an Agent's template produces.
+ *
+ * `screen` and `severity` are deliberately explicit nulls rather than absent keys: that is what a
+ * caller that fills its JSON from a template sends, and a schema that admitted them while the tool
+ * dropped them (or the domain choked on them) is the failure this pins. `input` and `response` are
+ * the evidence, verbatim, which is the only part of a report the maintainer can reproduce from.
+ */
+const wireIssue = (title: string) => ({
+  kind: 'ui' as const,
+  tool: 'upload_screen_mockup',
+  title,
+  detail: 'y=4.64 的标记画到了画布外，平台的报告却写着 clean: true',
+  error_code: 'FRAME_OVERFLOW',
+  input: { name: 'checkout', markers: [{ x: 0.06, y: 4.64 }] },
+  response: { success: true, data: { report: { clean: true, findings: [] } } },
+  screen: null,
+  severity: null,
+});
+
+/** Mint a token over REST, the way the developers page does. */
+async function issueToken(sessionToken: string, name: string, body: Record<string, unknown>): Promise<string> {
+  const issued = await httpCall<{ token: string }>('/mcp-tokens', {
+    method: 'POST',
+    token: sessionToken,
+    body: { name, expiresInDays: 1, ...body },
+  });
+  expect(issued.status, JSON.stringify(issued.body.error)).toBe(201);
+  return issued.body.data!.token;
+}
+
+/**
+ * The three tools, called the way an Agent calls them.
+ *
+ * Every client here is a real MCP client over Streamable HTTP against a server this suite started,
+ * because the wiring between `define(...)` and what a caller receives is not visible from inside the
+ * process: the tool's own text, the scope check the wrapper makes, and the shape the error takes
+ * (`{ error: { code, message } }`, with `details` dropped) are all facts about the wire.
+ */
+describe('agent feedback, over the real MCP client', () => {
+  let api: ApiHandle | null = null;
+  let mcp: ApiHandle | null = null;
+  let sessionToken = '';
+  /** The ordinary token: what its absence of scopes is supposed to make possible. */
+  let ordinary: Client | null = null;
+  /** The same organization seen by an account with the platform flag, which is the only difference. */
+  let staff: Client | null = null;
+  /** Bound to `projectId`, so the allowlist has something to refuse. */
+  let bound: Client | null = null;
+  /** Its own bucket: the limit test spends a whole minute of it. */
+  let limited: Client | null = null;
+
+  const connect = async (token: string): Promise<Client> => {
+    const client = new Client({ name: 'agent-reports-suite', version: '0.0.0' });
+    await client.connect(mcpTransport(token));
+    return client;
+  };
+
+  beforeAll(async () => {
+    api = await ensureApi(API_BASE, { root: ROOT });
+
+    const login = await httpCall<{ token: string }>('/auth/login', {
+      method: 'POST',
+      body: { email: emailA, password: PASSWORD },
+    });
+    sessionToken = login.body.data!.token;
+
+    // The platform-staff half of the loop. Created here rather than borrowed from the domain block
+    // above, because the thing under test is that the *token* carries the flag: `isPlatformAdmin` is
+    // read off the user row when a request authenticates, so proving it travels needs both.
+    const { hashPassword } = await import('@localehub/domain');
+    const passwordHash = await hashPassword(PASSWORD);
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT set_config('app.bypass_rls', 'on', true)`);
+      const account = await tx.user.create({
+        data: { email: STAFF_EMAIL, name: 'Agent Reports Staff', passwordHash, isPlatformAdmin: true },
+      });
+      await tx.membership.create({ data: { organizationId: organizationA, userId: account.id, role: 'ORG_OWNER' } });
+    });
+
+    mcp = await ensureRemoteMcp(MCP_PORT, { root: ROOT });
+
+    ordinary = await connect(await issueToken(sessionToken, `agent-reports-default-${runId}`, { scopes: DEFAULT_SCOPES, projectIds: [] }));
+    bound = await connect(await issueToken(sessionToken, `agent-reports-bound-${runId}`, { scopes: ['project.read'], projectIds: [projectId] }));
+    limited = await connect(await issueToken(sessionToken, `agent-reports-limited-${runId}`, { scopes: ['project.read'], projectIds: [] }));
+
+    const staffLogin = await httpCall<{ token: string }>('/auth/login', {
+      method: 'POST',
+      body: { email: STAFF_EMAIL, password: PASSWORD },
+    });
+    staff = await connect(
+      await issueToken(staffLogin.body.data!.token, `agent-reports-staff-${runId}`, { scopes: ['project.read'], projectIds: [] }),
+    );
+  }, 180_000);
+
+  afterAll(async () => {
+    await Promise.all([ordinary, staff, bound, limited].map((client) => client?.close()));
+    await mcp?.stop();
+    await api?.stop();
+    // This block's own fixture, and the tokens minted for it: the file's cleanup knows about the two
+    // accounts above and nothing else.
+    if (prisma) {
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('app.bypass_rls', 'on', true)`);
+        await tx.user.deleteMany({ where: { email: STAFF_EMAIL } });
+      });
+    }
+  }, 60_000);
+
+  it('files a closing report from a token with only the default scopes', async () => {
+    const title = `默认 token 也能上报 ${runId}`;
+    const sessionId = `mcp-default-${runId}`;
+    const result = await ordinary!.callTool({
+      name: 'report_session',
+      arguments: {
+        summary: `收尾：导完 12 个 key，还剩 3 屏没传（${runId}）`,
+        project_id: projectId,
+        session_id: sessionId,
+        issues: [wireIssue(title)],
+      },
+    });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+
+    const filed = mcpPayload<{
+      reportId: string;
+      recorded: number;
+      issues: { id: string; fingerprint: string; occurrences: number; seenBefore: number }[];
+    }>(result);
+    expect(filed.reportId).toBeTruthy();
+    expect(filed.recorded).toBe(1);
+    expect(filed.issues[0]!.fingerprint).toBeTruthy();
+    expect(filed.issues[0]!.seenBefore).toBe(0);
+
+    // The token that filed it lacks every scope the other writes need. This is the tool's defining
+    // feature rather than an accident, so it is asserted against a refusal on the same token: a scope
+    // the default token lacked would keep exactly the Agent that hit the wall from reporting it.
+    const otherWrite = await ordinary!.callTool({
+      name: 'update_translation_draft',
+      arguments: { project_id: projectId, key: 'checkout.title', locale: 'en-US', value: 'Checkout' },
+    });
+    expect(otherWrite.isError).toBe(true);
+    expect(JSON.stringify(otherWrite.content)).toContain('SCOPE_INSUFFICIENT');
+
+    // Read back from the database rather than from the answer: the tool takes the organization from
+    // the token (it has no argument for it), the project from the argument, and the client id from the
+    // credential. A column that came out null would mean the rate limiter has no per-token key.
+    const stored = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReport.findUniqueOrThrow({ where: { id: filed.reportId } }),
+    );
+    expect(stored).toMatchObject({ organizationId: organizationA, projectId, sessionId, actorType: 'mcp', issueCount: 1 });
+    expect(stored.mcpClientId).toBeTruthy();
+    const [issueRow] = await rowsFor(organizationA, filed.issues[0]!.fingerprint);
+    expect(issueRow).toMatchObject({ title, kind: 'UI', status: 'OPEN', errorCode: 'FRAME_OVERFLOW' });
+    // The explicit nulls the caller sent are the absence of an answer, not the string "null".
+    expect(issueRow!.screen).toBeNull();
+    expect(issueRow!.severity).toBeNull();
+    // The evidence travelled verbatim, which is the half of a report a maintainer can act on.
+    expect(issueRow!.evidenceInput).toEqual({ name: 'checkout', markers: [{ x: 0.06, y: 4.64 }] });
+
+    // The same session id is the same closing report, reached through the tool rather than the domain:
+    // a retried call must not read as a second Agent hitting the same wall.
+    const retried = await ordinary!.callTool({
+      name: 'report_session',
+      arguments: { summary: `收尾：导完 12 个 key（${runId}）`, project_id: projectId, session_id: sessionId, issues: [wireIssue(title)] },
+    });
+    expect(retried.isError, JSON.stringify(retried.content)).toBeFalsy();
+    const again = mcpPayload<{ reportId: string; issues: { seenBefore: number }[] }>(retried);
+    expect(again.reportId).toBe(filed.reportId);
+    expect(again.issues[0]!.seenBefore).toBe(1);
+  }, 120_000);
+
+  it('refuses the maintenance reads to an ordinary token and answers a platform administrator', async () => {
+    const title = `平台侧 triage 走 MCP ${runId}`;
+    const filed = mcpPayload<{ issues: { fingerprint: string }[] }>(
+      await ordinary!.callTool({
+        name: 'report_session',
+        arguments: { summary: `闸门用例（${runId}）`, session_id: `mcp-gate-${runId}`, issues: [wireIssue(title)] },
+      }),
+    );
+    const fingerprint = filed.issues[0]!.fingerprint;
+
+    // A second organization's report of the *same* wall — same tool, kind, error code and title, which
+    // is what one fingerprint means — written through the domain. It is the row that makes the read
+    // below a cross-tenant one, and it is written here rather than borrowed from a test above so this
+    // answer does not depend on the order the tests happen to run in.
+    const elsewhere = await writeAgentReport(tenant, actorB, {
+      projectId: null,
+      sessionId: `mcp-gate-other-${runId}`,
+      summary: '另一个组织的收尾',
+      issues: [{ kind: 'ui', tool: 'upload_screen_mockup', error_code: 'FRAME_OVERFLOW', title, detail: '第二个组织也撞上了', screen: null }],
+    });
+    expect(elsewhere.issues[0]!.fingerprint).toBe(fingerprint);
+
+    // The refusal is the gate's, and the message has to survive the wire: the MCP wrapper keeps
+    // `code` and `message` and drops `details`, so a refusal that only explained itself in `details`
+    // would reach the Agent as a bare 403.
+    const refused = await ordinary!.callTool({ name: 'get_agent_reports', arguments: {} });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain('只有平台侧');
+    expect(JSON.stringify(refused.content)).toContain('ROLE_INSUFFICIENT');
+
+    // Same gate on the write half, and it is checked before anything moves: an ordinary token cannot
+    // mark a group fixed for every organization that hit it.
+    const refusedTriage = await ordinary!.callTool({
+      name: 'update_agent_report',
+      arguments: { fingerprint, status: 'fixed', note: '不该生效的一句' },
+    });
+    expect(refusedTriage.isError).toBe(true);
+    expect(JSON.stringify(refusedTriage.content)).toContain('只有平台侧');
+    const [untouched] = await rowsFor(organizationA, fingerprint);
+    expect(untouched).toMatchObject({ status: 'OPEN', resolvedNote: null });
+
+    // The same call with the flag set answers, grouped — one line per fingerprint, with the counters a
+    // triager sorts by. Two occurrences, one from each organization: a read scoped to either tenant
+    // could only ever count one of them, so the count *is* the cross-tenant answer.
+    const groups = mcpPayload<
+      { fingerprint: string; kind: string; tool: string; errorCode: string | null; title: string; occurrences: number; openCount: number }[]
+    >(await staff!.callTool({ name: 'get_agent_reports', arguments: { status: 'open', limit: 200 } }));
+    const mine = groups.find((group) => group.fingerprint === fingerprint);
+    expect(mine).toMatchObject({
+      kind: 'ui',
+      tool: 'upload_screen_mockup',
+      errorCode: 'FRAME_OVERFLOW',
+      title,
+      occurrences: 2,
+      openCount: 2,
+    });
+
+    // Triaging through the tool: one fingerprint, every organization's rows of it.
+    const note = `已在 MCP 用例里修掉（${runId}）`;
+    const marked = mcpPayload<{ updated: number }>(
+      await staff!.callTool({ name: 'update_agent_report', arguments: { fingerprint, status: 'fixed', note } }),
+    );
+    expect(marked.updated).toBe(2);
+    const ownRows = await rowsFor(organizationA, fingerprint);
+    const otherRows = await rowsFor(organizationB, fingerprint);
+    expect([...ownRows, ...otherRows].map((row) => row.status)).toEqual(['FIXED', 'FIXED']);
+    // The note lands identically on both organizations' rows: it is the platform's answer about a
+    // platform defect, and the organization that never saw this MCP call reads the same sentence.
+    expect(ownRows[0]!.resolvedNote).toContain('MCP 用例');
+    expect(otherRows[0]!.resolvedNote).toBe(ownRows[0]!.resolvedNote);
+
+    // And the default read no longer lists it: "fixed" means gone from the queue, not gone from the
+    // database.
+    const stillOpen = mcpPayload<{ fingerprint: string }[]>(
+      await staff!.callTool({ name: 'get_agent_reports', arguments: {} }),
+    );
+    expect(stillOpen.some((group) => group.fingerprint === fingerprint)).toBe(false);
+  }, 120_000);
+
+  it('still binds a report that names a project to the token’s project allowlist', async () => {
+    // `report_session` is gated on a role nowhere on purpose — the description promises any
+    // authenticated token can file. The allowlist is a different thing: it says which projects this
+    // credential was issued for, and a report is a claim about a project.
+    const foreign = await bound!.callTool({
+      name: 'report_session',
+      arguments: { summary: '不该被接受的一条', project_id: randomUUID(), issues: [] },
+    });
+    expect(foreign.isError).toBe(true);
+    expect(JSON.stringify(foreign.content)).toContain('PROJECT_ACCESS_DENIED');
+
+    const allowed = await bound!.callTool({
+      name: 'report_session',
+      arguments: { summary: `绑定项目里的收尾（${runId}）`, project_id: projectId, session_id: `mcp-bound-${runId}`, issues: [] },
+    });
+    expect(allowed.isError, JSON.stringify(allowed.content)).toBeFalsy();
+
+    // A report with no project at all is still a report — some friction belongs to no project, and the
+    // description says so. Nothing about the allowlist can refuse it.
+    const unattached = await bound!.callTool({
+      name: 'report_session',
+      arguments: { summary: `不属于任何项目的收尾（${runId}）`, session_id: `mcp-unbound-${runId}`, issues: [] },
+    });
+    expect(unattached.isError, JSON.stringify(unattached.content)).toBeFalsy();
+
+    // And a template's way of saying "not filled in" — the empty string — is the same absence as
+    // `null`: stored as SQL NULL, not as `''`. An empty session id would otherwise make every report
+    // from this token one and the same session.
+    const blank = await bound!.callTool({
+      name: 'report_session',
+      arguments: { summary: `空字段的收尾（${runId}）`, session_id: '', project_id: '', issues: [] },
+    });
+    expect(blank.isError, JSON.stringify(blank.content)).toBeFalsy();
+    const blankReport = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReport.findUniqueOrThrow({ where: { id: mcpPayload<{ reportId: string }>(blank).reportId } }),
+    );
+    expect(blankReport.projectId).toBeNull();
+    expect(blankReport.sessionId).toBeNull();
+  }, 120_000);
+
+  it('refuses the seventh report in a minute, naming the delay to wait', async () => {
+    // The abuse control this tool has instead of a role. Counted in Redis, because the server is
+    // stateless and runs on more than one replica: a per-process counter would multiply the budget by
+    // the replica count, which is the one thing a limit must not do.
+    const summary = `限流用例（${runId}）`;
+    const args = { summary, session_id: `mcp-limit-${runId}`, issues: [wireIssue(`限流用例的问题 ${runId}`)] };
+    for (let call = 1; call <= 6; call += 1) {
+      const result = await limited!.callTool({ name: 'report_session', arguments: args });
+      expect(result.isError, `call ${call}: ${JSON.stringify(result.content)}`).toBeFalsy();
+    }
+
+    const seventh = await limited!.callTool({ name: 'report_session', arguments: args });
+    expect(seventh.isError).toBe(true);
+    const text = JSON.stringify(seventh.content);
+    expect(text).toContain('RATE_LIMITED');
+    // The wrapper drops `details`, so the delay has to be in the sentence itself — an Agent that is
+    // told only "too many" retries immediately and spends the rest of the minute being refused.
+    const stated = /请在 (\d+) 秒后再试/.exec(text);
+    expect(stated, text).toBeTruthy();
+    expect(Number(stated![1])).toBeGreaterThan(0);
+    expect(Number(stated![1])).toBeLessThanOrEqual(60);
+
+    // The refusals are the tool's, not the write path's: six reports landed and the seventh was turned
+    // away before it wrote anything. One *report* per session id, six issue rows in it — a retry is a
+    // row, not a second report, which is what keeps the queue's counters honest.
+    const filed = await tenant.withOrganization(organizationA, (tx) =>
+      tx.agentReport.findMany({ where: { sessionId: `mcp-limit-${runId}` }, include: { issues: true } }),
+    );
+    expect(filed).toHaveLength(1);
+    expect(filed[0]!.issues).toHaveLength(6);
+
+    // The bucket is the token's, so a different Agent is not punished for this one's minute.
+    const other = await ordinary!.callTool({
+      name: 'report_session',
+      arguments: { summary: `另一个 token 的收尾（${runId}）`, session_id: `mcp-other-bucket-${runId}`, issues: [] },
+    });
+    expect(other.isError, JSON.stringify(other.content)).toBeFalsy();
+  }, 120_000);
 });

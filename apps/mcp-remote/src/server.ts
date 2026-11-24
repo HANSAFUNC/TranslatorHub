@@ -7,15 +7,18 @@ import {
   assertPlaceholdersPreserved,
   createProject,
   extractTermCandidates,
+  listAgentReports,
   recordAudit,
   resolveMockupInput,
   resolveGlossary,
+  setAgentReportStatus,
   termTarget,
   emitProjectEvent,
   upsertScreenMockup,
   upsertTranslation,
+  writeAgentReport,
 } from '@localehub/domain';
-import type { UiSpec } from '@localehub/contracts';
+import type { AgentIssueKind, AgentIssueStatusValue, UiSpec } from '@localehub/contracts';
 import { renderLocalConfig } from '@localehub/workspace';
 import {
   ErrorCode,
@@ -44,6 +47,7 @@ import {
 import { assertProjectBound, assertRole, assertScope, type ActorContext } from '@localehub/permissions';
 import { TenantPrisma } from '@localehub/database';
 import { enqueueQaRecheck } from './qa-queue';
+import { REPORT_LIMIT_PER_MINUTE, reportLimiter } from './report-rate-limit';
 
 /**
  * Remote MCP server (Streamable HTTP).
@@ -63,6 +67,31 @@ function toStructuredContent(result: unknown): Record<string, unknown> {
   }
   return { items: normalised };
 }
+
+/**
+ * The text an agent reads about a tool, taken from the schema that owns it.
+ *
+ * `define`'s second argument is the only text that reaches a model from `tools/list`: the wrapper below
+ * passes `schema.shape` as the input schema, so a `.describe()` written on the *object* schema travels
+ * to the JSON-Schema export and the API's discovery page but never to the agent. For the feedback tools
+ * that text is the whole feature — it is what says a wrap-up is part of the job, what belongs in a
+ * report and what does not — so it is read from the one place it is written down instead of being
+ * restated here, where two copies would drift and only one of them would be tested.
+ *
+ * Resolved at import time rather than per call: a schema that lost its description is a startup
+ * failure, not a tool that answers with no instructions.
+ */
+function teachingText(name: RemoteMcpTool): string {
+  const schema = remoteToolSchemas[name] as unknown as { description?: string };
+  if (!schema.description) {
+    throw new Error(`${name} has no schema description to publish as the tool's teaching text`);
+  }
+  return schema.description;
+}
+
+const REPORT_SESSION_TEACHING = teachingText('report_session');
+const GET_AGENT_REPORTS_TEACHING = teachingText('get_agent_reports');
+const UPDATE_AGENT_REPORT_TEACHING = teachingText('update_agent_report');
 
 /**
  * Published skills the actor may read: the organization's own plus the platform-wide ones.
@@ -137,6 +166,10 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
     'upload_screen_mockup',
     'upsert_glossary_terms',
     'import_glossary_terms',
+    // The feedback pair: one files a report, one marks a group of them fixed. Both write.
+    // `get_agent_reports` is the read between them and is deliberately not here.
+    'report_session',
+    'update_agent_report',
   ]);
 
   /**
@@ -1312,6 +1345,120 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
         ],
       };
     },
+  );
+
+  /* ------------------------------------------------------------------ feedback */
+
+  /**
+   * The closing report: what an Agent says about the platform, at the end of every session.
+   *
+   * Three decisions are visible in the body, and each one is a sentence a caller read first:
+   *
+   *  * **No role.** The tool's own text promises that any authenticated token can call it, and that
+   *    is the point of the whole channel: a scope or a role the caller lacks would silence exactly the
+   *    Agent that hit the wall. What bounds the call is the limiter below.
+   *  * **The project allowlist still binds.** A token issued for particular projects says which
+   *    projects this credential speaks for, and a report naming another one is a claim it cannot make.
+   *  * **Every optional field passes through as it arrived.** The schema admits `null` for each of
+   *    them — a caller filling its JSON from a template sends them — and the domain folds per-field
+   *    nulls to absent itself. Normalising them a second time here is how the two halves start
+   *    disagreeing about what "no value" means.
+   */
+  define(
+    'report_session',
+    REPORT_SESSION_TEACHING,
+    async (input: {
+      summary: string;
+      project_id?: string | null;
+      session_id?: string | null;
+      issues?:
+        | {
+            kind: AgentIssueKind;
+            tool: string;
+            title: string;
+            detail: string;
+            error_code?: string | null;
+            screen?: string | null;
+            severity?: string | null;
+            input?: unknown;
+            response?: unknown;
+          }[]
+        | null;
+    }) => {
+      // The wire has three spellings for "I am not setting this": absent, `null`, and the empty string a
+      // template leaves behind. The domain declares `string | null` for both fields, so the third is
+      // folded here rather than passed on — an empty `project_id` would reach a UUID column, and an empty
+      // `session_id` would make every report from one token the *same* closing report, which is the
+      // merging that field exists to make deliberate.
+      const projectId = input.project_id || null;
+      const sessionId = input.session_id || null;
+      if (projectId) assertProjectBound(actor, projectId);
+
+      // Per token, not per process: one Agent's runaway retry loop must not spend another's minute,
+      // and the counter has to be shared with every replica — see `report-rate-limit.ts`.
+      const verdict = await reportLimiter()(actor.mcpClientId ?? actor.userId);
+      if (!verdict.allowed) {
+        throw new LocaleHubError(
+          ErrorCode.RATE_LIMITED,
+          // The delay has to be in this sentence: the wrapper below answers with `{ error: { code,
+          // message } }` and drops `details`, so a caller told only "too many reports" retries at once
+          // and spends the rest of the minute being refused.
+          `收尾上报太频繁：每个 token 每分钟最多 ${REPORT_LIMIT_PER_MINUTE} 次，请在 ${verdict.retryAfterSeconds} 秒后再试。`,
+          429,
+          { limit: REPORT_LIMIT_PER_MINUTE, retryAfterSeconds: verdict.retryAfterSeconds },
+        );
+      }
+
+      // No audit row: the report *is* the record — its own row carries the organization, the actor,
+      // the actor type and the client id, which is everything an audit entry would have said.
+      return writeAgentReport(tenant, actor, {
+        sessionId,
+        projectId,
+        summary: input.summary,
+        issues: input.issues ?? [],
+      });
+    },
+  );
+
+  /**
+   * What the platform team works from: every organization's reports, one line per fingerprint.
+   *
+   * The gate is inside `listAgentReports`, and this handler deliberately does not repeat it. `withPlatformStaff`
+   * is the only caller of `withoutTenantScope` in the domain for a reason: a check each caller is
+   * supposed to remember is a check one of them eventually forgets, so the refusal lives where the
+   * bypass is and is inherited by having nowhere else to go.
+   */
+  define(
+    'get_agent_reports',
+    GET_AGENT_REPORTS_TEACHING,
+    async (input: { status?: AgentIssueStatusValue | null; kind?: AgentIssueKind | null; limit?: number | null }) =>
+      listAgentReports(tenant, actor, {
+        // `null` and absent mean the same thing here — "no filter" — and that is the domain's default
+        // to apply: `status` defaults to `open`, `limit` to its own ceiling.
+        status: input.status ?? undefined,
+        kind: input.kind ?? undefined,
+        limit: input.limit ?? undefined,
+      }),
+  );
+
+  /**
+   * The other half of triage: saying what happened to a group, so the next reader knows.
+   *
+   * By fingerprint rather than by row, and platform-wide — marking here closes the group for every
+   * organization that hit the same wall, which is why the gate is the same one the read uses and why
+   * neither of them re-implements it.
+   */
+  define(
+    'update_agent_report',
+    UPDATE_AGENT_REPORT_TEACHING,
+    async (input: { fingerprint: string; status: AgentIssueStatusValue; note?: string | null }) =>
+      // `note: null` is a caller saying "no note", the same as leaving it out; the domain stores SQL
+      // NULL for it rather than an empty string, so the two stay different answers.
+      setAgentReportStatus(tenant, actor, {
+        fingerprint: input.fingerprint,
+        status: input.status,
+        note: input.note ?? null,
+      }),
   );
 
   /* ------------------------------------------------------------------ resources */

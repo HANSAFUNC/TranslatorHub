@@ -482,4 +482,34 @@ describe('tool schemas teach the arguments', () => {
       await client.close();
     }
   });
+
+  it('serves the feedback tools’ teaching text, which the schema export alone does not reach', async () => {
+    const client = await connect();
+    try {
+      const tools = (await client.listTools()).tools;
+
+      // `define`'s second argument is the only text an agent reads from `tools/list`. A description
+      // written on the *object* schema reaches the JSON-Schema export and the API's discovery page but
+      // never the wire — `server.ts` passes `schema.shape`, which is the arguments, not the object's own
+      // description — so a caller could have been served a bare "报告一次会话" while the contract's 671
+      // characters sat in a document no model reads. That block is the deliverable of this feature: it
+      // is what tells an agent that a wrap-up is part of its job and which friction belongs in a report.
+      const report = tools.find((tool) => tool.name === 'report_session');
+      const taught = report?.description ?? '';
+      expect(taught).toBe(remoteToolSchemas.report_session.description);
+      expect(taught).toContain('给平台的反馈通道');
+      // Long enough that it cannot be a placeholder: the block is ~671 characters.
+      expect(taught.length).toBeGreaterThan(600);
+
+      // The maintenance pair say who they are for, and it is the sentence a client needs: a caller that
+      // read the cross-tenant queue without it would take the answer for a bug in its own token.
+      for (const name of ['get_agent_reports', 'update_agent_report'] as const) {
+        const tool = tools.find((row) => row.name === name);
+        expect(tool?.description, name).toBe(remoteToolSchemas[name].description);
+        expect(tool?.description ?? '', name).toContain('只对平台侧开放');
+      }
+    } finally {
+      await client.close();
+    }
+  });
 });
