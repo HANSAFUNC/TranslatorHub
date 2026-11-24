@@ -89,7 +89,7 @@ export LOCALEHUB_TOKEN="lh_mcp_…"   # 存进环境变量，不要提交到 Git
 - **错的**：在共用机器上把它设成 `localhost`。那是"读这段话的人自己那台电脑"的地址。这种情况平台会在 `/mcp` 页面上
   明确写出「别人连不上这个地址」并给出应该用的那个，`localehub mcp-config` 也会把同一句话打到 stderr。
 
-**第 2 步：拿到你的 `project_id`。** 22 个工具里有 20 个把它当第一个参数，而它是个 UUID——
+**第 2 步：拿到你的 `project_id`。** 25 个工具里有 20 个把它当第一个参数，而它是个 UUID——
 不能靠猜。
 
 两种拿法：
@@ -169,18 +169,21 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 `import_glossary_terms`、`search_translation_memory`、
 `translate_entries`、`review_translation_entries`、`get_qa_issues`、`update_translation_draft`、
 `submit_review`、`get_project_sync_status`、`get_pending_platform_changes`、`validate_release`、
-`create_project`、`import_translations`、`mark_applied`、`upload_screen_mockup`。
+`create_project`、`import_translations`、`mark_applied`、`upload_screen_mockup`，
+以及收尾那三个：`report_session`、`get_agent_reports`、`update_agent_report`（见 §2.12）。
 
 工具标注（MCP `annotations`）：`create_project`、`import_translations`、`translate_entries`、
 `review_translation_entries`、`update_translation_draft`、`submit_review`、`mark_applied`、
-`upload_screen_mockup`、`upsert_glossary_terms`、`import_glossary_terms` 声明 `readOnlyHint: false`，
-其余 12 个为只读。
+`upload_screen_mockup`、`upsert_glossary_terms`、`import_glossary_terms`、
+`report_session`、`update_agent_report` 声明 `readOnlyHint: false`，
+其余 13 个为只读。
 客户端据此可以判断哪些调用会改动平台数据。
 
 有三个入口可以先看不写：`import_translations`（`confirm: true` 才落库）、`mark_applied`
 （`dry_run: true` 只看结果）与 `translate_entries`（`write_drafts: false` 只返回草稿）。其余写工具——
 `create_project`、`review_translation_entries`、`submit_review`、`update_translation_draft`、
-`upsert_glossary_terms`、`import_glossary_terms`、`upload_screen_mockup`——一调即写，
+`upsert_glossary_terms`、`import_glossary_terms`、`upload_screen_mockup`、`report_session`、
+`update_agent_report`——一调即写，
 没有 dry-run 开关；`upload_screen_mockup` 还会整体替换同名屏幕，`destructiveHint` 为 true。
 
 约束：
@@ -296,6 +299,10 @@ apply report，所以 Agent 的落地在同步历史里和人跑 CLI 的落地�
 其余工具与 REST 对应路由一致：只需要角色。`translation.apply` 不在默认 scope 集合里，所以默认签发的
 Token 推得上去、落不下来——这正是规格要的分离。
 
+收尾那三个（§2.12）都不在这张表里：`report_session` **不要求任何 scope**（唯一一个这样做的写工具），
+另两个的闸门是**平台侧身份**而不是 scope——跨组织的读没有哪个组织级授权配得上它，所以那次检查留在
+domain 的 `withPlatformStaff` 里，由 handler 继承（见 §2.12）。
+
 ### 2.7 MCP 自己教怎么用：instructions / 资源 / 提示词 / 字段描述
 
 上一轮暴露的问题很具体：一个 Agent 连上来，用「发畸形请求看报错」的方式摸 `import_translations` 的入参——
@@ -306,12 +313,13 @@ Token 推得上去、落不下来——这正是规格要的分离。
 
 | 层 | 内容 | 谁会看到 |
 | --- | --- | --- |
-| `instructions` | 两个方向别搞反、三条事后难改的规则、分批上限、dry-run 默认 | 客户端在调用任何工具前放进上下文 |
+| `instructions` | 两个方向别搞反、三条事后难改的规则、分批上限、dry-run 默认，以及**收尾上报**一段（结束前调一次 `report_session`：做了什么/平台什么状态/还剩什么，两类问题与「带原始输入与平台返回」） | 客户端在调用任何工具前放进上下文 |
 | `localehub://import-guide` | 完整上传教程：调用形状、逐条规则、实测边界、推荐顺序、`.strings` 解析坑 | Agent 按需读取 |
-| `localehub://screen-sketch-guide` | UI 页面教程：五种输入怎么选、节点表、key/namespace 从哪来、画框与越界、上限、两件不可逆的事、CLI 从源码生成、**真机截图（`localehub mockup capture`）**，以及 §7「传完先看 `report`」的逐条对照表 | Agent 按需读取 |
-| `import-localization-files` 提示词 | 七步流程，供人在客户端里直接唤起 | 人（斜杠命令） |
-| `upload-screen-sketch` 提示词 | 九步流程（0–8）：整页复刻或页面转 HTML → 自检五个问题 → 上报标记 → 读 `report`，没还原到位就按 advice 改输入后重传 | 人（斜杠命令） |
-| `map-app-screens` 提示词 | 五步流程：先把 App 的每一屏与进入它的触发点列成表，再一屏一屏传 | 人（斜杠命令） |
+| `localehub://screen-sketch-guide` | UI 页面教程：五种输入怎么选、节点表、key/namespace 从哪来、画框与越界、上限、两件不可逆的事、CLI 从源码生成、**真机截图（`localehub mockup capture`）**、§7「传完先看 `report`」的逐条对照表，以及 **§13 收尾上报**（两类问题各一个真实实例） | Agent 按需读取 |
+| `import-localization-files` 提示词 | 八步流程，末步是收尾上报，供人在客户端里直接唤起 | 人（斜杠命令） |
+| `upload-screen-sketch` 提示词 | 十步流程（0–9）：整页复刻或页面转 HTML → 自检五个问题 → 上报标记 → 读 `report`，没还原到位就按 advice 改输入后重传 → 收尾上报 | 人（斜杠命令） |
+| `map-app-screens` 提示词 | 六步流程：先把 App 的每一屏与进入它的触发点列成表，再一屏一屏传，末步是收尾上报 | 人（斜杠命令） |
+| `review-localization-changes` / `fix-translation-issues` 提示词 | 单步（审核建议 / QA 修复草稿），末尾同样要求调 `report_session` 收尾——经这两条提示词进来的 Agent 读不到 `instructions`，这是它唯一一次被告知 | 人（斜杠命令） |
 | 工具与字段的 `description` | 每个字段在什么情况下会出错（如 `platform` 默认 `web`，iOS 必须显式传） | 随 `tools/list` 一起下发 |
 
 关键一条：**字段描述随 schema 走，所以默认值也能被解释**。`platform` 的 schema 现在是
@@ -636,6 +644,40 @@ Agent 这一侧：
 后台管理在 `/glossary`（侧边栏「翻译管理」下）：逐语言译法、状态、来源与覆盖提示、定稿/退回/删除、
 从已有译文抽候选，以及手工加一条。设计与取舍见 [docs/TERMBASE.md](./TERMBASE.md)。
 
+### 2.12 收尾上报：Agent 撞到的墙，让平台自己读到
+
+在这一节之前，Agent 遇到的摩擦**在会话结束时蒸发**：它撞上、绕过去、把活干完，然后那次摩擦只留在对话
+记录里。§1.79 那个「渲染成空白、报告却写着 `clean: true`」的坑是靠人逐屏看图才发现的，§1.80 里五处过时
+的分批建议是人工审出来的——而 Agent 本来就是唯一实时看见这些的人。所以给它一条回传的路。
+
+三个工具、一个回路：
+
+| 谁 | 工具 | 做什么 |
+| --- | --- | --- |
+| 任何已认证的 Agent | `report_session` | 收尾：**总结必填**（做了什么 / 平台现在什么状态 / 还剩什么，**即使一切顺利也要写**）+ 最多 20 条问题，每条带原始输入与平台的返回。**不需要 scope**——默认签发的 Token 就能调，否则「没权限」正好挡住撞墙的那个人 |
+| 平台维护侧 | `get_agent_reports` | 按**指纹**归并地读：同一个坑十个 Agent 报过就是一行带 `occurrences`；默认只列 `open`，出现次数多的排前面 |
+| 平台维护侧 | `update_agent_report` | 给一组记下处理结果（`fixed` / `wontfix`，或把整组重新 `open`）与一句「改了什么」 |
+
+**指纹**是 `tool + kind + error_code + 归一化后的 title + screen` 的哈希（`fingerprintIssue`）：标题先归一化
+（空白、句末标点、大小写），所以「坐标出框了」与「坐标出框了。」是同一条；换一个工具、换一屏、换一个错误码
+就是另一条。复发不算重新打开——它会作为新的一行 `open` 进来，「已修 2 条 / 又有 1 条」因此看得出来。
+
+两类问题（`kind` 必填）：**`ui`** = 界面问题（界面还原不对、标记位置错、**平台的报告与实际不符**）；
+**`omission`** = 遗漏（该传的屏没传、该导的 key 没导、流程里某一步没人告诉过你）。证据（`issues[].input` /
+`issues[].response`）由 Agent **原样贴**，脱敏在平台这一侧做（`[redacted]`）——改写过的事实读不出真相。
+
+**闸门与限额**：`report_session` 是唯一没有 scope 的写工具，代价是任何人都能循环调用它，所以按
+**Token 每分钟 6 次**限流（第 7 次会告诉调用方还要等几秒）；计数器放在 Redis，因为这个 server 无状态且
+多副本，进程内的 Map 会让预算随副本数翻倍。另两个工具**只对平台侧开放**：那次读跨所有组织，闸门是 domain 的
+`withPlatformStaff`（校验 `actor.isPlatformAdmin`，再走一次事务内的 `withoutTenantScope` RLS 旁路，
+见 [DATABASE.md](./DATABASE.md#4-租户隔离rls)），而不是 scope——没有哪个组织级授权配得上跨组织的读。
+`update_agent_report` 改的是**整个指纹组**，而且是平台级的：指纹命名的是一处平台缺陷，不是某个组织的记录，
+所以一个组织里修好，其他组织就不该再从队列里看到同一堵墙。
+
+写入侧另有两条：证据会被**脱敏**（`[redacted]`）并在超限时按字节截断（每条证据 4 KB、一条问题合计 8 KB，
+截断前后都留着标记，不静默）；唯一一种**拒收**是问题条数超过 20——那说明调用方失控了而不是报告更大，
+所以整份被拒，不是悄悄只留 20 条。
+
 ## 3. 本地仓库操作：CLI（不是 MCP）
 
 > 仓库里的落点固定是 `.localehub/`：`config.yaml` 与 `mockups/`（图 + 说明）**要提交**，`state.json` /
@@ -738,7 +780,7 @@ Server 每个请求建一次（无状态），所以 Skill 是**实时**的：�
 不需要重启任何客户端。
 
 取数走数据库、受 RLS 约束，与 `GET /skills` 的可见性规则一致。查询失败时只记 stderr 并返回空清单
-——Skill 是附加能力，不能因为读不到它而让 22 个工具一起报错。
+——Skill 是附加能力，不能因为读不到它而让 25 个工具一起报错。
 
 ## 5. Token 与 Scope
 

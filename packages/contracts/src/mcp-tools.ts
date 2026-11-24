@@ -120,9 +120,11 @@ export const REMOTE_MCP_TOOL_SCOPES: Partial<Record<RemoteMcpTool, McpScope[]>> 
   // default token lacks would silence exactly the caller that hit the wall. The organization comes
   // from the token; there is nothing else to authorize.
   //
-  // The two maintenance tools are absent for the opposite reason: they are gated on
-  // `actor.isPlatformAdmin` inside the handler, because the read crosses every tenant and no
-  // organization-scoped value should grant it.
+  // The two maintenance tools are absent for the opposite reason. There is no scope that could
+  // grant them: the read crosses every tenant, and the gate is inherited from `withPlatformStaff`
+  // in the domain rather than checked in these handlers. That seam exists precisely so the RLS
+  // bypass (`SET LOCAL app.bypass_rls = on`, which PostgreSQL lets anyone set) has one guarded
+  // entrance — a handler that read the platform-wide rows directly would not have the gate at all.
 };
 
 export const remoteToolSchemas = {
@@ -707,7 +709,7 @@ export const remoteToolSchemas = {
         ),
     })
     .describe(
-      '给一组问题（按 fingerprint）记下处理结果：fixed 或 wontfix，并写一句改了什么。**只对平台侧开放**，普通组织 token 调用会被拒。' +
+      '给一组问题（按 fingerprint）记下处理结果：fixed 或 wontfix，并写一句改了什么。open 是把整组重新打开——通常用不着，复发会自己带一行新的 open 进来，那更准确。**只对平台侧开放**，普通组织 token 调用会被拒。' +
         '\n**改动作用于整个指纹组，而且是平台级的**：指纹命名的是一处平台缺陷，不是某个组织的记录，所以这一下会把该指纹在**所有组织**里的行一起改——在一个组织里修好，其他组织就不该再从队列里看到同一堵墙。这是有意为之，不是笔误。' +
         '\nnote 写清楚改了什么，它同时是留给下一个读的人的时间线。',
     ),

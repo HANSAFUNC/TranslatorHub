@@ -115,7 +115,7 @@ node apps/cli/dist/bin.js apply --confirm --apply-plan <id>
 ```
 
 `node apps/cli/dist/bin.js mcp-config` 会打印上面这段（URL 由平台自己报告，也可以用
-`--remote` 显式指定）。它提供 22 个平台工具，**不提供任何本地文件读写能力**。
+`--remote` 显式指定）。它提供 25 个平台工具，**不提供任何本地文件读写能力**。
 
 读写仓库的 14 个动作在 CLI 里（上表那些命令），Agent 用 Bash 调用即可。这样做的好处是
 本地动作有明确的退出码、可以固定在 CI 里跑、受 `allowWrite` 白名单与备份/原子写保护，

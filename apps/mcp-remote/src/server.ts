@@ -1535,7 +1535,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           role: 'user',
           content: {
             type: 'text',
-            text: '请用 Remote MCP 检查本项目待审核与待拉取的变更：search_translation_keys(status=PENDING_REVIEW) → get_translation_entry → get_qa_issues，给出逐条审核建议。注意：你只能提出建议，最终审核必须由人类审核人执行。',
+            text: '请用 Remote MCP 检查本项目待审核与待拉取的变更：search_translation_keys(status=PENDING_REVIEW) → get_translation_entry → get_qa_issues，给出逐条审核建议。注意：你只能提出建议，最终审核必须由人类审核人执行。收尾时调一次 report_session：写清这次做了什么、平台现在什么状态、还剩什么（即使一切顺利也要写），途中撞到的 UI 问题或遗漏一并报上，并带上原始输入与平台的返回。',
           },
         },
       ],
@@ -1551,7 +1551,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           role: 'user',
           content: {
             type: 'text',
-            text: '请读取 get_qa_issues，对每个问题给出修复后的译文，并用 update_translation_draft 写入草稿（不要提交审核，也不要尝试批准）。',
+            text: '请读取 get_qa_issues，对每个问题给出修复后的译文，并用 update_translation_draft 写入草稿（不要提交审核，也不要尝试批准）。收尾时调一次 report_session：写清这次做了什么、平台现在什么状态、还剩什么（即使一切顺利也要写），途中撞到的 UI 问题或遗漏一并报上，并带上原始输入与平台的返回。',
           },
         },
       ],

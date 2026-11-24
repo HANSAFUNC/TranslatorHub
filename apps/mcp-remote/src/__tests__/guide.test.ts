@@ -231,6 +231,29 @@ describe('the upload prompt', () => {
       await client.close();
     }
   });
+
+  /**
+   * The wrap-up has to be taught here too.
+   *
+   * `review-localization-changes` and `fix-translation-issues` are the two prompts whose text lives
+   * inline in this server rather than in a builder in `@localehub/contracts`, so the contracts-level
+   * test in `feedback-guide.test.ts` cannot see them. An agent invoked through one of these two
+   * never reads the instructions paragraph that tells it a report is part of its job — this prompt
+   * is its first and only word on the subject.
+   */
+  it('sends the two inline prompts to the wrap-up as well', async () => {
+    const client = await connect();
+    try {
+      for (const name of ['review-localization-changes', 'fix-translation-issues'] as const) {
+        const rendered = await client.getPrompt({ name });
+        const text = String((rendered.messages[0]?.content as { text?: string }).text ?? '');
+        expect(text, name).toContain('report_session');
+        expect(text, name).toContain('收尾');
+      }
+    } finally {
+      await client.close();
+    }
+  });
 });
 
 /**
