@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { REMOTE_MCP_TOOL_SCOPES, REMOTE_MCP_TOOLS, remoteToolSchemas } from '../mcp-tools';
+import { AGENT_REPORT_SCREEN_MAX } from '../agent-reports';
 import { localeDisplayName, resolveLocaleTag } from '../locale';
 import { COMMON_LOCALES, localeLabel } from '../locale-catalog';
 import { ALL_MCP_SCOPES } from '../roles';
@@ -190,6 +191,12 @@ describe('the Remote MCP tool registry', () => {
     expect(issue({ severity: 'critical' }).success).toBe(false);
     expect(issue({ severity: 'blocker ' }).success).toBe(false);
 
+    // Every caller-controlled text field has a ceiling here, `screen` included: it is agent-typed free
+    // text — the one field of the fingerprint that is — and it spent two rounds being the field nothing
+    // bounded. The domain cuts it like the title; the wire refuses it before the call travels.
+    expect(issue({ screen: 'x'.repeat(AGENT_REPORT_SCREEN_MAX) }).success).toBe(true);
+    expect(issue({ screen: 'x'.repeat(AGENT_REPORT_SCREEN_MAX + 1) }).success).toBe(false);
+
     // An Agent filling its JSON from a template emits `null` for everything it is not filling in. The
     // domain folds those to absent already, so a schema that refused them would be the one place a
     // whole report is lost — over a field the caller never meant to set.
@@ -281,6 +288,11 @@ describe('the Remote MCP tool registry', () => {
     // Grouping and recurrence are why the read is usable at all: ten reports of one wall is a line.
     expect(read).toContain('指纹');
     expect(read).toContain('出现次数');
+    // What the line carries beside the issue: the wrap-up of the newest sighting, which is the whole
+    // reason the write side insists a report has one. And what the read does *not* surface — a clean
+    // session's report is stored but not listed — so that an empty answer is not read as "nobody filed".
+    expect(read).toContain('summary');
+    expect(read).toContain('按会话');
     // The count a maintenance agent works from is in each field's own description, not only here.
     expect(remoteToolSchemas.get_agent_reports.shape.status.description).toContain('默认');
     expect(remoteToolSchemas.update_agent_report.shape.fingerprint.description).toContain('指纹');
@@ -291,6 +303,10 @@ describe('the Remote MCP tool registry', () => {
     // the one whose report the reader happened to open.
     expect(triage).toContain('所有组织');
     expect(triage).toContain('整个指纹');
+    // Triage's two silent outcomes, both of which the caller has to be told about: a fingerprint that
+    // matched nothing answers `updated: 0` with no error, and a note-less call clears the note.
+    expect(triage).toContain('updated');
+    expect(triage).toContain('覆盖');
   });
 });
 

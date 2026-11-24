@@ -13,8 +13,10 @@ import { createHash } from 'node:crypto';
  * hit, or a new one? Two Agents describing the same failure never choose the same words —
  * "坐标出框了", "坐标出框了。" and " 坐标出框了 " are one issue wearing three coats — so the title is
  * normalised before it is hashed. The fields that define the issue (tool, kind, error code, screen)
- * are hashed as given: they name platform things, so they are stable by construction. That is also
- * why `error_code` is an explicit field rather than something parsed out of a free-text response —
+ * are hashed as given: they name platform things, so they are stable by construction — `screen` is
+ * the one of the five the Agent words itself, and it is hashed as *sent*, before the domain scans and
+ * cuts it, so what the hash sees never depends on what storage does with the value afterwards. That is
+ * also why `error_code` is an explicit field rather than something parsed out of a free-text response —
  * a parsed code is unstable, and an unstable key both merges what should stay apart and splits what
  * should merge.
  */
@@ -27,6 +29,15 @@ export const AGENT_REPORT_DETAIL_MAX = 2000;
 export const AGENT_REPORT_TITLE_MAX = 200;
 /** The tool, command or step the Agent was in when it went wrong. */
 export const AGENT_REPORT_TOOL_MAX = 120;
+/**
+ * The UI page an issue is about, when the Agent names one.
+ *
+ * The only field of the fingerprint whose value the Agent words itself: `tool` and `error_code` name
+ * platform things, while a screen is whatever the Agent decided to call the page it was looking at.
+ * So it is bounded here and treated as prose downstream (scanned, then cut) — while the fingerprint
+ * keeps hashing it as sent, which is what the plan fixed at 120 alongside `tool`.
+ */
+export const AGENT_REPORT_SCREEN_MAX = 120;
 /** The platform's own error code (FRAME_OVERFLOW / KEY_NOT_IMPORTED …). */
 export const AGENT_REPORT_CODE_MAX = 80;
 /** How many issues one report may carry — more is a runaway caller, not a bigger report. */
