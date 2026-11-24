@@ -53,6 +53,15 @@ if [ "$(layers)" -ge "$DEPTH_LIMIT" ]; then
   docker rm localehub-flatten >/dev/null
   echo "== flattened into $IMAGE:base ($(docker image inspect "$IMAGE:base" --format '{{len .RootFS.Layers}}') layer)"
 fi
+# A layer Dockerfile that starts `FROM $IMAGE:base` needs that tag to exist locally — the flatten above
+# is what creates it, and nothing else does. Without it the build asks Docker Hub for an image by that
+# name and dies on a registry TLS timeout, an error that says nothing about the missing tag. The current
+# image has everything the base is defined as (node_modules + a generated Prisma client), so it is the
+# right stand-in; on a machine with neither, `docker/api.Dockerfile` is the cold path.
+if grep -q "^FROM $IMAGE:base" "$DOCKERFILE" && ! docker image inspect "$IMAGE:base" >/dev/null 2>&1; then
+  echo "== $IMAGE:base is missing; standing in the current image (a cold build here needs the network)"
+  docker tag "$IMAGE:latest" "$IMAGE:base"
+fi
 
 echo "== building"
 docker buildx build --network host -f "$DOCKERFILE" -t "$IMAGE:next" .
