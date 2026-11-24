@@ -24,4 +24,10 @@ export const REMOTE_TOOL_DESCRIPTIONS: Record<string, string> = {
   // the replica path replaced it — nothing kept the two texts in step, so this one never moved.
   upload_screen_mockup: '把UI 页面与每个 key 的位置传给平台（首选整页 document，平台不重画、交给浏览器渲染）',
   mark_applied: '回报已审核译文已写进仓库，平台据此停止再次下发（需 translation.apply）',
+  // The feedback loop. `report_session` is the one write with no scope — any authenticated token may
+  // file a closing report — and the other two are platform-side reads and triage rather than tenant
+  // operations, which is why neither names a project.
+  report_session: '收尾上报：这次会话做了什么、平台现在什么状态，以及你撞到的 UI 问题与遗漏（任何 token 可调，不需要额外授权）',
+  get_agent_reports: '按指纹归并地读 Agent 上报的问题（仅平台侧；默认只列 open，出现次数多的在前）',
+  update_agent_report: '把一组指纹标成 fixed/wontfix 并记下改了什么（仅平台侧；整组一起改，且跨组织生效）',
 };
