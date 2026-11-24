@@ -2875,12 +2875,12 @@ api/worker/mcp-remote 与 web 各重新部署一次（带 marker）。
 
 | 检查 | 结果 |
 | --- | --- |
-| `scripts/check-agent-reports.mjs`（新增） | 自建探针项目与两把 token（一把只带 `project.read` 的普通 token、一把平台管理员的），八步依次走完：上报 → 同指纹再去重计数 → 平台侧读取 → 标 `fixed` → 复发可见。**21 行全 `ok`** |
+| `scripts/check-agent-reports.mjs`（新增） | 自建探针项目与两把 token（一把只带 `project.read` 的普通 token、一把平台管理员的），八步依次走完：上报 → 同指纹再去重计数 → 平台侧读取 → 标 `fixed` → 复发可见。**24 行全 `ok`**（全分支复核后又加了三条：一次调用里合并两条要算两次、读回来的是**最新那次**收尾、以及列里的 `occurrences` 是 2 而不是默认的 1） |
 | 证据脱敏 | **从库里读出来，不是问工具**：故意塞进 `response` 的假 token（`lh_mcp_…`）在 `agent_report_issues.evidence_return` 里是 `[redacted]`；psql 读到该指纹 3 行，token 字符串不在任何一行里 |
 | 部署前 / 部署后 | 部署前普通 token 调 `report_session` 得到 `-32602 Tool report_session not found`（运行中的镜像早于这一轮），部署后 25 个工具、三个都在——**这条顺序本身就是这次任务的意义** |
 | 部署 | `scripts/deploy-local.sh 'report_session:/app/packages/contracts/dist/mcp-tools.js'`，marker 核对通过，api/worker/mcp-remote 三个容器同时换到同一个镜像 ID，api healthy |
 | `pnpm lint` / `pnpm typecheck` | 0 error / 0 warning；16 个 workspace 全过 |
-| `vitest run --project unit` | **609 通过**（38 个文件） |
+| `vitest run --project unit` | **611 通过**（38 个文件） |
 | `pnpm test:integration` | **201 通过**（15 个文件），含此前因"线上答 22、本地常量 25"而红的那条 `skill-delivery`——部署之后它绿了，那正是这次部署要证明的事 |
 | `check-mcp-tool-pages` / `check-mcp-sketch-guide` / `check-mcp-onboarding` | 全绿 |
 
@@ -2900,6 +2900,27 @@ api/worker/mcp-remote 与 web 各重新部署一次（带 marker）。
    提到"缺的是本地 tag"。`scripts/deploy-local.sh` 现在缺了就先用当前镜像顶上。
 3. **DEVELOPER 撤不掉自己刚签的 token**（`DELETE /mcp-tokens/:id` 要组织级 `PROJECT_MANAGER`）。所以检查脚本的清理
    改用管理员会话撤 token——这本身是"撤销是组织级动作"的正确表现，但第一版脚本没料到，清理会红一行。
+
+**全分支复核之后补的四处（这一轮的最后一次修复）**：
+
+1. **`occurrences` 以前从来没写进过列。** 写出去的 `data` 里没有这个字段，列一直留着默认的 1，所以读侧"对
+   `row.occurrences` 求和"实际求的是行数——合并计数只活在返回体里，一个组永远不可能比它的行数多。现在合并
+   计数在定下来之后跟着行一起写，集成测试从**库里读出来**断言（列里是 2、组里 `occurrences: 2` 而
+   `openCount: 1`），上面那句"同一次调用里合并过就不等"从这一轮起才是真的。
+2. **必填的 `summary` 以前是只写不读。** 一个维护 Agent 拿不到那句花了最多篇幅要求的话。现在每条问题组带上
+   **最新那次上报的上下文**（`summary` / `reportId` / `sessionId`），同一个事务里的 join，仍然只走
+   `withPlatformStaff` 那一道旁路；0 条问题的收尾仍只在库里，工具描述里写明了"读不到东西不等于没人交过收尾"。
+3. **`screen` 是唯一没人管过的调用方字段**：它是 Agent 自己写的自由文本，既没扫描也没上限，却要入库、要回读。
+   现在按 `title` 一样处理（扫描后截断到 120，`AGENT_REPORT_SCREEN_MAX`），**指纹输入没动**——`fingerprintIssue`
+   仍在折叠值上、在存储之前算，所以库里已有的组不会换键。
+4. **限流器在 Redis 回一条命令级错误时会 fail open**：ioredis 不 reject `exec()`，而是把 Error 放进那条命令的
+   结果位里，`?? 1` 于是把 `INCR` 的错误读成"计数 1"（放行，且那条降级用的 `catch` 永远不响）；`EXPIRE` 出错
+   则留下一个没有 TTL 的桶，token 会被永久拒绝、消息却一直说"等 60 秒"。两条都改成走既有的降级路径，单测各钉一条。
+
+另外把这轮的四处对齐：`withoutTenantScope` 的调用点计数在 spec/plan 里从 27 改成可复现的 19（本轮新增一处，
+此前 18 处）；`update_agent_report` 的描述写明 `updated: 0` 的含义与 note 是**覆盖**；`docs/MCP.md` 的"会拒收的字段"
+补齐 `note` / `screen` / 枚举值与 `fingerprint`；`scripts/deploy-local.sh` 在拿当前镜像顶 base tag 之前先确认
+它真的在，冷机器上直接报错并指向整包构建，而不是拿一个来路不明的基础镜像去 build。
 
 **没做的**：`listAgentReports` 会把命中的行全部读进内存再归并（表还小，行数量级小，但内存跟的是"看见几次"而不是
 "几组"）；`occurrences` 数的是"看见几次"、`openCount`/`fixedCount` 数的是"几行"（同一次调用里合并过就不等），只有

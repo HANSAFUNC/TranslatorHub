@@ -139,8 +139,9 @@ report_session({
 所以挡住越权的只有代码里那道 `isPlatformAdmin` 校验；它必须长在 `withPlatformStaff` 内部（`packages/domain` 里
 唯一调用 `withoutTenantScope` 的地方），而不是散在每个调用点上。
 
-现有 27 个生产调用点全部是**身份管线**（登录、令牌校验、用户查找——那时还没有组织上下文），
-你这次是第一处**读租户内容**的调用。
+全部调用点都是**身份管线**（登录、令牌校验、用户查找——那时还没有组织上下文）：本文写作时是 18 处，
+加上这次新加的 `withPlatformStaff` 共 19 处（`grep -rn "withoutTenantScope(" --include="*.ts" apps packages
+| grep -v /dist/ | grep -v __tests__` 可复现）。你这次是第一处**读租户内容**的调用。
 
 ## 页面（本期次要）
 

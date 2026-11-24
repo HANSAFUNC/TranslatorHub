@@ -4,7 +4,7 @@
 
 **Goal:** Agent 收尾时把"我遇到的 UI 问题与遗漏"连同原始输入和平台返回一起报回平台，平台按指纹归并存下来，让一个维护 Agent 读出来照着改。
 
-**Architecture:** 三个 MCP 工具（`report_session` 谁都能调；`get_agent_reports` / `update_agent_report` 只对平台侧开），两张按组织走 RLS 的表，指纹做归并。写入前证据先按键名脱敏、再按值扫一遍密钥。跨组织读走 `TenantPrisma.withoutTenantScope`——它在生产里有 27 个调用点，但全是身份管线（那时还没有组织上下文）；**这是第一处读租户内容**的，所以管理员校验被做成一个可单测的入口函数，而不是散在各处的 if。
+**Architecture:** 三个 MCP 工具（`report_session` 谁都能调；`get_agent_reports` / `update_agent_report` 只对平台侧开），两张按组织走 RLS 的表，指纹做归并。写入前证据先按键名脱敏、再按值扫一遍密钥。跨组织读走 `TenantPrisma.withoutTenantScope`——它在生产里有 19 处调用点（本次这一处之前是 18 处，全在身份管线上：登录、令牌校验、用户查找，那时还没有组织上下文），**这是第一处读租户内容**的，所以管理员校验被做成一个可单测的入口函数，而不是散在各处的 if。
 
 **Tech Stack:** TypeScript · NestJS（REST，本期只用到 domain 层）· Remote MCP（`@modelcontextprotocol/sdk` + express）· Prisma + PostgreSQL（RLS）· Redis（ioredis，已在 `apps/mcp-remote` 的依赖里）· zod · vitest
 
@@ -452,7 +452,7 @@ git commit -m "feat(domain): recordAgentReport —— 证据脱敏截断、指�
   - `withPlatformStaff<T>(tenant: TenantPrisma, actor: ActorContext, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T>`
     —— **唯一**调用 `withoutTenantScope` 的地方；`actor.isPlatformAdmin !== true` 时抛 `LocaleHubError(ErrorCode.ROLE_INSUFFICIENT, '只有平台侧能读所有组织的反馈', 403)`（仓库里没有 `FORBIDDEN` 这个码；平台侧另一处闸门 `platform.controller.ts` 用的也是 `ROLE_INSUFFICIENT`）。
   - `listAgentReports(tenant, actor, filters: { status?: AgentIssueStatusValue; kind?: AgentIssueKind; limit?: number }): Promise<AgentReportListItem[]>`
-    按指纹归并返回：`{ fingerprint, kind, tool, errorCode, title, screen, organizationId, projectId, occurrences, openCount, fixedCount, lastSeenAt, sampleDetail, evidenceInput, evidenceReturn }`，默认只含 `status: 'open'`，按 `occurrences` 降序。
+    按指纹归并返回：`{ fingerprint, kind, tool, errorCode, title, screen, organizationId, projectId, summary, reportId, sessionId, occurrences, openCount, fixedCount, lastSeenAt, sampleDetail, evidenceInput, evidenceReturn }`，默认只含 `status: 'open'`，按 `occurrences` 降序。`summary` / `reportId` / `sessionId` 是**最新那次上报**的上下文（总结必填就是为了让它跟着问题一起回来；0 条问题的收尾存在库里，但这一版没有工具列出来）。
   - `setAgentReportStatus(tenant, actor, input: { fingerprint: string; status: AgentIssueStatusValue; note?: string }): Promise<{ updated: number }>`
     按指纹把该指纹下的**所有**行一起改，`note` 写进每行的 `resolvedNote`。
 
