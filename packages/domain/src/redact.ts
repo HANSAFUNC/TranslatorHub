@@ -37,7 +37,7 @@ const SECRET_VALUE_PATTERNS: RegExp[] = [
   /\b(?:sk|pk|rk|ghp|glpat|xox[baprs])[-_][A-Za-z0-9_-]{16,}/g,
   // This platform's own MCP token.
   /\blh_mcp_[A-Za-z0-9]{16,}/g,
-  // A bare long hex run — hashes and hex-encoded keys of 32 bytes or more.
+  // A bare long hex run — 32 hex characters or more, the shape a raw key or digest takes.
   /\b[0-9a-f]{32,}\b/gi,
 ];
 
@@ -86,10 +86,10 @@ export function scanForSecrets(value: unknown): { value: unknown; redacted: bool
 /**
  * Scrub evidence and keep it inside a byte budget.
  *
- * Evidence has to be able to say "the frame was 20 000 bytes wide" without the report itself
- * becoming 20 000 bytes, and the MCP transport has its own 4 MB ceiling behind this. Over-sized
- * evidence is therefore not dropped — dropping it would leave a report saying "it failed" with
- * nothing to reproduce it — but replaced by a marker that keeps the size and a prefix.
+ * Evidence has to be able to describe a 20 000-byte payload without the report itself becoming
+ * 20 000 bytes, and the MCP transport has its own 4 MB ceiling behind this. Over-sized evidence is
+ * therefore not dropped — dropping it would leave a report saying "it failed" with nothing to
+ * reproduce it — but replaced by a marker that keeps the size and a prefix.
  *
  * The prefix is cut on a byte boundary, so it can land mid-character; decoding the bytes as UTF-8
  * turns a split multi-byte character into a replacement character instead of corrupting the JSON.
