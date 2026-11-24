@@ -4,7 +4,7 @@
 
 **Goal:** Agent 收尾时把"我遇到的 UI 问题与遗漏"连同原始输入和平台返回一起报回平台，平台按指纹归并存下来，让一个维护 Agent 读出来照着改。
 
-**Architecture:** 三个 MCP 工具（`report_session` 谁都能调；`get_agent_reports` / `update_agent_report` 只对平台侧开），两张按组织走 RLS 的表，指纹做归并。写入前证据先按键名脱敏、再按值扫一遍密钥。跨组织读走 `TenantPrisma.withoutTenantScope`——本仓库里**第一个**生产调用点，因此管理员校验被做成一个可单测的入口函数，而不是各处 if。
+**Architecture:** 三个 MCP 工具（`report_session` 谁都能调；`get_agent_reports` / `update_agent_report` 只对平台侧开），两张按组织走 RLS 的表，指纹做归并。写入前证据先按键名脱敏、再按值扫一遍密钥。跨组织读走 `TenantPrisma.withoutTenantScope`——它在生产里有 27 个调用点，但全是身份管线（那时还没有组织上下文）；**这是第一处读租户内容**的，所以管理员校验被做成一个可单测的入口函数，而不是散在各处的 if。
 
 **Tech Stack:** TypeScript · NestJS（REST，本期只用到 domain 层）· Remote MCP（`@modelcontextprotocol/sdk` + express）· Prisma + PostgreSQL（RLS）· Redis（ioredis，已在 `apps/mcp-remote` 的依赖里）· zod · vitest
 
@@ -31,7 +31,7 @@
 2. **证据超过 4 KB**——要落成"截断 + 标记"，不是拒收整份报告，也不是把 100 KB 原样塞进库。
 3. **绑定了项目白名单的 token 报了别的项目**——`assertProjectBound` 必须挡住；`project_id` 是可选的，不填时不能因为"没绑定"而炸。
 4. **同一次调用里两条一模一样的问题**——合并成一行、`occurrences: 2`；`seenBefore` 只数**本次之前**的行。
-5. **非管理员调两个维护工具**——必须拒；这是 `withoutTenantScope` 的第一个生产调用点，一旦漏检就是跨租户读。
+5. **非管理员调两个维护工具**——必须拒；RLS 旁路在 DB 层不限角色（任何连接都能 `set_config` 开它），所以代码里那道校验是唯一的东西，一旦漏检就是跨租户读。
 
 ---
 
@@ -450,7 +450,7 @@ git commit -m "feat(domain): recordAgentReport —— 证据脱敏截断、指�
 **Interfaces:**
 - Produces:
   - `withPlatformStaff<T>(tenant: TenantPrisma, actor: ActorContext, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T>`
-    —— **唯一**调用 `withoutTenantScope` 的地方；`actor.isPlatformAdmin !== true` 时抛 `LocaleHubError(ErrorCode.FORBIDDEN, '只有平台侧能读所有组织的反馈', 403)`。
+    —— **唯一**调用 `withoutTenantScope` 的地方；`actor.isPlatformAdmin !== true` 时抛 `LocaleHubError(ErrorCode.ROLE_INSUFFICIENT, '只有平台侧能读所有组织的反馈', 403)`（仓库里没有 `FORBIDDEN` 这个码；平台侧另一处闸门 `platform.controller.ts` 用的也是 `ROLE_INSUFFICIENT`）。
   - `listAgentReports(tenant, actor, filters: { status?: AgentIssueStatusValue; kind?: AgentIssueKind; limit?: number }): Promise<AgentReportListItem[]>`
     按指纹归并返回：`{ fingerprint, kind, tool, errorCode, title, screen, organizationId, projectId, occurrences, openCount, fixedCount, lastSeenAt, sampleDetail, evidenceInput, evidenceReturn }`，默认只含 `status: 'open'`，按 `occurrences` 降序。
   - `setAgentReportStatus(tenant, actor, input: { fingerprint: string; status: AgentIssueStatusValue; note?: string }): Promise<{ updated: number }>`
@@ -675,7 +675,7 @@ node scripts/check-agent-reports.mjs && node scripts/check-mcp-tool-pages.mjs &&
 
 - [ ] **Step 5: STATUS 与提交**
 
-`docs/STATUS.md` 追加 §1.83：为什么做（Agent 的摩擦在会话结束时蒸发，今天修的那些全靠人读出来）、三个工具与两张表、指纹与归并的取舍、`withPlatformStaff` 是 `withoutTenantScope` 的第一个生产调用点（附一句：RLS 旁路是会话开关，DB 层不限角色，所以守在代码里）、限流为什么必须走 Redis，以及验证数字。
+`docs/STATUS.md` 追加 §1.83：为什么做（Agent 的摩擦在会话结束时蒸发，今天修的那些全靠人读出来）、三个工具与两张表、指纹与归并的取舍、`withPlatformStaff` 是本仓库第一处**读租户内容**的 RLS 旁路调用（另有 27 处是身份管线；附一句：旁路是会话开关，DB 层不限角色，所以守在代码里）、限流为什么必须走 Redis，以及验证数字。
 
 ```bash
 git add scripts/check-agent-reports.mjs docs/STATUS.md

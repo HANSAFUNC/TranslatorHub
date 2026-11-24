@@ -133,10 +133,14 @@ report_session({
 维护 Agent 用平台管理员身份读全部——这与"平台管理员本来就能跨组织读任何项目"是同一种权限，不是新开的一类。
 组织内自己能不能看，推迟到有人要的时候再定（那时这是个小改动：多一个按组织过滤的读工具）。
 
-**实现上要查清的一件事**（留给 builder，别猜）：本仓库里平台管理员"跨组织"的读是怎么落到 SQL 的——
-`packages/database/src/tenant-prisma.ts` 里租户事务是按 `organization_id` 设 RLS 的，
-测试与 seed 用 `set_config('app.bypass_rls','on', true)` 绕过。聚合读是要按组织逐个开事务，还是有一条既有的
-管理员旁路，必须先看清楚；这决定 `get_agent_reports` 怎么写，也决定它会不会不小心把 RLS 关给别人。
+**跨组织读怎么落到 SQL**（已查清）：`packages/database/src/tenant-prisma.ts` 有 `withoutTenantScope(fn)`，
+它在事务里 `set_config('app.bypass_rls', 'on')`，而 RLS 策略是
+`organization_id = current_organization_id() OR rls_bypassed()`。**这个旁路 DB 层不限角色——任何连接都能开**，
+所以挡住越权的只有代码里那道 `isPlatformAdmin` 校验；它必须长在 `withPlatformStaff` 内部（`packages/domain` 里
+唯一调用 `withoutTenantScope` 的地方），而不是散在每个调用点上。
+
+现有 27 个生产调用点全部是**身份管线**（登录、令牌校验、用户查找——那时还没有组织上下文），
+你这次是第一处**读租户内容**的调用。
 
 ## 页面（本期次要）
 
