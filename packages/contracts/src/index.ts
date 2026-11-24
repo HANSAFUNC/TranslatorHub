@@ -1,4 +1,5 @@
 export * from './errors';
+export * from './agent-reports';
 export * from './hash';
 export * from './translation';
 export * from './sync';
