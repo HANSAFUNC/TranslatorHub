@@ -544,6 +544,26 @@ describe('proposing terms over MCP', () => {
     expect(matches[0]!.translations['ja-JP']).toBe('お勘定');
   }, 120_000);
 
+  it('takes a term with no translation yet, which is what the guide tells a caller to send', async () => {
+    // The reported failure, end to end: one entry of a 244-term batch omitted `translations` — the guide
+    // says to send the source word alone when unsure of the rendering — and the whole import came back as
+    // an isError about `glossaryTerm.create()` being called without an argument. The wire says the field
+    // is optional and the column has no default, so the two meet here: "this word exists, no rendering
+    // yet" is a state the termbase has a name for (待补), not an error to bisect a spreadsheet over.
+    const imported = await client!.callTool({
+      name: 'import_glossary_terms',
+      arguments: { project_id: projectId, terms: [{ term: 'Refund', note: '退款' }] },
+    });
+
+    expect(imported.isError, JSON.stringify(imported.content)).toBeFalsy();
+    expect(payload<{ created: string[] }>(imported).created).toEqual(['Refund']);
+
+    const glossary = await call<{ terms: { term: string; translations: Record<string, string> }[] }>(`/projects/${projectId}/glossary`, {
+      token: session.token,
+    });
+    expect(glossary.body.data!.terms.find((term) => term.term === 'Refund')!.translations).toEqual({});
+  }, 60_000);
+
   it('will not let a draft import rewrite a term somebody approved', async () => {
     const terms = await call<{ terms: { id: string; term: string }[] }>(`/projects/${projectId}/glossary`, { token: session.token });
     const cart = terms.body.data!.terms.find((term) => term.term === 'Cart')!;
