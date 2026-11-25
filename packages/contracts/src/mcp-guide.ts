@@ -635,11 +635,30 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 | 技术栈 | 布局数值在哪 | 图在哪 | 颜色/字号在哪 |
 | --- | --- | --- | --- |
 | iOS（SwiftUI） | \`.padding(16)\`、\`.frame(width:height:)\`、\`VStack(spacing:12)\`、\`HStack\`、\`Spacer()\` | \`Assets.xcassets/*.imageset\`（1x/2x/3x 的 PNG，或 PDF 矢量） | \`Assets.xcassets\` 里的 colorset、\`.font(.system(size:17, weight:.semibold))\` |
-| iOS（UIKit / storyboard） | storyboard/XIB 里每个 \`<constraint firstItem=… secondItem=… constant=…>\`、\`frame\`、\`UIStackView\` 的 \`spacing\`/\`layoutMargins\`；代码里的 \`NSLayoutConstraint\`/\`anchor\` | 同上 | \`UIColor(named:)\`、\`UIFont\` 的字号字重 |
+| iOS（UIKit / storyboard） | storyboard/XIB 里每个 \`<constraint firstItem=… secondItem=… constant=…>\`、\`frame\`、\`UIStackView\` 的 \`spacing\`/\`layoutMargins\`；代码里的 \`NSLayoutConstraint\`/\`anchor\`。**XIB 里的数是「视图内坐标」、单位是 pt，抄之前先做下面那段的两步换算** | 同上 | \`UIColor(named:)\`、\`UIFont\` 的字号字重 |
 | Android | \`layout_width\`/\`layout_height\`、\`layout_constraint*\`、\`layout_margin*\`、\`padding*\`、\`textSize\`（sp）、\`app:layout_constraintGuide\`（**这些是 dp/sp，不是截图像素；从截图上量的数要先除以密度**） | \`res/drawable*\`（**vector drawable 的 \`<path android:pathData>\` 可以直接变成内联 \`<svg><path d>\`**）、\`res/mipmap*\` | \`res/values/colors.xml\`、\`res/values/dimens.xml\`、\`res/values/styles.xml\`（主题里的 \`colorPrimary\` 等） |
 | Flutter | \`Container(padding:, margin:, width:, height:)\`、\`SizedBox\`、\`Row/Column\` 的 \`spacing\`、\`EdgeInsets\` 的数值 | \`assets/\`（pubspec.yaml 里声明的那些） | \`Theme.of(context)\` 的 \`colorScheme\`/\`textTheme\`、\`TextStyle(fontSize:)\` |
 | React Native | \`StyleSheet.create({…})\` 里的数值、\`flexDirection\`、\`gap\` | \`Image source={require('./x.png')}\` 指向的文件 | 样式表里的色值、\`fontSize\` |
 | Web（React/Vue/…） | 组件源码与 CSS 本身 | 构建产物里的同目录文件 | 同上；\`localehub mockup --page <构建好的页面>\` 会自动内联样式表、\`<img>\`、\`srcset\` 与 CSS \`url()\` |
+
+**iOS 的 XIB / storyboard：抄 \`rect\` 之前还有两步换算。** UIKit 的页面十有八九画在 XIB 上，而 XIB 里没有一个数
+是屏幕坐标——里面的数属于**这个视图自己的坐标系**，所以会和画框差两个东西：
+
+- **比例**：XIB 的尺寸是当初画它的人选的（414×736 是 iPhone Plus 那一档，也有按别的尺寸画的），而 iOS 这一屏
+  平台渲染在 **390×844** 的画框里。所以每个数先乘 \`390 ÷ 根视图宽\`：414 宽的根视图 ×**0.942**，375 宽的 ×1.04。
+  **根视图宽从哪读**：XIB 最外层那个 \`<view>\` 自己的 \`<rect key="frame" … width="…">\`——不要拿截图的像素宽当它。
+- **\`y\` 是视图内的**：\`<rect key="frame" y="…">\` 的 \`y\` 相对的是这个视图自己的顶边，不是屏幕顶边。被 push
+  进来的页面，它的视图从**导航栏下面**开始画，所以屏幕上的 y = 导航栏占掉的那一段 + y×比例。这块屏上是 **91**
+  （顶部安全区 47 + 导航栏 44，和 §10⑤ 那个例子同一个数）；把 \`y\` 照抄下去，整页会**上移 91**。大标题导航栏、
+  隐藏导航栏、自定义 header 都会改这个数——**按工程和设备读，不要照抄 91**。
+- **单位是 pt，截图是像素**：\`<rect>\`、constraint、代码里的 \`NSLayoutConstraint\` 都是 **pt**，而 iOS 截图是
+  2×/3×——从截图量出来的数先除以截图倍数、再乘比例（安卓那条 dp 的坑，iOS 一样有，而且更常踩）。
+- **每个元素**：用代码里的 \`@IBOutlet\`、或 XIB 里的 \`id\`，找到那个 \`<view>\`/\`<label>\`/\`<imageView>\`，读它的
+  \`<rect key="frame" x= y= width= height=>\`。用了 Auto Layout 的页面多一步：\`<constraint firstItem=… secondItem=…
+  constant=…>\` 给的是元素之间的**相对量**，先按关系解出绝对坐标，再套上面两条。
+
+换算完按 §10⑤ 把依据写成注释留在页面里——\`<!-- y=91: navBar 44 + topSafe 47 -->\`——复核的人顺着就能核，
+比事后猜你当时怎么算的快得多。
 
 **做完自检**：页面里每一个「本该是图」的地方，是不是都以 \`data:\` 出现；把 HTML 在浏览器里打开，
 和原界面并排看一眼。看不出是哪个页面，就不要传——平台会把 \`DRAWN_SHAPES\` 报回来，你还是得重做一遍。

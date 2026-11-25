@@ -496,6 +496,38 @@ describe('telling the uploader where the layout and the assets come from', () =>
 });
 
 /**
+ * The one stack whose numbers are in no coordinate system at all.
+ *
+ * A caller that read a XIB's `rect`s and copied them arrived with the whole page shifted up by the
+ * navigation bar and scaled for a canvas that is not the frame — it had to write its own
+ * outlet → id → rect parser to get there, and said the trap bites on iOS more often than the Android
+ * dp one does. What the guide has to carry is the two conversions and where to read the numbers from,
+ * because the *example* figures are the project's, not the platform's.
+ */
+describe('what the guide says about reading a XIB’s numbers', () => {
+  it('gives the scale from the XIB’s own canvas to the frame, and where to read the canvas', () => {
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('414×736');
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('0.942');
+    // The rule, not the example: the XIB's root view states its own size, and that is what the ratio
+    // is against — a hard-coded 0.942 would be wrong for every other canvas.
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('根视图');
+  });
+
+  it('says a XIB y is view-local, and names what a pushed page has to add', () => {
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('视图内');
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('导航栏');
+    // Copied verbatim, a `y` from a pushed view's XIB shifts the whole page up by the bar.
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('91');
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('不要照抄');
+  });
+
+  it('says where the numbers are written, and in which unit', () => {
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('<rect key="frame"');
+    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('pt');
+  });
+});
+
+/**
  * The replica path, read the same way.
  *
  * A page is not a picture, so what is wrong with it is different: nothing was redrawn, but the page may
