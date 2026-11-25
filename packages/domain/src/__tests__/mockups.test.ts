@@ -268,26 +268,6 @@ describe('the frame a replica is drawn in', () => {
     expect(() => resolveMockupInput({ document: page(box(0, 0, 400, 844)), platform: 'ios' })).toThrow(/390×844/);
     expect(resolveMockupInput({ document: page(box(0, 0, 390, 844)), platform: 'ios' }).width).toBe(390);
   });
-
-  it('uploads a decoration the app itself clips, and still refuses the same box unmarked', () => {
-    // The reported shape: a card's vector decoration at (−11, −60) sized 421×236 in the card's own
-    // coordinate space — right edge 410, twenty pixels past a 390-wide frame — with the app's own
-    // `clipsToBounds` cutting what falls outside. `data-clipped-by-parent="1"` is how a replica says
-    // "this box is the app's clipping, not a page drawn for another canvas"; the refusal must survive
-    // for everything that is not so declared, or the mark would be a way to upload a page that renders
-    // blank.
-    const decoration = (attributes: string) =>
-      `<div ${attributes}style="position:absolute;left:-11px;top:-60px;width:421px;height:236px"></div>`;
-
-    expect(resolveMockupInput({ document: page(decoration('data-clipped-by-parent="1" ')), platform: 'ios' }).width).toBe(390);
-    expect(() => resolveMockupInput({ document: page(decoration('')), platform: 'ios' })).toThrow(/FRAME_OVERFLOW|越界/);
-
-    // The mark cannot cover a box that carries copy: same geometry, one string inside it.
-    const withText =
-      '<div data-clipped-by-parent="1" style="position:absolute;left:-11px;top:-60px;width:421px;height:236px">' +
-      '<span data-key="home.other">我的</span></div>';
-    expect(() => resolveMockupInput({ document: page(withText), platform: 'ios' })).toThrow(/越界/);
-  });
 });
 
 describe('resolveMockupInput from html', () => {

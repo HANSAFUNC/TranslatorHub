@@ -47,18 +47,6 @@ const NON_COPY_TAGS = new Set(['script', 'style', 'template', 'noscript']);
 const COMPONENT_ATTRIBUTES = ['data-component', 'data-testid'] as const;
 
 /**
- * The attribute a caller writes on artwork the app itself clips.
- *
- * A card's vector decoration can sit at a negative offset and be wider than the screen, because the
- * card's own `clipsToBounds` is what cuts it — that is how the app is drawn, not a page laid out for
- * another canvas. Without a way to say so, a replica had two illegal options: draw it at its true
- * position (refused as `FRAME_OVERFLOW`) or wrap the card in `overflow:hidden` (warned as
- * `CLIPPED_BOX`), and the caller hand-cropped the asset instead — positionally right, geometrically a
- * lie. Same vocabulary as `data-key` / `data-i18n-key` / `data-component`: a mark in the markup.
- */
-export const CLIPPED_BY_PARENT_ATTRIBUTE = 'data-clipped-by-parent';
-
-/**
  * Utility-class prefixes, so a Tailwind-styled element is not mistaken for a named component.
  *
  * The document path reads components only to fill the legend ("this page is made of a policy-card, a
@@ -276,8 +264,7 @@ export interface DocumentAssetCounts {
    * and were discarded *before* anything was drawn — 64% of the copy, invisible to every later check
    * because the only artefact left is the picture. The declaration is visible in the markup even though
    * the overflow is not: finding what actually spilled needs a layout engine, and this is the warning
-   * that says to go and look. A box the caller has declared as the app's own clipping is not counted —
-   * see `Decorations` for why, and for what has to be true of it.
+   * that says to go and look.
    */
   clipped: number;
   /** Distinct colours the page names, so "it arrived monochrome" is answerable. */
@@ -287,138 +274,6 @@ export interface DocumentAssetCounts {
 /** `url(...)` targets in a stylesheet, which are assets too — a background is a picture. */
 function cssUrls(html: string): string[] {
   return [...html.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)].map((match) => match[1]!.trim());
-}
-
-/**
- * One declaration block, and where in the markup it came from.
- *
- * Two readers ask questions about these — the asset counter ("does this block clip?") and the frame fit
- * ("does this block land outside the frame?") — and they have to read the same markup the same way, with
- * the same ceiling: what actually spills needs a layout engine, and a declaration block is the unit both
- * can see.
- */
-interface DeclarationBlock {
-  /** The rule's selector; `.firstClass` for an inline style that names one; empty otherwise. */
-  selector: string;
-  body: string;
-  /**
-   * True for a `style="…"` attribute.
-   *
-   * The difference matters to one thing only, and it is the thing the clipped-decoration mark is: a rule
-   * in a `<style>` block belongs to whichever elements its selector happens to name, while an inline
-   * style belongs to exactly one element.
-   */
-  inline: boolean;
-}
-
-/** Every declaration block the page carries, in source order: stylesheet rule bodies, then inline styles. */
-function declarationBlocks(html: string): DeclarationBlock[] {
-  const blocks: DeclarationBlock[] = [];
-  // The stylesheet is split on `}` rather than matched with a regex over the whole page, and for a
-  // measured reason: a pattern like `([^{}<>]*)\{([^{}]*)\}` is quadratic on a page with one large
-  // inlined asset, and this then takes 64 seconds on a 424 kB upload, inside the tenant transaction that
-  // expires after 5.
-  for (const sheet of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) {
-    for (const chunk of sheet[1]!.split('}')) {
-      const at = chunk.indexOf('{');
-      if (at >= 0) blocks.push({ selector: chunk.slice(0, at).trim(), body: chunk.slice(at + 1), inline: false });
-      // A fragment before any `{` is a stray tail rather than a rule with declarations; kept as a body so
-      // a reader asking about declarations answers the same as it always did.
-      else blocks.push({ selector: '', body: chunk, inline: false });
-    }
-  }
-  for (const tag of html.matchAll(/<([a-z][\w-]*)\b[^>]*>/gi)) {
-    const style = /style\s*=\s*["']([^"']*)["']/i.exec(tag[0]!)?.[1];
-    if (style === undefined) continue;
-    // The element's first class stands in for a selector: an inline
-    // `class="screen" style="width:412px;height:1371px"` states the same canvas a `.screen{…}` rule does.
-    const className = /class\s*=\s*["']([^"']*)["']/i.exec(tag[0]!)?.[1]?.trim().split(/\s+/)[0];
-    blocks.push({ selector: className ? `.${className}` : '', body: style, inline: true });
-  }
-  return blocks;
-}
-
-/** One declaration block's identity, whitespace-insensitively. */
-function normaliseStyle(style: string): string {
-  return style.replace(/\s+/g, ' ').trim();
-}
-
-/** The boxes a caller has declared as the app's own clipping, for one page. */
-interface Decorations {
-  /** Inline `style` values on a marked decoration and everything inside it, by occurrence. */
-  styles: Map<string, number>;
-  /** `.class` selectors that name an element inside a marked decoration and nothing outside one. */
-  classes: Set<string>;
-}
-
-/**
- * Is this element a decoration the app itself clips?
- *
- * The second condition is the whole safety of the exemption. `FRAME_OVERFLOW` and `CLIPPED_BOX` exist
- * because a screen whose content ran outside the frame rendered blank, and the copy that ran out was
- * discarded **before** the picture was drawn — nothing downstream can recover it. So the mark is honoured
- * only where there is no copy to lose: the element, and everything under it, must carry no text at all.
- * Anything else is a box the caller has to answer for, mark or no mark.
- */
-function isClippedDecoration(element: Element): boolean {
-  const value = element.attributes[CLIPPED_BY_PARENT_ATTRIBUTE]?.trim().toLowerCase();
-  if (!value || value === '0' || value === 'false') return false;
-  return literalText(element) === '';
-}
-
-/**
- * The exemptions one page declares, or null when it declares none.
- *
- * The `html.includes` guard is not a micro-optimisation: this parses the page, and the overwhelming
- * majority of pages say nothing about their own clipping. A page that does is asking for the exemption to
- * be read out of its tree, which is the only place "and everything under it carries no text" is
- * answerable.
- */
-function decorationsFor(html: string): Decorations | null {
-  if (!html.includes(CLIPPED_BY_PARENT_ATTRIBUTE)) return null;
-  const tree = parseHtml(html) as unknown as Element[];
-  const styles = new Map<string, number>();
-  const inside = new Set<string>();
-  const outside = new Set<string>();
-
-  const walk = (element: Element, marked: boolean): void => {
-    const decorated = marked || isClippedDecoration(element);
-    for (const name of (element.attributes.class ?? '').split(/\s+/).filter(Boolean)) {
-      (decorated ? inside : outside).add(`.${name}`);
-    }
-    if (decorated) {
-      const style = element.attributes.style;
-      if (style !== undefined) {
-        const key = normaliseStyle(style);
-        styles.set(key, (styles.get(key) ?? 0) + 1);
-      }
-    }
-    for (const child of element.children ?? []) walk(child, decorated);
-  };
-  for (const root of tree) walk(root, false);
-
-  // A class that also names an element outside the mark is not the decoration's to excuse.
-  return { styles, classes: new Set([...inside].filter((name) => !outside.has(name))) };
-}
-
-/**
- * Should this block be left out of the measurement?
- *
- * An inline style belongs to exactly one element, so the mark on that element — or on a text-free
- * ancestor of it — is a direct answer about that box alone. A rule belongs to whichever elements its
- * selector names, so it is exempt only while every element it names is inside a marked decoration; a
- * class shared with anything else keeps its block counted, which is the conservative direction. An
- * exemption may only ever hide a box the caller declared, and only ever one carrying no text.
- */
-function isExempt(block: DeclarationBlock, decorations: Decorations | null): boolean {
-  if (!decorations) return false;
-  if (!block.inline) return block.selector !== '' && decorations.classes.has(block.selector);
-  const key = normaliseStyle(block.body);
-  const left = decorations.styles.get(key) ?? 0;
-  if (!left) return false;
-  if (left > 1) decorations.styles.set(key, left - 1);
-  else decorations.styles.delete(key);
-  return true;
 }
 
 /** Classify one asset reference. */
@@ -455,23 +310,20 @@ export function documentAssets(document: MockupDocument): DocumentAssetCounts {
     // How the page is placed. Only the CSS the markup itself carries is readable — a linked stylesheet
     // is an asset the caller was told to inline, and an unreadable one simply contributes nothing here
     // rather than being guessed at.
-    const blocks = declarationBlocks(html);
-    // Counted over the declarations rather than over the blocks: a rule that states the same property
-    // twice is two declarations, which is what this number has always meant.
-    const css = blocks.map((block) => block.body).join('\n');
+    const css = [
+      ...[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((match) => match[1]!),
+      ...[...html.matchAll(/\sstyle\s*=\s*["']([^"']*)["']/gi)].map((match) => match[1]!),
+    ].join('\n');
     counts.positioned += (css.match(/position\s*:\s*(?:absolute|fixed)\b/gi) ?? []).length;
     counts.flow += (css.match(/display\s*:\s*(?:inline-)?(?:flex|grid)\b/gi) ?? []).length;
     // A box that hides its overflow *and* has a fixed height is a box whose content can be discarded.
     // Counted per declaration block rather than per property: `height` and `overflow` only clip together
     // when they sit on the same rule. `!important` and stray whitespace are tolerated; a `height` in
-    // another unit is not a fixed pixel height and is left alone. A block the caller has declared as the
-    // app's own clipping is not counted: that is how the app is drawn, and the box carries no text (see
-    // `Decorations`), so there is nothing here that this warning protects.
-    const decorations = decorationsFor(html);
-    for (const block of blocks) {
-      if (isExempt(block, decorations)) continue;
-      if (!/overflow\s*:\s*hidden/i.test(block.body)) continue;
-      if (!/height\s*:\s*\d+(?:\.\d+)?px/i.test(block.body)) continue;
+    // another unit is not a fixed pixel height and is left alone.
+    for (const block of css.split('}')) {
+      const [, declarations = ''] = block.includes('{') ? [block.slice(0, block.indexOf('{')), block.slice(block.indexOf('{') + 1)] : ['', block];
+      if (!/overflow\s*:\s*hidden/i.test(declarations)) continue;
+      if (!/height\s*:\s*\d+(?:\.\d+)?px/i.test(declarations)) continue;
       counts.clipped += 1;
     }
     for (const match of html.matchAll(/(?:src|href|poster)\s*=\s*["']([^"']*)["']/gi)) {
@@ -561,11 +413,6 @@ function declarationNumbers(block: string): Record<string, number> {
  * block counts as a box only when it places itself at a coordinate with all four numbers in px. That is
  * the same regex-level view `documentAssets` takes, with the same ceiling: what actually spills needs a
  * layout engine, and this is the number that says to go and look.
- *
- * One thing is not measured: a box the page has declared as the app's own clipping
- * (`data-clipped-by-parent`, and carrying no text — see `Decorations`). An app's artwork really can sit
- * outside the frame because the app cuts it there, and refusing to store that is what left a caller
- * hand-cropping an asset to say something true about the wrong thing.
  */
 export function documentFrameFit(
   document: { frames: readonly { html: string }[] },
@@ -584,10 +431,27 @@ export function documentFrameFit(
 
   for (const page of document.frames) {
     const html = page.html;
-    // Every declaration block: the inline styles, and the bodies of the `<style>` rules — minus the ones
-    // the page has declared as the app's own clipping, which are not evidence about the frame either way.
-    const decorations = decorationsFor(html);
-    const blocks = declarationBlocks(html).filter((block) => !isExempt(block, decorations));
+    // Every declaration block: the inline styles, and the bodies of the `<style>` rules.
+    //
+    // The stylesheet is split on `}` rather than matched with a regex over the whole page — the same
+    // reading `documentAssets` does, and for a measured reason: a pattern like `([^{}<>]*)\{([^{}]*)\}` is
+    // quadratic on a page with one large inlined asset, and this function then takes 64 seconds on a
+    // 424 kB upload, inside the tenant transaction that expires after 5.
+    const blocks: { selector: string; body: string }[] = [];
+    for (const sheet of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) {
+      for (const chunk of sheet[1]!.split('}')) {
+        const at = chunk.indexOf('{');
+        if (at >= 0) blocks.push({ selector: chunk.slice(0, at).trim(), body: chunk.slice(at + 1) });
+      }
+    }
+    for (const tag of html.matchAll(/<([a-z][\w-]*)\b[^>]*>/gi)) {
+      const style = /style\s*=\s*["']([^"']*)["']/i.exec(tag[0]!)?.[1];
+      if (style === undefined) continue;
+      // The element's first class stands in for a selector: an inline
+      // `class="screen" style="width:412px;height:1371px"` states the same canvas a `.screen{…}` rule does.
+      const className = /class\s*=\s*["']([^"']*)["']/i.exec(tag[0]!)?.[1]?.trim().split(/\s+/)[0];
+      blocks.push({ selector: className ? `.${className}` : '', body: style });
+    }
 
     for (const block of blocks) {
       if (!BOX_DECLARATION.test(block.body)) continue;

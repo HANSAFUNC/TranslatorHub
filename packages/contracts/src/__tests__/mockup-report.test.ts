@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { FINDING_CODES, analyzeDocument, analyzeRasterImage, analyzeSketch } from '../mockup-report';
-import { CLIPPED_BY_PARENT_ATTRIBUTE, documentAssets, documentMarkers, isFullDocument, normalizeDocument } from '../mockup-document';
+import { documentAssets, documentMarkers, isFullDocument, normalizeDocument } from '../mockup-document';
 import {
   REMOTE_MCP_IMPORT_GUIDE,
   REMOTE_MCP_INSTRUCTIONS,
@@ -384,138 +384,6 @@ describe('the frame a page is drawn for', () => {
     });
     expect(report.findings.map((entry) => entry.code)).not.toContain('FRAME_OVERFLOW');
     expect(report.stats.frameWidth).toBeUndefined();
-  });
-});
-
-/**
- * The app clips its own artwork, and a replica has to be allowed to say so.
- *
- * A card's vector decoration sits at (−11, −60) sized 421×236 in the card's own coordinate space, and
- * the card's `clipsToBounds` is what cuts the part that falls outside — the project's own source says
- * so. In a replica there was no legal way to write it: draw it at its true position and the upload is
- * refused (`FRAME_OVERFLOW`), wrap the card in `overflow:hidden` and `CLIPPED_BOX` fires. The caller
- * hand-cropped the asset instead: right where it sits, geometrically a lie.
- *
- * The exemption is deliberately narrow. It is honoured only on an element whose whole subtree carries
- * no text, because the guard it weakens exists to protect *copy*: a screen whose text ran outside the
- * frame rendered blank, and a caller must not be able to hide that behind a mark. A marked element
- * with text anywhere under it is ignored outright, and today's findings fire unchanged.
- */
-describe('a decoration the app itself clips', () => {
-  const ios = { width: 390, height: 844 };
-  /**
-   * The reported geometry: right edge = −11 + 421 = 410, twenty pixels past a 390-wide frame.
-   */
-  const decoration = (attributes = '') =>
-    `<div ${attributes}style="position:absolute;left:-11px;top:-60px;width:421px;height:236px;background:#fff"></div>`;
-  const documentWith = (body: string) => ({
-    document: { frames: [{ title: '默认', html: `<html><body>${body}</body></html>` }] },
-    markers: [{ key: 'home.title', text: '我的', component: 'card' }],
-    legend: [{ name: 'card' }],
-    frame: ios,
-  });
-  const codes = (report: { findings: readonly { code: string }[] }) => report.findings.map((entry) => entry.code);
-
-  it('uploads it and says nothing about the frame, because the app is what cuts it', () => {
-    const report = analyzeDocument(documentWith(decoration('data-clipped-by-parent="1" ') + '<span data-key="home.title">我的</span>'));
-
-    expect(codes(report)).not.toContain('FRAME_OVERFLOW');
-    // Excluded from the measurement, not merely excused from the finding: a box the caller has declared
-    // as the app's own clipping is not evidence about the frame either way.
-    expect(report.stats.frameOverflow).toBe(0);
-    expect(report.stats.measuredBoxes).toBe(0);
-  });
-
-  it('ignores the mark on anything that carries text, and fires as before', () => {
-    // The same box, the same overflow — with one string inside it. The mark cannot make clipped copy
-    // invisible, which is the whole reason the mark is limited to decorations.
-    const report = analyzeDocument(
-      documentWith(
-        `<div data-clipped-by-parent="1" style="position:absolute;left:-11px;top:-60px;width:421px;height:236px">` +
-          '<span data-key="home.title">我的</span></div>',
-      ),
-    );
-
-    expect(codes(report)).toContain('FRAME_OVERFLOW');
-    expect(report.stats.frameOverflow).toBe(1);
-  });
-
-  it('leaves an unmarked box overflowing exactly as it was', () => {
-    const report = analyzeDocument(documentWith(decoration() + '<span data-key="home.title">我的</span>'));
-
-    expect(codes(report)).toContain('FRAME_OVERFLOW');
-    expect(report.stats.frameOverflow).toBe(1);
-  });
-
-  it('changes nothing at all on a decoration that already fits', () => {
-    // The mark excuses a box from being read as overflow; it does not excuse a page from anything else,
-    // and a decoration that fits is not made better or worse by saying so. What does differ is that the
-    // checker no longer has that box to measure — which is the whole content of the declaration — so the
-    // verdict, not `measuredBoxes`, is what has to come out identical.
-    const inFrame = (attributes = '') =>
-      `<div ${attributes}style="position:absolute;left:16px;top:100px;width:300px;height:44px;background:#eee"></div>`;
-    const marked = analyzeDocument(documentWith(inFrame('data-clipped-by-parent="1" ') + '<span data-key="home.title">我的</span>'));
-    const plain = analyzeDocument(documentWith(inFrame() + '<span data-key="home.title">我的</span>'));
-
-    expect(marked.findings).toEqual(plain.findings);
-    expect(marked.stats.frameOverflow).toBe(0);
-    expect(plain.stats.frameOverflow).toBe(0);
-    expect(marked.stats.frameRatio).toBeLessThanOrEqual(plain.stats.frameRatio!);
-  });
-
-  it('frees the clipping the app does, and only for a text-free box', () => {
-    const clipped = (attributes = '', inner = '') =>
-      `<div ${attributes}style="position:absolute;left:0px;top:0px;width:390px;height:236px;overflow:hidden;background:#fff">` +
-      `${inner}</div>`;
-    const text = '<span data-key="home.title">我的</span>';
-
-    const declared = analyzeDocument(documentWith(clipped('data-clipped-by-parent="1" ') + text));
-    expect(codes(declared)).not.toContain('CLIPPED_BOX');
-    expect(declared.stats.clipped).toBe(0);
-
-    // Unmarked: unchanged. Marked with copy inside: unchanged too — that is the protected case.
-    expect(analyzeDocument(documentWith(clipped() + text)).stats.clipped).toBe(1);
-    const withText = analyzeDocument(documentWith(clipped('data-clipped-by-parent="1" ', text)));
-    expect(codes(withText)).toContain('CLIPPED_BOX');
-    expect(withText.stats.clipped).toBe(1);
-  });
-
-  it('carries the exemption to the boxes inside the marked decoration', () => {
-    // What the mark is *for*: the card clips the decoration, so the decoration is the thing that runs
-    // outside the frame. One mark on a text-free container covers what it contains, and nothing else.
-    const report = analyzeDocument(
-      documentWith(
-        `<div data-clipped-by-parent="1" style="position:absolute;left:0px;top:0px;width:300px;height:200px;overflow:hidden">` +
-          decoration() +
-          '</div>' +
-          '<span data-key="home.title">我的</span>',
-      ),
-    );
-
-    expect(codes(report)).not.toContain('FRAME_OVERFLOW');
-    expect(codes(report)).not.toContain('CLIPPED_BOX');
-
-    // …and the selector form is not exempted for a class that names something outside the mark.
-    const shared = analyzeDocument(
-      documentWith(
-        '<style>.deco{position:absolute;left:-11px;top:-60px;width:421px;height:236px}</style>' +
-          '<div class="deco" data-clipped-by-parent="1"></div>' +
-          '<div class="deco"></div>' +
-          '<span data-key="home.title">我的</span>',
-      ),
-    );
-    expect(codes(shared)).toContain('FRAME_OVERFLOW');
-  });
-
-  it('is written down where a caller will look for it: the CLIPPED_BOX row and §9', () => {
-    expect(REMOTE_MCP_SKETCH_GUIDE).toContain(CLIPPED_BY_PARENT_ATTRIBUTE);
-    // The findings table is what a caller reads with a report in hand, so the row for the finding the
-    // mark excuses is where it has to be named.
-    const row = REMOTE_MCP_SKETCH_GUIDE.split('\n').find((line) => line.startsWith('| `CLIPPED_BOX`'));
-    expect(row).toContain(CLIPPED_BY_PARENT_ATTRIBUTE);
-    // …and the limit has to be stated where the mark is taught, or the first caller that puts it on a
-    // box full of copy reads the ignored mark as a bug in the platform.
-    expect(REMOTE_MCP_SKETCH_GUIDE).toContain('一个字都没有');
   });
 });
 
