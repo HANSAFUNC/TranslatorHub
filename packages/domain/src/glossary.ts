@@ -243,15 +243,24 @@ export async function importGlossaryTerms(
 /**
  * One entry's failure, said in the caller's terms.
  *
- * The entry is named first, because that is the part the caller can act on, and the cause is kept
- * rather than replaced: an unexpected failure here is a platform fault, and the message is the only
- * channel a caller has to report it — `details` does not travel on the MCP surface.
+ * The entry is named, and the driver's own message is deliberately **not** the message: what a caller got
+ * here was a wall of code frames — `Invalid tx.glossaryTerm.create() invocation … Argument
+ * 'translations' is missing` — that said nothing about which of 244 rows to go and fix. So the one thing
+ * only this function knows goes in the message, and the cause goes where each reader can use it:
+ * structured in `details` for the REST and audit surfaces, and in the server log for whoever is on call.
  */
 function entryFailure(index: number, entry: GlossaryImportEntry, error: unknown): LocaleHubError {
   const cause = error instanceof Error ? error.message : String(error);
-  const label = `terms[${index}]「${entry.term}」`;
-  const message = `导入词条失败：第 ${index + 1} 条 ${label} 写不进项目，整批已回滚。原始错误：${cause}`;
-  // A refusal the platform itself raised already carries the code and status the caller should see.
-  if (error instanceof LocaleHubError) return new LocaleHubError(error.code, message, error.status, error.details);
-  return new LocaleHubError(ErrorCode.INTERNAL_ERROR, message, 500, { index, term: entry.term, cause });
+  const label = `第 ${index + 1} 条词条（terms[${index}]）「${entry.term}」`;
+  console.error(`[glossary] import failed at ${label}:`, cause);
+  // A refusal the platform itself raised already carries the code, status and wording the caller should
+  // see, so it is kept — its message is ours, not a driver's.
+  if (error instanceof LocaleHubError) {
+    return new LocaleHubError(error.code, `导入词条失败：${label} —— ${error.message}`, error.status, error.details);
+  }
+  return new LocaleHubError(ErrorCode.INTERNAL_ERROR, `导入词条失败：${label} 写不进项目，整批已回滚。`, 500, {
+    index,
+    term: entry.term,
+    cause: cause.slice(0, 500),
+  });
 }

@@ -213,7 +213,13 @@ describe('importGlossaryTerms', () => {
   });
 
   it('names the entry that broke the batch, and lets the transaction roll the whole batch back', async () => {
-    const tx = writer({ failOn: '提升业绩' });
+    // The shape of what a caller actually got: the driver's own message, with its code frames, and no
+    // clue which of the rows it had just sent was the one that could not be written.
+    const driverMessage =
+      'Invalid `tx.glossaryTerm.create()` invocation in packages/domain/dist/glossary.js:131:39\n\n' +
+      '  128     updated.push(existing.term);\n→ 131     await tx.glossaryTerm.create({\n' +
+      '          +   translations: JsonNullValueInput | Json\n\nArgument `translations` is missing.';
+    const tx = writer({ failOn: '提升业绩', failWith: new Error(driverMessage) });
 
     const failure = await importGlossaryTerms(tx as never, {
       ...IMPORT,
@@ -225,6 +231,11 @@ describe('importGlossaryTerms', () => {
     expect(failure).toBeInstanceOf(LocaleHubError);
     expect((failure as LocaleHubError).message).toContain('提升业绩');
     expect((failure as LocaleHubError).message).toContain('terms[1]');
+    // …and the driver's wall of code frames is not what the caller reads. It stays structured, where the
+    // REST and audit surfaces can see it and the log has it.
+    expect((failure as LocaleHubError).message).not.toContain('glossaryTerm.create()');
+    expect((failure as LocaleHubError).details).toMatchObject({ index: 1, term: '提升业绩' });
+    expect(JSON.stringify((failure as LocaleHubError).details)).toContain('Argument `translations` is missing');
     // The throw is what rolls the batch back: nothing after the failing entry was attempted.
     expect(tx.written.map((write) => write.term)).toEqual(['结算']);
   });
