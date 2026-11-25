@@ -269,6 +269,58 @@ describe('every finding is reachable and explained', () => {
       markers: [{ key: 'a', text: '我的', component: 'card' }],
       legend: [{ name: 'card' }],
     },
+    LOW_CONTRAST: {
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body><div style="position:absolute;left:0px;top:0px;width:390px;height:230px;background-color:#ffffff">' +
+              '<span style="position:absolute;left:24px;top:40px;width:120px;height:24px;color:#fbfbfb" data-key="a">已完成 3 门</span>' +
+              '</div></body></html>',
+          },
+        ],
+      },
+      markers: [{ key: 'a', text: '已完成 3 门', component: 'card' }],
+      legend: [{ name: 'card' }],
+    },
+    CLIP_NOT_HONORED: {
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body><div data-clipped-by-parent="1" style="position:absolute;left:0px;top:8px;width:390px;height:230px;overflow:hidden">' +
+              '<img src="data:image/svg+xml;base64,AA" data-key="a" style="position:absolute;left:-11px;top:-52px;width:421px;height:236px"/></div></body></html>',
+          },
+        ],
+      },
+      markers: [{ key: 'a', text: '插图', component: 'card' }],
+      legend: [{ name: 'card' }],
+      frame: { width: 390, height: 844 },
+    },
+    TEXT_OVERLAP: {
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body>' +
+              '<span style="position:absolute;left:24px;top:120px;width:180px;height:24px;color:#101828" data-key="a">结业考试</span>' +
+              '<span style="position:absolute;left:120px;top:126px;width:180px;height:24px;color:#101828" data-key="b">课程进度</span>' +
+              '</body></html>',
+          },
+        ],
+      },
+      markers: [
+        { key: 'a', text: '结业考试', component: 'card' },
+        { key: 'b', text: '课程进度', component: 'card' },
+      ],
+      legend: [{ name: 'card' }],
+    },
   };
 
   /** Whichever reader the scenario is for: a picture goes to one, a page to the other. */
@@ -788,6 +840,63 @@ describe('what the caller reported from the field', () => {
   });
 });
 
+
+/**
+ * The app's own clipping, declared and verified.
+ *
+ * A card's vector decoration sits at a negative offset and is wider than the screen because the app's
+ * `clipsToBounds` cuts it. Drawn at its true box it ran past the frame and the upload was refused;
+ * wrapped in `overflow:hidden` it was warned about as a box that may be discarding copy. The caller
+ * hand-cropped the asset instead — right-looking, and geometrically a lie. These tests are the pair of
+ * findings that made both routes look closed, and the mark that opens them without opening anything
+ * else.
+ */
+describe('a clip the app itself makes', () => {
+  const CARD = 'position:absolute;left:0px;top:8px;width:390px;height:230px;overflow:hidden;';
+  const DECOR = 'position:absolute;left:-11px;top:-52px;width:421px;height:236px;';
+  const document = (html: string) => normalizeDocument({ document: html });
+  const report = (html: string) =>
+    analyzeDocument({
+      document: document(html),
+      markers: [{ key: 'a', text: '插图', component: 'card' }],
+      legend: [{ name: 'card' }],
+      frame: { width: 390, height: 844 },
+    });
+  const marked = `<div style="${CARD}"><img data-clipped-by-parent="1" src="data:image/svg+xml;base64,AA" data-key="a" style="${DECOR}"/></div>`;
+
+  it('takes the decoration out of the frame measurement, and stops warning about the box that cuts it', () => {
+    const result = report(marked);
+    expect(result.findings.map((finding) => finding.code)).not.toContain('FRAME_OVERFLOW');
+    expect(result.findings.map((finding) => finding.code)).not.toContain('CLIPPED_BOX');
+    expect(result.stats.frameOverflow).toBe(0);
+    expect(result.stats.clipped).toBe(0);
+    // One box is measured and it is the card's own; the decoration's block has been taken out of the
+    // measurement altogether, which is what keeps it from reading as a page built for another canvas.
+    expect(result.stats.measuredBoxes).toBe(1);
+  });
+
+  it('leaves the page exactly as it reads without the mark', () => {
+    const unmarked = report(marked.replace(' data-clipped-by-parent="1"', ''));
+    expect(unmarked.findings.map((finding) => finding.code)).toContain('FRAME_OVERFLOW');
+    expect(unmarked.findings.map((finding) => finding.code)).toContain('CLIPPED_BOX');
+    expect(unmarked.stats.frameOverflow).toBe(1);
+  });
+
+  it('says why a mark did not take, instead of dropping it', () => {
+    // The box is drawn on the *element* the mark is written on here, not on the container, so the
+    // container is not cut and the mark earns nothing. Without a finding the caller reads only the
+    // refusal the mark was meant to answer, with no hint that the mark was ignored.
+    const ignored = report(
+      `<div style="position:absolute;left:0px;top:8px;width:390px;height:230px;">` +
+        `<img data-clipped-by-parent="1" src="data:image/svg+xml;base64,AA" data-key="a" style="${DECOR}"/></div>`,
+    );
+    const finding = ignored.findings.find((entry) => entry.code === 'CLIP_NOT_HONORED')!;
+    expect(finding.count).toBe(1);
+    // The reason is in the advice, one per line, because the advice is the only thing every surface
+    // shows: the web dialog and the MCP text formatter both print it, and neither prints `keys`.
+    expect(finding.advice).toContain('overflow:hidden');
+  });
+});
 
 /**
  * What the caller asserts about its own upload.

@@ -1,6 +1,6 @@
 import { Prisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
-import { ErrorCode, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
+import { analyseClips, ErrorCode, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
 import { createHash } from 'node:crypto';
 
 /**
@@ -363,7 +363,14 @@ function assertPageFitsFrame(
   frame: { width: number; height: number },
   platform: string | undefined,
 ): void {
-  const fit = documentFrameFit(document, frame);
+  // The clip the app itself makes is read here too: a decoration the caller has declared and the
+  // platform has verified — see `mockup-clip.ts` — is cut by its own container, so its box running
+  // past the frame is the app's geometry rather than a page built for another canvas.
+  const allowance = analyseClips(
+    document.frames.map((frame) => frame.html),
+    frame,
+  );
+  const fit = documentFrameFit(document, frame, allowance);
   const overrun = fit.pastRight + fit.pastBottom;
   const ratio = fit.ratio >= 1.5 ? `，最远到 ${Math.round(Math.max(fit.maxRight, fit.maxBottom))}px（约 ${fit.ratio} 倍）` : '';
   if (overrun > 0) {
@@ -373,7 +380,10 @@ function assertPageFitsFrame(
         `复刻的是"一屏"，画框由 platform（${platform ?? '未指定，按 web 算'}）固定成 ${frame.width}×${frame.height}，` +
         '上传方改不了，框外的内容在编辑器和图里都不存在。' +
         densityHint(frame, platform) +
-        `按 ${frame.width}×${frame.height} 重画这一页，或把数值先换算到画框的坐标系里。`,
+        `按 ${frame.width}×${frame.height} 重画这一页，或把数值先换算到画框的坐标系里。` +
+        '**确实是 App 自己裁掉的图**（`clipsToBounds`，按真实坐标画必然出框）不在这一条里：' +
+        '在那块图上写 `data-clipped-by-parent="1"`，写法与五个条件见指南 §9「App 自己裁掉的图怎么写」——' +
+        '平台会自己核实，核不过照旧拒。',
       422,
       {
         frame,

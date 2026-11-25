@@ -19,6 +19,8 @@
  */
 
 import { documentAssets, documentFrameFit, framesAreCopies, markupComponents } from './mockup-document';
+import { clipsInPage, mergeAllowances, NO_ALLOWANCE } from './mockup-clip';
+import { layoutIssues, readLayout, type LayoutIssue } from './mockup-layout';
 
 /**
  * What the caller asserts about the screen it is uploading.
@@ -80,10 +82,18 @@ export const FINDING_CODES = [
   'DRAWN_SHAPES',
   'FLOW_LAYOUT',
   'CLIPPED_BOX',
+  // Two things a page can be wrong about without any other number changing: text painted the same
+  // colour as what is behind it, and two pieces of text in one place. Both are stated in the page —
+  // its own `color`, its own boxes — so both are readable without a layout engine.
+  'LOW_CONTRAST',
+  'TEXT_OVERLAP',
   // The frame. A replica is rendered into one fixed phone size per platform, so a page laid out for a
   // different canvas arrives clipped — or, past a whole screen's worth, arrives blank.
   'FRAME_OVERFLOW',
   'CANVAS_MISMATCH',
+  // A mark the caller wrote that the platform would not honour. Reported rather than dropped: a mark
+  // that silently does nothing leaves the caller reading `FRAME_OVERFLOW` with no way to find out why.
+  'CLIP_NOT_HONORED',
   // A picture the platform cannot read. An SVG is markup, so a sketch can be inspected element by
   // element; a PNG or JPEG is pixels, and none of the sketch checks can see inside it. Saying which
   // of the two was stored is the difference between "we checked this" and "we stored this".
@@ -439,8 +449,17 @@ export function analyzeDocument(input: {
   frame?: { width: number; height: number };
 }): MockupReport {
   const findings: MockupFinding[] = [];
-  const assets = documentAssets({ frames: [...input.document.frames] });
-  const fit = input.frame ? documentFrameFit(input.document, input.frame) : null;
+  // One reading of each page, shared by everything below: the clip analysis, the two layout checks,
+  // and — through the allowance — the asset counts and the frame fit, which must agree with it about
+  // which declaration block belongs to which element.
+  const pages = input.document.frames.map((frame) => readLayout(frame.html));
+  const allowance = input.frame
+    ? mergeAllowances(
+        pages.map((elements, at) => clipsInPage(elements, input.frame!, input.document.frames[at]!.html)),
+      )
+    : NO_ALLOWANCE;
+  const assets = documentAssets({ frames: [...input.document.frames] }, allowance);
+  const fit = input.frame ? documentFrameFit(input.document, input.frame, allowance) : null;
   const keys = new Set(input.markers.map((marker) => `${marker.namespace ?? ''}\u0000${marker.key}`)).size;
   const missingKeys = [...new Set(input.markers.filter((marker) => marker.missing).map((marker) => marker.key))];
   // Read from the markup, not from the legend. The legend is built out of the *markers*, so a component
@@ -597,6 +616,69 @@ export function analyzeDocument(input: {
         '所以请自己跑 `localehub mockup --page` 生成预览、或者直接把 HTML 在浏览器里打开看一眼：' +
         '**内容多高，盒子就多高**（`height` 跟着内容，或写实际内容高度），不要用 `overflow:hidden` 收口；' +
         '确实需要滚动的一屏，把下面的内容作为另一帧传。',
+    });
+  }
+
+  // What the page states about itself, read back the way a browser nests it: text painted the same
+  // colour as what is behind it, and two pieces of text in one place. A replica came back `clean: true`
+  // with its data panel painted white-on-white, three rows of numbers pushed into the margins and a
+  // button drawn in the project's colours nowhere — none of which changes a single number the report
+  // already printed, and all of which is written down in the markup.
+  const layout: LayoutIssue[] = [];
+  for (const elements of pages) layout.push(...layoutIssues(elements));
+
+  const contrast = layout.find((issue) => issue.code === 'LOW_CONTRAST');
+  if (contrast) {
+    findings.push({
+      code: 'LOW_CONTRAST',
+      severity: 'warning',
+      count: contrast.count,
+      title: `${contrast.count} 处文字和它背后的颜色几乎同色（最低 ${contrast.worst}:1），在图上等于看不见`,
+      advice:
+        '文字颜色（没写就是浏览器默认的黑）与最近一层背景色（没写就是画布的白色）的对比度低于 3:1，' +
+        '这一处在复刻图上读不出来（白字白底是 1:1）。最常见的来源是工程里它压在一张图上，而那张图没跟着上来' +
+        '（见 `NO_PICTURES` / `ASSETS_NOT_INLINED`）——把素材内联成 `data:` URI，或把 `color` 改成工程里的真实取值，' +
+        '再传一次。压在图上、图也在的位置不算对比度：平台看不出图里是什么颜色，不猜。',
+      keys: contrast.samples.slice(0, 3),
+    });
+  }
+
+  const overlap = layout.find((issue) => issue.code === 'TEXT_OVERLAP');
+  if (overlap) {
+    findings.push({
+      code: 'TEXT_OVERLAP',
+      severity: 'warning',
+      count: overlap.count,
+      title: `${overlap.count} 处文字盒子互相重叠（${overlap.samples[0]}），复刻出来两块字会叠在一起`,
+      advice:
+        '两个都带文字的盒子占了同一块位置（交付标准 S6）：多半是 `left`/`top` 写错了，或者宽度写小了把文字挤到旁边——' +
+        '按工程里的 frame 核对这两个盒子的四个数，重画一次。如果这里本来就是叠着的（角标、浮层），' +
+        '给压在**上面**的那个元素写 `z-index`，这条就不会再报。',
+      keys: overlap.samples.slice(0, 3),
+    });
+  }
+
+  // A mark the platform would not honour. It is not a defect in the page — it is a defect in the
+  // *claim*: saying "the app cuts this" and then leaving the coordinates out, or marking a box that
+  // holds copy, reads as unmarked everywhere below, and the caller would otherwise only see the
+  // refusal the mark was meant to answer.
+  if (allowance.refused.length) {
+    const first = allowance.refused[0]!;
+    findings.push({
+      code: 'CLIP_NOT_HONORED',
+      severity: 'warning',
+      count: allowance.refused.length,
+      title: `${allowance.refused.length} 处 data-clipped-by-parent 没有生效（${first.label}），这一页按没标记读`,
+      advice:
+        '这个标记只在平台能自己核实的时候生效：写在**那块被裁的图**身上（`<img>` / `<image>` / `<svg>`），' +
+        '图要有只属于它自己的一条盒子、收口的容器要内联 `overflow:hidden` 与四条边（都写在元素自己的 `style` 上，' +
+        '写在共用类规则里会连带豁免别的盒子），容器要真的裁到它、裁完可见的那一块要在画框之内，' +
+        '而且这一块里不能带文字（被裁掉的文案后面找不回来，平台不会因为一个标记放过它）。写法见指南 §9。' +
+        '不生效时这一页按没标记读，越界的坐标照旧会被拒（`FRAME_OVERFLOW`）。每一条没生效的原因：\n' +
+        allowance.refused
+          .slice(0, 3)
+          .map((entry) => `· ${entry.label}：${entry.reason}`)
+          .join('\n'),
     });
   }
 

@@ -9,6 +9,8 @@ export * from './locale-catalog';
 export * from './mockup';
 export * from './mockup-report';
 export * from './mockup-document';
+export * from './mockup-layout';
+export * from './mockup-clip';
 export * from './ui-spec';
 export * from './ui-extract';
 export * from './ui-style';

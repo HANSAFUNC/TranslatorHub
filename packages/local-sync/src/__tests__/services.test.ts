@@ -209,6 +209,33 @@ describe('localehub mockup check', () => {
     expect(String(checked.message)).toContain('412×915');
   });
 
+  it('accepts a decoration the app itself clips, exactly as the upload does', async () => {
+    // The local verdict has to be the platform's verdict: a page whose only overrun is a declared,
+    // verifiable clip is accepted here and there, and the same page without the mark is refused here
+    // and there. Anything else is "本地过、平台不过" from the other direction.
+    const card = 'position:absolute;left:0px;top:8px;width:390px;height:230px;overflow:hidden;';
+    const decoration = 'position:absolute;left:-11px;top:-52px;width:421px;height:236px;';
+    const page = (mark: string) =>
+      '<!doctype html><html><body><div style="' +
+      card +
+      '"><img ' +
+      mark +
+      'src="data:image/svg+xml;base64,AA" data-key="home.title" style="' +
+      decoration +
+      '"/></div></body></html>';
+
+    const declared = new LocalSyncServices({ cwd: workspaceWithPage(page('data-clipped-by-parent="1" ')), env: { LOCALEHUB_TOKEN: 't' } });
+    const accepted = await declared.checkScreenMockup({ page: 'screen.html', platform: 'ios' });
+    // The fixture is a bare page (no stylesheet, no palette), so `NO_STYLE` is expected; the two this
+    // test is about are the ones the mark is supposed to answer.
+    expect(accepted.blocking).not.toContain('FRAME_OVERFLOW');
+    expect(accepted.blocking).not.toContain('CLIPPED_BOX');
+
+    const plain = new LocalSyncServices({ cwd: workspaceWithPage(page('')), env: { LOCALEHUB_TOKEN: 't' } });
+    const refused = await plain.checkScreenMockup({ page: 'screen.html', platform: 'ios' });
+    expect(refused.blocking).toContain('FRAME_OVERFLOW');
+  });
+
   it('takes the frame from the project when the caller names no platform', async () => {
     // The gap the frame check was meant to close, reopened one level down: `--platform` is optional,
     // and when it is omitted both the platform and this check fall back to the project's first

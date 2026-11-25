@@ -263,6 +263,26 @@ describe('the frame a replica is drawn in', () => {
     expect(resolveMockupInput({ document: page('<div style="display:flex">我的</div>'), platform: 'android' }).width).toBe(412);
   });
 
+  it('accepts a decoration the app itself clips, once the caller has declared it and the platform could check it', () => {
+    // A card's vector decoration at a negative offset, wider than the screen, with the card's own
+    // `clipsToBounds` as the thing that cuts it. Drawn faithfully it runs past the frame, so this is
+    // the one case where the refusal would be wrong — and the mark is what tells the two apart.
+    const card = 'position:absolute;left:0px;top:8px;width:390px;height:230px;overflow:hidden;';
+    const decoration = 'position:absolute;left:-11px;top:-52px;width:421px;height:236px;';
+    const html =
+      `<html><body><div style="${card}">` +
+      `<img data-clipped-by-parent="1" src="data:image/svg+xml;base64,AA" data-key="home.title" style="${decoration}"/></div></body></html>`;
+
+    expect(resolveMockupInput({ document: html, platform: 'ios' }).width).toBe(390);
+    // The same page without the mark is the ordinary refusal.
+    expect(() => resolveMockupInput({ document: html.replace(' data-clipped-by-parent="1"', ''), platform: 'ios' })).toThrow(
+      /390×844/,
+    );
+    // And a mark the platform cannot verify changes nothing at all: with no clipping container the
+    // decoration would simply be drawn outside the frame, which is what the refusal is about.
+    expect(() => resolveMockupInput({ document: html.replace('overflow:hidden;', ''), platform: 'ios' })).toThrow(/390×844/);
+  });
+
   it('measures against the iOS frame for an iOS page', () => {
     // 390 wide, not 412: the same numbers that fit an Android page overflow an iPhone one.
     expect(() => resolveMockupInput({ document: page(box(0, 0, 400, 844)), platform: 'ios' })).toThrow(/390×844/);

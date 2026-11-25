@@ -1,3 +1,4 @@
+import { allowanceCovers, type ClipAllowance } from './mockup-clip';
 import { parseHtml } from './ui-extract';
 
 /**
@@ -293,7 +294,7 @@ function classifyAsset(reference: string): 'inline' | 'remote' | 'local' {
  * Counted rather than judged: whether a remote asset is acceptable is the caller's decision, and the
  * report's job is to say which ones are missing, not to have an opinion about the others.
  */
-export function documentAssets(document: MockupDocument): DocumentAssetCounts {
+export function documentAssets(document: MockupDocument, allowance?: ClipAllowance): DocumentAssetCounts {
   const counts: DocumentAssetCounts = { inline: 0, remote: 0, local: 0, scripts: 0, styles: 0, pictures: 0, shapes: 0, positioned: 0, flow: 0, clipped: 0, colours: 0 };
   const colours = new Set<string>();
   for (const frame of document.frames) {
@@ -310,20 +311,38 @@ export function documentAssets(document: MockupDocument): DocumentAssetCounts {
     // How the page is placed. Only the CSS the markup itself carries is readable — a linked stylesheet
     // is an asset the caller was told to inline, and an unreadable one simply contributes nothing here
     // rather than being guessed at.
-    const css = [
-      ...[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((match) => match[1]!),
-      ...[...html.matchAll(/\sstyle\s*=\s*["']([^"']*)["']/gi)].map((match) => match[1]!),
-    ].join('\n');
+    //
+    // Kept as groups rather than one joined string, because the clip exemption hangs on *where* a
+    // declaration was written: an inline style belongs to one element, a rule body to however many
+    // elements its selector names. A block-level exemption handed to a shared rule is an exemption
+    // handed to every element that uses it, which is exactly what must not happen to a box that may be
+    // discarding copy.
+    const groups: { body: string; inline: boolean }[] = [];
+    for (const sheet of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) {
+      for (const chunk of sheet[1]!.split('}')) {
+        const at = chunk.indexOf('{');
+        groups.push({ body: at >= 0 ? chunk.slice(at + 1) : chunk, inline: false });
+      }
+    }
+    for (const match of html.matchAll(/\sstyle\s*=\s*["']([^"']*)["']/gi)) groups.push({ body: match[1]!, inline: true });
+    const css = groups.map((group) => group.body).join('\n');
     counts.positioned += (css.match(/position\s*:\s*(?:absolute|fixed)\b/gi) ?? []).length;
     counts.flow += (css.match(/display\s*:\s*(?:inline-)?(?:flex|grid)\b/gi) ?? []).length;
     // A box that hides its overflow *and* has a fixed height is a box whose content can be discarded.
     // Counted per declaration block rather than per property: `height` and `overflow` only clip together
     // when they sit on the same rule. `!important` and stray whitespace are tolerated; a `height` in
     // another unit is not a fixed pixel height and is left alone.
-    for (const block of css.split('}')) {
-      const [, declarations = ''] = block.includes('{') ? [block.slice(0, block.indexOf('{')), block.slice(block.indexOf('{') + 1)] : ['', block];
-      if (!/overflow\s*:\s*hidden/i.test(declarations)) continue;
-      if (!/height\s*:\s*\d+(?:\.\d+)?px/i.test(declarations)) continue;
+    for (const group of groups) {
+      if (!/overflow\s*:\s*hidden/i.test(group.body)) continue;
+      if (!/height\s*:\s*\d+(?:\.\d+)?px/i.test(group.body)) continue;
+      // A box that clips can be the app's own clipping, declared and verified: the caller marks the
+      // drawing it cuts, and the clip analysis hands back the box's declarations once it has checked
+      // that nothing else is inside it. See `mockup-clip.ts`.
+      //
+      // Only an inline style can be exempted. A rule body belongs to every element its selector names,
+      // so exempting one would silence the warning for boxes the analysis never looked at — and this
+      // warning guards the one loss nothing downstream can undo.
+      if (allowance && group.inline && allowanceCovers(allowance.clippers, group.body)) continue;
       counts.clipped += 1;
     }
     for (const match of html.matchAll(/(?:src|href|poster)\s*=\s*["']([^"']*)["']/gi)) {
@@ -417,6 +436,7 @@ function declarationNumbers(block: string): Record<string, number> {
 export function documentFrameFit(
   document: { frames: readonly { html: string }[] },
   frame: { width: number; height: number },
+  allowance?: ClipAllowance,
 ): DocumentFrameFit {
   const fit: DocumentFrameFit = {
     measured: 0,
@@ -437,11 +457,11 @@ export function documentFrameFit(
     // reading `documentAssets` does, and for a measured reason: a pattern like `([^{}<>]*)\{([^{}]*)\}` is
     // quadratic on a page with one large inlined asset, and this function then takes 64 seconds on a
     // 424 kB upload, inside the tenant transaction that expires after 5.
-    const blocks: { selector: string; body: string }[] = [];
+    const blocks: { selector: string; body: string; inline: boolean }[] = [];
     for (const sheet of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)) {
       for (const chunk of sheet[1]!.split('}')) {
         const at = chunk.indexOf('{');
-        if (at >= 0) blocks.push({ selector: chunk.slice(0, at).trim(), body: chunk.slice(at + 1) });
+        if (at >= 0) blocks.push({ selector: chunk.slice(0, at).trim(), body: chunk.slice(at + 1), inline: false });
       }
     }
     for (const tag of html.matchAll(/<([a-z][\w-]*)\b[^>]*>/gi)) {
@@ -450,11 +470,18 @@ export function documentFrameFit(
       // The element's first class stands in for a selector: an inline
       // `class="screen" style="width:412px;height:1371px"` states the same canvas a `.screen{…}` rule does.
       const className = /class\s*=\s*["']([^"']*)["']/i.exec(tag[0]!)?.[1]?.trim().split(/\s+/)[0];
-      blocks.push({ selector: className ? `.${className}` : '', body: style });
+      blocks.push({ selector: className ? `.${className}` : '', body: style, inline: true });
     }
 
     for (const block of blocks) {
       if (!BOX_DECLARATION.test(block.body)) continue;
+      // An element the clip analysis has verified as cut by its own container: its box runs past the
+      // frame because the app cuts it there, and the part inside the frame is what the reader sees.
+      //
+      // Inline only, for the same reason the clipping exemption is: a rule body is shared, so leaving
+      // one out would take a *second* element's box out of the measurement — an element nobody asked
+      // about, whose coordinates are then never checked against the frame at all.
+      if (allowance && block.inline && allowanceCovers(allowance.frameExempt, block.body)) continue;
       const numbers = declarationNumbers(block.body);
       const placesItself = /\b(?:left|right)\s*:/i.test(block.body) && /\b(?:top|bottom)\s*:/i.test(block.body);
       if (!placesItself) continue;

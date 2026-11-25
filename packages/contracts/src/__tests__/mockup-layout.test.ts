@@ -1,0 +1,286 @@
+import { describe, expect, it } from 'vitest';
+import { layoutIssues, parseColour, readLayout } from '../mockup-layout';
+
+/**
+ * The replica path's two geometric checks, tested where they live.
+ *
+ * Both read a page the way a browser nests it — not the way the marker reader does — because the
+ * questions are about what a browser paints: which box is on top of which, and what colour is behind
+ * the text. The page below is deliberately written the way the guide tells callers to write one:
+ * every element absolutely positioned with four px numbers.
+ */
+function page(body: string, style = ''): string {
+  return `<!doctype html><html><head>${style ? `<style>${style}</style>` : ''}</head><body>${body}</body></html>`;
+}
+
+function box(left: number, top: number, width: number, height: number, extra = ''): string {
+  return `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;${extra}`;
+}
+
+describe('readLayout', () => {
+  it('resolves an inline box, a colour and the text of an element', () => {
+    const elements = readLayout(page(`<div style="${box(0, 0, 100, 20, 'color:#123456;')}">你好</div>`));
+    const div = elements.find((element) => element.tag === 'div')!;
+    expect(div.box).toEqual({ left: 0, top: 0, width: 100, height: 20 });
+    expect(div.color).toBe('#123456');
+    expect(div.text).toBe('你好');
+  });
+
+  it('resolves a class rule and lets the inline style win', () => {
+    const elements = readLayout(
+      page(
+        `<div class="card" style="left:9px">卡片</div>`,
+        `.card{position:absolute;left:0px;top:0px;width:300px;height:80px;background-color:white}`,
+      ),
+    );
+    const div = elements.find((element) => element.tag === 'div')!;
+    expect(div.box).toEqual({ left: 9, top: 0, width: 300, height: 80 });
+    expect(div.background).toBe('#ffffff');
+  });
+
+  it('lets the more specific rule win, whatever order the rules were written in', () => {
+    const elements = readLayout(
+      page(
+        `<div class="card" id="main">卡片</div>`,
+        // The tag rule is written last and would win if source order alone decided.
+        `.card{position:absolute;left:1px;top:0px;width:10px;height:10px}#main{left:2px}div{left:3px}`,
+      ),
+    );
+    expect(elements.find((element) => element.tag === 'div')!.box?.left).toBe(2);
+  });
+
+  it('resolves a descendant selector', () => {
+    const elements = readLayout(
+      page(`<div class="card"><span class="title">标题</span></div>`, `.card .title{position:absolute;left:4px;top:6px;width:90px;height:18px}`),
+    );
+    const span = elements.find((element) => element.tag === 'span')!;
+    expect(span.box).toEqual({ left: 4, top: 6, width: 90, height: 18 });
+  });
+
+  it('nests a self-closing non-void tag the way a browser does, not the way JSX does', () => {
+    // `<div/>` is a common JSX habit. A browser ignores the slash and nests what follows.
+    const elements = readLayout(page(`<div style="${box(0, 0, 50, 50)}"/><span>后面的字</span></div>`));
+    const div = elements.find((element) => element.tag === 'div')!;
+    const span = elements.find((element) => element.tag === 'span')!;
+    expect(span.parent).toBe(div.index);
+    // The text node is inside the span, so it is the span's own text and the div's deep text — the
+    // shape a browser gives this markup, not the flat one a JSX reading would.
+    expect(div.text).toBe('');
+    expect(div.deepText).toBe('后面的字');
+  });
+
+  it('does not read a comment, a style block or a script as text', () => {
+    const elements = readLayout(
+      page(`<!-- 注释 --><style>.x{color:red}</style><script>var a=1</script><p style="${box(0, 0, 10, 10)}">字</p>`),
+    );
+    expect(elements.find((element) => element.tag === 'p')!.text).toBe('字');
+    for (const tag of ['style', 'script']) {
+      expect(elements.find((element) => element.tag === tag)!.text).toBe('');
+    }
+  });
+});
+
+describe('low contrast', () => {
+  it('reports white text on a white box', () => {
+    const issues = layoutIssues(
+      readLayout(page(`<div style="${box(0, 0, 200, 40, 'background-color:#ffffff;')}"><span style="color:#fff">白字</span></div>`)),
+    );
+    const issue = issues.find((entry) => entry.code === 'LOW_CONTRAST')!;
+    expect(issue.count).toBe(1);
+    expect(issue.worst).toBeCloseTo(1, 5);
+  });
+
+  it('uses the inherited colour and the nearest declared background', () => {
+    const low = layoutIssues(
+      readLayout(page(`<div style="${box(0, 0, 200, 40, 'background-color:#f2f2f2;color:#f4f4f4;')}"><span>灰字</span></div>`)),
+    );
+    expect(low.map((issue) => issue.code)).toContain('LOW_CONTRAST');
+    const fine = layoutIssues(
+      readLayout(page(`<div style="${box(0, 0, 200, 40, 'background-color:#222222;color:#f4f4f4;')}"><span>浅字</span></div>`)),
+    );
+    expect(fine).toEqual([]);
+  });
+
+  it('treats an undeclared background as the white canvas a browser paints', () => {
+    const issues = layoutIssues(readLayout(page(`<span style="${box(0, 0, 80, 18, 'color:#fdfdfd;')}">几乎白的字</span>`)));
+    expect(issues.map((issue) => issue.code)).toContain('LOW_CONTRAST');
+  });
+
+  it('stays quiet when a picture sits between the text and the colour behind it', () => {
+    // The app's case: white text on a card whose background is a picture. The platform cannot know
+    // what colour that picture is, and a guess here would be a finding about the checker.
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 200, 90, 'background-color:#ffffff;')}">` +
+            `<img src="data:image/png;base64,AAAA" style="${box(0, 0, 200, 90)}">` +
+            `<span style="${box(20, 30, 80, 20, 'color:#ffffff;')}">白字</span></div>`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('says nothing about text that is not shown', () => {
+    const issues = layoutIssues(
+      readLayout(page(`<div style="${box(0, 0, 200, 40, 'background-color:#ffffff;display:none;')}"><span style="color:#fff">白字</span></div>`)),
+    );
+    expect(issues).toEqual([]);
+  });
+});
+
+describe('text overlap', () => {
+  it('reports two text boxes that share a place', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<span style="${box(10, 10, 100, 20, 'color:#111;')}">结业考试</span>` +
+            `<span style="${box(60, 14, 100, 20, 'color:#111;')}">课程进度</span>`,
+        ),
+      ),
+    );
+    const issue = issues.find((entry) => entry.code === 'TEXT_OVERLAP')!;
+    expect(issue.count).toBe(1);
+    expect(issue.samples[0]).toContain('结业考试');
+  });
+
+  it('ignores a box that contains the other, and a box that merely touches it', () => {
+    const nested = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 200, 60, 'color:#111;')}">外面的字<span style="${box(4, 4, 40, 16, 'color:#111;')}">里面的字</span></div>`,
+        ),
+      ),
+    );
+    expect(nested).toEqual([]);
+    const touching = layoutIssues(
+      readLayout(
+        page(
+          `<span style="${box(0, 0, 100, 20, 'color:#111;')}">甲</span>` +
+            `<span style="${box(99, 19, 100, 20, 'color:#111;')}">乙</span>`,
+        ),
+      ),
+    );
+    expect(touching).toEqual([]);
+  });
+
+  it('accepts an overlap the page declares with z-index', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<span style="${box(10, 10, 100, 20, 'color:#111;')}">角标</span>` +
+            `<span style="${box(60, 14, 100, 20, 'color:#111;z-index:2;')}">标题</span>`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('ignores boxes with no text, and text that is not shown', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(10, 10, 100, 20, 'background-color:#eee;')}"></div>` +
+            `<span style="${box(60, 14, 100, 20, 'color:#111;')}">字</span>`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+});
+
+/**
+ * The reading itself, on the inputs a review found it getting wrong.
+ *
+ * Each of these was reproduced against the code first. The rule the reader is held to is the one the
+ * whole file exists for: it has to agree with the browser that renders the page, and a check that
+ * guesses is a finding about the checker.
+ */
+describe('reading a page the way a browser reads it', () => {
+  it('resolves a child selector, a formatter-wrapped selector list, and a comment before them', () => {
+    const elements = readLayout(
+      page(
+        `<div class="card"><span class="panel">字</span></div>`,
+        `/* 深色底 */\n.card > .panel,\n.title {\n  background-color: #111111;\n}`,
+      ),
+    );
+    expect(elements.find((element) => element.tag === 'span')!.background).toBe('#111111');
+  });
+
+  it('does not report white on a dark panel reached by a child selector', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div class="card"><span class="panel" style="${box(0, 0, 120, 20, 'color:#ffffff;')}">白字在深色面板上</span></div>`,
+          `.card > .panel{background-color:#111111}`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('reads a colour that a rule marks important, and one written as percentages', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div class="panel" style="${box(0, 0, 200, 40, 'background-color:#ffffff;')}"><span>白字</span></div>`,
+          `.panel span{color:#ffffff !important}`,
+        ),
+      ),
+    );
+    expect(issues.map((issue) => issue.code)).toContain('LOW_CONTRAST');
+    expect(parseColour('rgb(100%, 100%, 100%)')).toBe('#ffffff');
+  });
+
+  it('places a child at its containing block, not at the frame', () => {
+    // The guide asks for `position:relative` containers, so two cards each holding a `left:16px` child
+    // are 200px apart on screen; comparing declared numbers called them overlapping.
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div style="position:relative;left:0px;top:0px;width:200px;height:60px">` +
+            `<span style="${box(16, 10, 100, 20, 'color:#111;')}">张三的课程</span></div>` +
+            `<div style="position:relative;left:200px;top:0px;width:200px;height:60px">` +
+            `<span style="${box(16, 10, 100, 20, 'color:#111;')}">李四的课程</span></div>`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('reads `</ div>` and a bare `<` as the text a browser paints', () => {
+    const elements = readLayout(page(`<p style="${box(0, 0, 200, 20)}">小于 < 5 分钟</ span>的字</p>`));
+    expect(elements.find((element) => element.tag === 'p')!.deepText).toContain('小于 < 5 分钟');
+    expect(elements.find((element) => element.tag === 'p')!.deepText).toContain('的字');
+  });
+
+  it('takes the `hidden` attribute as the same statement as display:none', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<span hidden style="${box(10, 10, 100, 20, 'color:#111;')}">隐藏的标题</span>` +
+            `<span style="${box(60, 14, 100, 20, 'color:#111;')}">可见的字</span>`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('counts every overlapping pair but keeps only the three worst', () => {
+    const rows = Array.from({ length: 40 }, (_, at) => `<span style="${box(at, 0, 200, 20, 'color:#111;')}">第${at}块</span>`).join('');
+    const issue = layoutIssues(readLayout(page(rows))).find((entry) => entry.code === 'TEXT_OVERLAP')!;
+    expect(issue.count).toBe((40 * 39) / 2);
+    expect(issue.samples).toHaveLength(3);
+  });
+
+  it('says nothing at all about a page too big to be a screen', () => {
+    // Both checks compare boxes in pairs, and an upload is a stranger's page: past the cap the work is
+    // unbounded, inside the transaction that expires after five seconds.
+    const rows = Array.from(
+      { length: 4100 },
+      (_, at) =>
+        `<div style="${box(at % 390, at % 844, 100, 20, 'color:#ffffff;background-color:#ffffff;')}">第 ${at} 行</div>`,
+    ).join('');
+    expect(layoutIssues(readLayout(page(rows)))).toEqual([]);
+  });
+});

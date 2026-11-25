@@ -505,6 +505,11 @@ export class LocalSyncServices {
         missing: false,
       })),
       legend,
+      // The frame the platform will render this page into, measured here too — the same argument the
+      // check below makes. Without it this report was the one reading of a page that had no frame, so
+      // a declared clip that the platform accepts came back here with `CLIPPED_BOX` in it: the caller
+      // was told to fix something, and then watched the upload pass.
+      frame: defaultViewport(platform),
     });
 
     const writeManifest = (uploaded: { mockupId: string; checksum: string } | null): void => {
