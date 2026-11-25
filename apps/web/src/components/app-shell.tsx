@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { BookMarked, Boxes, Building2, Check, GitBranch, KeyRound, Languages, LayoutDashboard, ListChecks, LogOut, Menu, Moon, Plug, ScrollText, ShieldCheck, Sun, TriangleAlert, UsersRound, Webhook } from 'lucide-react';
+import { BookMarked, Boxes, Building2, Check, GitBranch, KeyRound, Languages, LayoutDashboard, ListChecks, LogOut, Menu, MessagesSquare, Moon, Plug, ScrollText, ShieldCheck, Sun, TriangleAlert, UsersRound, Webhook } from 'lucide-react';
 
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -59,7 +59,13 @@ const NAV: { group: string; items: NavItem[] }[] = [
     ],
   },
   { group: '开发者', items: [{ href: '/developers/tokens', label: 'API / MCP Token', icon: KeyRound }] },
-  { group: '平台', items: [{ href: '/mcp', label: 'MCP 管理', icon: Plug }] },
+  {
+    group: '平台',
+    items: [
+      { href: '/mcp', label: 'MCP 管理', icon: Plug },
+      { href: '/feedback', label: 'Agent 反馈', icon: MessagesSquare },
+    ],
+  },
 ];
 
 function isActive(pathname: string, href: string): boolean {
