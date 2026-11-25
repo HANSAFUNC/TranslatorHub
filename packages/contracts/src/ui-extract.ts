@@ -356,7 +356,24 @@ const TEXT_ATTRIBUTES = ['placeholder', 'title', 'alt', 'aria-label', 'label', '
  * frameworks emit, and `data-key` is the neutral one. `key` itself is deliberately not read: in JSX it
  * is React's list key, which is an index or an id rather than a translation key.
  */
-const KEY_ATTRIBUTES = ['data-i18n-key', 'data-key', 'i18n-key'];
+/**
+ * The attributes that name the key a piece of text belongs to, most explicit first.
+ *
+ * Exported because three readers have to agree on it — the fragment extractor here, the replica
+ * reader, and the marker reader in `mockup-document` — and a key the platform half-recognises is a key
+ * whose text looks unkeyed.
+ */
+export const KEY_ATTRIBUTES = ['data-i18n-key', 'data-key', 'i18n-key', 'data-i18n'] as const;
+
+/**
+ * The attribute a caller puts on text that is *not* copy, so the platform stops asking for a key.
+ *
+ * The same family as `data-key` and `data-clipped-by-parent`: a declaration in the markup that turns
+ * "the platform cannot tell" into something the caller has said. Numbers, dates, `3/5`, `—` and
+ * `（由接口下发）` are the shapes that need it — the copy heuristic below rejects the obviously
+ * code-shaped ones, and this is for the ones a person has to decide.
+ */
+export const NOT_COPY_ATTRIBUTE = 'data-not-copy';
 
 /**
  * Turn each inline `<svg>` into an `<img>` with the same drawing inside it.

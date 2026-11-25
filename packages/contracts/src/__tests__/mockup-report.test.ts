@@ -301,6 +301,23 @@ describe('every finding is reachable and explained', () => {
       legend: [{ name: 'card' }],
       frame: { width: 390, height: 844 },
     },
+    TEXT_WITHOUT_KEY: {
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body>' +
+              '<span style="position:absolute;left:24px;top:120px;width:180px;height:24px;color:#101828" data-key="a">课程进度</span>' +
+              '<span style="position:absolute;left:24px;top:160px;width:180px;height:24px;color:#101828">结业考试</span>' +
+              '</body></html>',
+          },
+        ],
+      },
+      markers: [{ key: 'a', text: '课程进度', component: 'card' }],
+      legend: [{ name: 'card' }],
+    },
     TEXT_OVERLAP: {
       svg: '',
       document: {
@@ -895,6 +912,46 @@ describe('a clip the app itself makes', () => {
     // The reason is in the advice, one per line, because the advice is the only thing every surface
     // shows: the web dialog and the MCP text formatter both print it, and neither prints `keys`.
     expect(finding.advice).toContain('overflow:hidden');
+  });
+});
+
+/**
+ * Copy that belongs to no key — the failure nothing else in the report can see.
+ *
+ * A page whose headline has no `data-key` is complete as a page and invisible as a screen: no marker,
+ * no editor entry, no translation. Every other finding here describes something that *is* in the
+ * artefact; this one describes something missing from it.
+ */
+describe('copy with no key', () => {
+  const report = (body: string) =>
+    analyzeDocument({
+      document: normalizeDocument({ document: `<html><body>${body}</body></html>` }),
+      markers: [{ key: 'a', text: '课程进度', component: 'card' }],
+      legend: [{ name: 'card' }],
+    });
+
+  it('names the copy a page drew without a key', () => {
+    const result = report(
+      '<span data-key="a" style="position:absolute;left:0px;top:0px;width:180px;height:24px">课程进度</span>' +
+        '<span style="position:absolute;left:0px;top:40px;width:180px;height:24px">结业考试</span>',
+    );
+    const finding = result.findings.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')!;
+    expect(finding.count).toBe(1);
+    expect(finding.keys).toEqual(['「结业考试」']);
+  });
+
+  it('says nothing when the page carries no keys anywhere, because NO_KEYS is the message', () => {
+    // No markers at all, which is what a page with no `data-key` anywhere produces.
+    const result = analyzeDocument({
+      document: normalizeDocument({
+        document: '<html><body><span style="position:absolute;left:0px;top:40px;width:180px;height:24px">结业考试</span></body></html>',
+      }),
+      markers: [],
+      legend: [],
+    });
+    const codes = result.findings.map((entry) => entry.code);
+    expect(codes).toContain('NO_KEYS');
+    expect(codes).not.toContain('TEXT_WITHOUT_KEY');
   });
 });
 

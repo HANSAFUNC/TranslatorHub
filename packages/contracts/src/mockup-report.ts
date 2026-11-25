@@ -87,6 +87,10 @@ export const FINDING_CODES = [
   // its own `color`, its own boxes — so both are readable without a layout engine.
   'LOW_CONTRAST',
   'TEXT_OVERLAP',
+  // Copy that belongs to no key. Everything the platform knows about a screen's words comes from
+  // `data-key`, so a line drawn without one is invisible — not in the marker list, not in the editor,
+  // not in any translation, while the page still looks finished.
+  'TEXT_WITHOUT_KEY',
   // The frame. A replica is rendered into one fixed phone size per platform, so a page laid out for a
   // different canvas arrives clipped — or, past a whole screen's worth, arrives blank.
   'FRAME_OVERFLOW',
@@ -679,6 +683,24 @@ export function analyzeDocument(input: {
           .slice(0, 3)
           .map((entry) => `· ${entry.label}：${entry.reason}`)
           .join('\n'),
+    });
+  }
+
+  // Silence when the page carries no keys at all: `NO_KEYS` already says the one thing that matters
+  // there, and listing every line of copy underneath it would bury that message.
+  const unkeyed = layout.find((issue) => issue.code === 'TEXT_WITHOUT_KEY');
+  if (unkeyed && keys > 0) {
+    findings.push({
+      code: 'TEXT_WITHOUT_KEY',
+      severity: 'warning',
+      count: unkeyed.count,
+      title: `${unkeyed.count} 处看起来是文案、却没有 data-key：编辑器里指不到它们`,
+      advice:
+        '整页复刻靠元素上的 `data-key`（或 `data-i18n-key`）把译文挂到界面上：**没有 key 的文字平台看不见**——' +
+        '它不在标记列表里、不在编辑器里、也不会进翻译，而这一页看起来仍然是完整的。给这些文字所在的元素写上工程里的真实 key（§9 S7）；' +
+        '确实是数字、日期、`3/5`、`—` 这类不该翻译的东西，在那个元素上写 `data-not-copy="1"`（整棵子树都算），平台就不再问。' +
+        '这条报的是**候选**：判据是「看起来像文案」，拿不准的宁可报出来让你决定一次。',
+      keys: unkeyed.samples.slice(0, 3),
     });
   }
 

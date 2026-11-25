@@ -31,6 +31,8 @@
  */
 const MAX_LAYOUT_ELEMENTS = 4000;
 
+import { KEY_ATTRIBUTES, NOT_COPY_ATTRIBUTE, looksLikeUiText } from './ui-extract';
+
 /** Elements that never have children, in any browser. */
 const VOID_TAGS = new Set([
   'area',
@@ -165,7 +167,7 @@ export interface LayoutElement {
 }
 
 export interface LayoutIssue {
-  code: 'LOW_CONTRAST' | 'TEXT_OVERLAP';
+  code: 'LOW_CONTRAST' | 'TEXT_OVERLAP' | 'TEXT_WITHOUT_KEY';
   count: number;
   /** LOW_CONTRAST only: the worst contrast ratio found (1 is invisible). */
   worst?: number;
@@ -1012,6 +1014,54 @@ function isAncestor(maybe: LayoutElement, element: LayoutElement, elements: read
  * as what is behind it, and two pieces of text in one place. Both are statements about what the page
  * itself declares — which is the only thing this path can see, and exactly what the reader sees.
  */
+/**
+ * Text that reads as copy and belongs to no key.
+ *
+ * The one failure this path could not see at all. Everything the platform knows about a screen's words
+ * comes from `data-key`, so a line of copy drawn without one is invisible: it is not in the marker
+ * list, not in the editor, not in any translation, and the page still looks complete. A project went
+ * through a whole round with a screen whose headline had no key, and nothing anywhere said so.
+ *
+ * The reader already has the text of every element, and the platform already has the heuristic for
+ * "does this look like copy" (`looksLikeUiText`, built for the fragment path). This is the two
+ * together. It is a *candidate* list, not a verdict: the heuristic has always been a trade, so the
+ * finding names the text it means and the caller can answer with `data-not-copy` — the same shape as
+ * every other declaration in this vocabulary.
+ *
+ * Three things it deliberately does not report: text inside an element that carries a key (that key
+ * covers the whole subtree, which is what a marker's text is), anything with no letter in it at all
+ * (a date, `3/5`, a phone number — S8 says those are not copy to begin with), and pages that carry no
+ * keys anywhere (`NO_KEYS` is the finding for that, and one message is enough).
+ */
+function unkeyedCopyIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
+  const declared = (element: LayoutElement, attribute: string): boolean =>
+    element.attributes[attribute] !== undefined && element.attributes[attribute] !== '0' && element.attributes[attribute] !== 'false';
+
+  const covered = (element: LayoutElement): boolean => {
+    let current: LayoutElement | null = element;
+    while (current) {
+      if (KEY_ATTRIBUTES.some((attribute) => declared(current!, attribute))) return true;
+      if (declared(current, NOT_COPY_ATTRIBUTE)) return true;
+      current = current.parent === null ? null : elements[current.parent]!;
+    }
+    return false;
+  };
+
+  const found: string[] = [];
+  const samples: string[] = [];
+  for (const element of elements) {
+    if (element.hidden || !element.text) continue;
+    if (covered(element)) continue;
+    if (!/\p{L}/u.test(element.text)) continue;
+    if (!looksLikeUiText(element.text)) continue;
+    found.push(element.text);
+    const words = element.text.length > 14 ? `${element.text.slice(0, 14)}…` : element.text;
+    if (!samples.includes(`「${words}」`)) samples.push(`「${words}」`);
+  }
+  if (!found.length) return [];
+  return [{ code: 'TEXT_WITHOUT_KEY', count: found.length, samples: samples.slice(0, 3) }];
+}
+
 export function layoutIssues(
   elements: readonly LayoutElement[],
   frame?: { width: number; height: number },
@@ -1021,5 +1071,5 @@ export function layoutIssues(
   // upload runs inside a transaction that expires after five seconds, and the report is recomputed on
   // every read of the screen. Nothing is reported for such a page rather than something invented.
   if (elements.length > MAX_LAYOUT_ELEMENTS) return [];
-  return [...contrastIssues(elements), ...overlapIssues(elements, frame)];
+  return [...contrastIssues(elements), ...overlapIssues(elements, frame), ...unkeyedCopyIssues(elements)];
 }

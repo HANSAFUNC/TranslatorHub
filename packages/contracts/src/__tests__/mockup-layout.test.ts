@@ -17,6 +17,15 @@ function box(left: number, top: number, width: number, height: number, extra = '
   return `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;${extra}`;
 }
 
+/**
+ * The two geometric checks' verdict, without the third one.
+ *
+ * Every fixture below is a bare page: text with no `data-key`, which is exactly what `TEXT_WITHOUT_KEY`
+ * is for and not what these tests are about. The new check has its own describe block at the bottom.
+ */
+const geometric = (issues: readonly { code: string }[]) =>
+  issues.filter((issue) => issue.code !== 'TEXT_WITHOUT_KEY');
+
 describe('readLayout', () => {
   it('resolves an inline box, a colour and the text of an element', () => {
     const elements = readLayout(page(`<div style="${box(0, 0, 100, 20, 'color:#123456;')}">你好</div>`));
@@ -98,7 +107,7 @@ describe('low contrast', () => {
     const fine = layoutIssues(
       readLayout(page(`<div style="${box(0, 0, 200, 40, 'background-color:#222222;color:#f4f4f4;')}"><span>浅字</span></div>`)),
     );
-    expect(fine).toEqual([]);
+    expect(geometric(fine)).toEqual([]);
   });
 
   it('treats an undeclared background as the white canvas a browser paints', () => {
@@ -118,7 +127,7 @@ describe('low contrast', () => {
         ),
       ),
     );
-    expect(issues).toEqual([]);
+    expect(geometric(issues)).toEqual([]);
   });
 
   it('says nothing about text that is not shown', () => {
@@ -152,7 +161,7 @@ describe('text overlap', () => {
         ),
       ),
     );
-    expect(nested).toEqual([]);
+    expect(geometric(nested)).toEqual([]);
     const touching = layoutIssues(
       readLayout(
         page(
@@ -161,7 +170,7 @@ describe('text overlap', () => {
         ),
       ),
     );
-    expect(touching).toEqual([]);
+    expect(geometric(touching)).toEqual([]);
   });
 
   it('accepts an overlap the page declares with z-index', () => {
@@ -173,7 +182,7 @@ describe('text overlap', () => {
         ),
       ),
     );
-    expect(issues).toEqual([]);
+    expect(geometric(issues)).toEqual([]);
   });
 
   it('ignores boxes with no text, and text that is not shown', () => {
@@ -216,7 +225,7 @@ describe('reading a page the way a browser reads it', () => {
         ),
       ),
     );
-    expect(issues).toEqual([]);
+    expect(geometric(issues)).toEqual([]);
   });
 
   it('reads a colour that a rule marks important, and one written as percentages', () => {
@@ -245,7 +254,7 @@ describe('reading a page the way a browser reads it', () => {
         ),
       ),
     );
-    expect(issues).toEqual([]);
+    expect(geometric(issues)).toEqual([]);
   });
 
   it('reads `</ div>` and a bare `<` as the text a browser paints', () => {
@@ -263,7 +272,7 @@ describe('reading a page the way a browser reads it', () => {
         ),
       ),
     );
-    expect(issues).toEqual([]);
+    expect(geometric(issues)).toEqual([]);
   });
 
   it('counts every overlapping pair but keeps only the three worst', () => {
@@ -304,7 +313,7 @@ describe('what a reported page taught the two checks', () => {
         ),
       ),
     );
-    expect(issues).toEqual([]);
+    expect(geometric(issues)).toEqual([]);
   });
 
   it('still reports two pieces of text written into the same place', () => {
@@ -329,7 +338,7 @@ describe('what a reported page taught the two checks', () => {
         ),
       ),
     );
-    expect(onDark).toEqual([]);
+    expect(geometric(onDark)).toEqual([]);
     const onWhite = layoutIssues(
       readLayout(
         page(
@@ -350,7 +359,7 @@ describe('what a reported page taught the two checks', () => {
       width: 390,
       height: 844,
     });
-    expect(stacked).toEqual([]);
+    expect(geometric(stacked)).toEqual([]);
     // …but two pieces of text inside one layer still are.
     const inside = layoutIssues(
       readLayout(
@@ -363,5 +372,70 @@ describe('what a reported page taught the two checks', () => {
       { width: 390, height: 844 },
     );
     expect(inside.map((issue) => issue.code)).toContain('TEXT_OVERLAP');
+  });
+});
+
+/**
+ * Copy with no key: the one failure this path could not see at all.
+ *
+ * Everything the platform knows about a screen's words comes from `data-key`, so a line drawn without
+ * one is invisible — not in the marker list, not in the editor, not in any translation — while the page
+ * still looks finished. A project went a whole round with a headline that had no key and nothing said
+ * so. The reader has the text; the platform has the heuristic; this is the two together.
+ */
+describe('text that belongs to no key', () => {
+  it('reports copy that no key covers, and names it', () => {
+    const issues = layoutIssues(readLayout(page(`<div style="${box(0, 0, 200, 24)}">结业考试</div>`)));
+    const issue = issues.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')!;
+    expect(issue.count).toBe(1);
+    expect(issue.samples[0]).toContain('结业考试');
+  });
+
+  it('is satisfied by a key on the element itself or anywhere above it', () => {
+    const onSelf = layoutIssues(readLayout(page(`<div data-key="a" style="${box(0, 0, 200, 24)}">结业考试</div>`)));
+    expect(onSelf.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')).toBeUndefined();
+    // A marker's text is the whole subtree, so a key above covers what is below it.
+    const above = layoutIssues(
+      readLayout(page(`<div data-key="a" style="${box(0, 0, 200, 24)}"><span>结业考试</span></div>`)),
+    );
+    expect(above.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')).toBeUndefined();
+  });
+
+  it('is satisfied by data-not-copy, which is how a caller answers once', () => {
+    const issues = layoutIssues(
+      readLayout(page(`<div data-not-copy="1" style="${box(0, 0, 200, 24)}">共 3 门课程</div>`)),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('leaves numbers, dates and values alone — those have no letters in them', () => {
+    // S8's list: a number, a date, a ratio, a masked phone number. None of them is copy, and none of
+    // them carries a letter, which is the line this check draws.
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 200, 20)}">2026-11-25</div>` +
+            `<div style="${box(0, 30, 200, 20)}">3/5</div>` +
+            `<div style="${box(0, 60, 200, 20)}">138****8888</div>` +
+            `<div style="${box(0, 90, 200, 20)}">—</div>`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('counts every place but names each text once, and skips what is not shown', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 200, 20)}">结业考试</div>` +
+            `<div style="${box(0, 30, 200, 20)}">结业考试</div>` +
+            `<div hidden style="${box(0, 60, 200, 20)}">看不见的文案</div>`,
+        ),
+      ),
+    );
+    const issue = issues.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')!;
+    expect(issue.count).toBe(2);
+    expect(issue.samples).toEqual(['「结业考试」']);
   });
 });

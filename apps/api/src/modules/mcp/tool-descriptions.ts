@@ -23,6 +23,7 @@ export const REMOTE_TOOL_DESCRIPTIONS: Record<string, string> = {
   // description and the guide. This line read 「传 ui 元素树，平台自己画图并算坐标」 for two rounds after
   // the replica path replaced it — nothing kept the two texts in step, so this one never moved.
   upload_screen_mockup: '把UI 页面与每个 key 的位置传给平台（首选整页 document，平台不重画、交给浏览器渲染）',
+  get_screen_coverage: '还差哪些 key 没有出现在任何UI 页面上——「没有遗漏文案」的那一半对账',
   mark_applied: '回报已审核译文已写进仓库，平台据此停止再次下发（需 translation.apply）',
   // The feedback loop. `report_session` is the one write with no scope — any authenticated token may
   // file a closing report — and the other two are platform-side reads and triage rather than tenant

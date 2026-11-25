@@ -539,6 +539,49 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
   );
 
   define(
+    'get_screen_coverage',
+    '还差哪些 key 没有出现在任何UI 页面上：「没有遗漏文案」这件事平台只能对账，这就是那一半——屏画得对不对看报告，' +
+      '而**这些 key 一屏都没画过**看这里。返回项目的 key 总数、已经出现在至少一屏上的数量、以及没出现过的那些。' +
+      '它不证明「那一屏没传」（也许它就没打算传），但它是唯一能把「整屏漏传」逼出来的信号：总数为 0 或比例很低时，' +
+      '多半是还有屏没交上来，而不是那些 key 没人用。',
+    async (input: { project_id: string; platform?: string; limit?: number }) => {
+      assertRole(actor, input.project_id, Role.READONLY);
+      return tenant.withOrganization(actor.organizationId, async (tx) => {
+        const platform = (input.platform ?? null) as never;
+        const scope = input.platform ? { platform } : {};
+        const keys = await tx.translationKey.findMany({
+          // Archived keys are out, like every other key read: a key the repository dropped is not a key
+          // somebody forgot to draw.
+          where: { projectId: input.project_id, archivedAt: null, ...scope },
+          select: { key: true, platform: true, namespace: { select: { name: true } } },
+          orderBy: { key: 'asc' },
+        });
+        const screens = await tx.screenMockup.findMany({
+          where: { projectId: input.project_id, ...scope },
+          select: { id: true },
+        });
+        const markers = await tx.screenMockupMarker.findMany({
+          where: { mockup: { projectId: input.project_id, ...scope } },
+          select: { key: true, namespace: true },
+        });
+        // The same tuple every other marker match uses (`namespace\u0000key`), so a key this read calls
+        // drawn is a key the report would call matched.
+        const drawn = new Set(markers.map((marker) => `${marker.namespace}\u0000${marker.key}`));
+        const unscreened = keys.filter((row) => !drawn.has(`${row.namespace.name}\u0000${row.key}`));
+        return {
+          project_id: input.project_id,
+          platform: input.platform ?? null,
+          screens: screens.length,
+          keys: { total: keys.length, drawn: keys.length - unscreened.length, unscreened: unscreened.length },
+          unscreened_keys: unscreened
+            .slice(0, input.limit ?? 50)
+            .map((row) => ({ key: row.key, namespace: row.namespace.name, platform: row.platform })),
+        };
+      });
+    },
+  );
+
+  define(
     'get_translation_entry',
     '读取单条翻译条目（含版本历史与 QA 问题）',
     async (input: { project_id: string; key: string; locale: string }) => {

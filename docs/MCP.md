@@ -89,7 +89,7 @@ export LOCALEHUB_TOKEN="lh_mcp_…"   # 存进环境变量，不要提交到 Git
 - **错的**：在共用机器上把它设成 `localhost`。那是"读这段话的人自己那台电脑"的地址。这种情况平台会在 `/mcp` 页面上
   明确写出「别人连不上这个地址」并给出应该用的那个，`localehub mcp-config` 也会把同一句话打到 stderr。
 
-**第 2 步：拿到你的 `project_id`。** 25 个工具里有 20 个把它当第一个参数，而它是个 UUID——
+**第 2 步：拿到你的 `project_id`。** 26 个工具里有 21 个把它当第一个参数，而它是个 UUID——
 不能靠猜。
 
 两种拿法：
@@ -169,14 +169,14 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 `import_glossary_terms`、`search_translation_memory`、
 `translate_entries`、`review_translation_entries`、`get_qa_issues`、`update_translation_draft`、
 `submit_review`、`get_project_sync_status`、`get_pending_platform_changes`、`validate_release`、
-`create_project`、`import_translations`、`mark_applied`、`upload_screen_mockup`，
+`create_project`、`import_translations`、`mark_applied`、`upload_screen_mockup`、`get_screen_coverage`，
 以及收尾那三个：`report_session`、`get_agent_reports`、`update_agent_report`（见 §2.12）。
 
 工具标注（MCP `annotations`）：`create_project`、`import_translations`、`translate_entries`、
 `review_translation_entries`、`update_translation_draft`、`submit_review`、`mark_applied`、
 `upload_screen_mockup`、`upsert_glossary_terms`、`import_glossary_terms`、
 `report_session`、`update_agent_report` 声明 `readOnlyHint: false`，
-其余 13 个为只读。
+其余 14 个为只读。
 客户端据此可以判断哪些调用会改动平台数据。
 
 有三个入口可以先看不写：`import_translations`（`confirm: true` 才落库）、`mark_applied`
@@ -573,6 +573,20 @@ android 412×915、ios 390×844、web 1280×800（`UI_VIEWPORTS`）。传 `width
 `localehub mockup check <file.html>` 跑的是**平台同一套规则**（同一个分析器），不写文件、不上传，有 warning 级
 finding 就退出码非零——可以在提交前或 CI 里卡住「本地过、平台不过」。传上去之后的 `report` 是同一份结果。
 
+### 传完之后：还差哪些 key 没有任何界面（`get_screen_coverage`）
+
+「没有遗漏文案」平台只能对账，不是一个开关，而这条链路上能对的两头，一头在报告里、一头在这个工具里：
+
+- **这一页画得对不对** → `report`（`TEXT_WITHOUT_KEY` 列的是这一页上**有文字却没有 key** 的地方 —— 平台完全看不见它们，
+  不在标记里、不在编辑器里、也不会进翻译，而页面看起来是完整的。数字/日期/`3/5` 这类没字母的不算，带字母却确实不翻译的，
+  在那个元素上写 `data-not-copy="1"` 回答一次）。
+- **项目里的 key 有没有哪一条一次都没出现在任何页面上** → `get_screen_coverage`：给 key 总数、已覆盖数与没出现过的那些。
+  它不证明「那一屏没传」（也许那个 key 本来就只在推送文案里用），但它是唯一能把「整屏漏传」逼出来的信号 ——
+  `keys.unscreened` 比例高时，先回去看看是不是还有屏没交，而不是当成那些 key 没人用。
+
+平台看不到的那部分要说清楚：硬编码在代码里的字符串、运行时才出现的动态文案，**没人告诉它就不存在**；
+资源目录里的（`strings.xml` / `.strings` / ARB / JSON）它拿得到，所以那部分能对账。
+
 ### 在 UI 页面上就能改译文，也能让 AI 起草
 
 UI 页面的每一行有两个动作：**编辑**（就地改，保存走编辑器自己那条 `POST /translations/:entryId/draft`）和
@@ -801,7 +815,7 @@ Server 每个请求建一次（无状态），所以 Skill 是**实时**的：�
 不需要重启任何客户端。
 
 取数走数据库、受 RLS 约束，与 `GET /skills` 的可见性规则一致。查询失败时只记 stderr 并返回空清单
-——Skill 是附加能力，不能因为读不到它而让 25 个工具一起报错。
+——Skill 是附加能力，不能因为读不到它而让 26 个工具一起报错。
 
 ## 5. Token 与 Scope
 

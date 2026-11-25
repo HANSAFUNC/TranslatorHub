@@ -78,6 +78,10 @@ export const REMOTE_MCP_TOOLS = [
   'mark_applied',
   'validate_release',
   'upload_screen_mockup',
+  // The other half of "没有遗漏文案": a screen says which keys it shows, and this says which keys no
+  // screen shows. Together they are the only reconciliation the platform can actually perform, and
+  // without it nobody notices a whole screen that was never uploaded.
+  'get_screen_coverage',
   // The three that close the loop: every session ends with a report, and the platform team reads and
   // triages what accumulates. They sit last because they are the one pair of directions here — out
   // and back — that is about the platform's own friction rather than an organization's translations.
@@ -224,6 +228,13 @@ export const remoteToolSchemas = {
     platform: platformSchema.optional(),
     limit: z.number().int().positive().max(200).default(50),
     cursor: z.string().optional(),
+  }),
+  get_screen_coverage: z.object({
+    project_id: z.string(),
+    /** Narrow to one end's screens. Omitted means every screen of the project. */
+    platform: platformSchema.optional(),
+    /** How many of the unscreened keys to return. The counts are always the whole project's. */
+    limit: z.number().int().positive().max(200).default(50),
   }),
   get_translation_entry: z.object({ project_id: z.string(), key: z.string(), locale: localeTagSchema }),
   get_glossary: z.object({

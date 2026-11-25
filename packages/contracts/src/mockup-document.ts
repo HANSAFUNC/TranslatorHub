@@ -1,5 +1,5 @@
 import { allowanceCovers, type ClipAllowance } from './mockup-clip';
-import { parseHtml } from './ui-extract';
+import { KEY_ATTRIBUTES, parseHtml } from './ui-extract';
 
 /**
  * The page itself, kept whole.
@@ -37,9 +37,6 @@ export interface MockupDocumentFrame {
 export interface MockupDocument {
   frames: MockupDocumentFrame[];
 }
-
-/** The key attributes, in the order a caller is most likely to have written them. */
-const KEY_ATTRIBUTES = ['data-i18n-key', 'data-key', 'i18n-key', 'data-i18n'] as const;
 
 /** Elements whose text is not copy, whatever it looks like. */
 const NON_COPY_TAGS = new Set(['script', 'style', 'template', 'noscript']);
