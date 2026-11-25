@@ -7,6 +7,7 @@ import {
   assertPlaceholdersPreserved,
   createProject,
   extractTermCandidates,
+  importGlossaryTerms,
   listAgentReports,
   recordAudit,
   resolveMockupInput,
@@ -638,52 +639,18 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
       // Approving through the side door is still approving.
       assertRole(actor, input.project_id, input.status === 'APPROVED' ? Role.PROJECT_MANAGER : Role.TRANSLATOR);
 
-      const result = await tenant.withOrganizationBulk(actor.organizationId, async (tx) => {
-        const created: string[] = [];
-        const updated: string[] = [];
-        const untouched: { term: string; status: string; reason: string }[] = [];
-        for (const entry of input.terms) {
-          const existing = await tx.glossaryTerm.findFirst({
-            where: {
-              organizationId: actor.organizationId,
-              projectId: input.project_id,
-              term: { equals: entry.term, mode: 'insensitive' },
-            },
-          });
-          if (existing && existing.status !== 'DRAFT' && input.status !== 'APPROVED') {
-            untouched.push({ term: existing.term, status: existing.status, reason: '已定稿或已废弃的词条只能由人改动' });
-            continue;
-          }
-          const data: Record<string, unknown> = {
-            status: input.status,
-            caseSensitive: entry.case_sensitive ?? false,
-            doNotTranslate: entry.do_not_translate ?? false,
-            forbiddenTargets: (entry.forbidden_targets ?? null) as never,
-            description: entry.note ?? null,
-            // Importing a term is defining it, so a project row that had switched it off applies
-            // again: a spreadsheet whose values land on a switched-off row would otherwise import
-            // silently into nothing.
-            disabled: false,
-          };
-          if (entry.translations !== undefined) data.translations = entry.translations;
-          if (existing) {
-            await tx.glossaryTerm.update({ where: { id: existing.id }, data: data as never });
-            updated.push(existing.term);
-          } else {
-            await tx.glossaryTerm.create({
-              data: {
-                organizationId: actor.organizationId,
-                projectId: input.project_id,
-                term: entry.term,
-                createdById: actor.userId,
-                ...data,
-              } as never,
-            });
-            created.push(entry.term);
-          }
-        }
-        return { created, updated, untouched };
-      });
+      // The loop lives in the domain because the two rules it keeps are about the entries rather than
+      // about this transport: `translations` is optional on the wire and the column is not, and a
+      // batch that fails has to name the entry that broke it. See `importGlossaryTerms`.
+      const result = await tenant.withOrganizationBulk(actor.organizationId, (tx) =>
+        importGlossaryTerms(tx, {
+          organizationId: actor.organizationId,
+          projectId: input.project_id,
+          createdById: actor.userId,
+          status: input.status,
+          terms: input.terms,
+        }),
+      );
 
       const written = [...result.created, ...result.updated];
       const recheck = written.length

@@ -238,7 +238,10 @@ export const remoteToolSchemas = {
       .array(
         z.object({
           term: z.string().min(1).max(200).describe('原文词'),
-          translations: z.record(localeTagSchema, z.string()).optional().describe('语言 → 译法'),
+          translations: z
+            .record(localeTagSchema, z.string())
+            .optional()
+            .describe('语言 → 译法；不确定就省略，落成「有词条、没有译法」的待补状态，不会失败'),
           case_sensitive: z.boolean().optional().describe('这个词是否区分大小写，默认否'),
           do_not_translate: z.boolean().optional().describe('任何语言都保持原文（产品名、缩写）'),
           forbidden_targets: z

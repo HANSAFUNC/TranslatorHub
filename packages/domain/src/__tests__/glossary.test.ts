@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveGlossary, termTarget, type ResolvedTerm } from '../glossary';
+import { LocaleHubError } from '@localehub/contracts';
+
+import { importGlossaryTerms, resolveGlossary, termTarget, type ResolvedTerm } from '../glossary';
 import { glossaryFindings, runQaRules, type QaCandidateEntry } from '../qa';
 
 /**
@@ -133,6 +135,137 @@ describe('termTarget', () => {
   it('drops a deprecated term even at the locale it has a value for', () => {
     expect(termTarget({ ...base, status: 'DEPRECATED' }, 'ja-JP')).toBe('ロケールハブ');
     expect(termTarget({ ...base, status: 'DEPRECATED', doNotTranslate: true }, 'ja-JP')).toBeNull();
+  });
+});
+
+interface StoredRow {
+  id: string;
+  term: string;
+  status?: string;
+  translations?: Record<string, string>;
+}
+
+/**
+ * Just enough of a transaction to answer the two queries `importGlossaryTerms` makes.
+ *
+ * The lookup matches case-insensitively, the way PostgreSQL's `mode: 'insensitive'` comparison does —
+ * `Course` and `course` are one term — because that is what decides create from update. `failOn`
+ * makes one entry's write throw, which is how a batch that fails halfway is reproduced here.
+ */
+function writer(options: { rows?: StoredRow[]; failOn?: string; failWith?: unknown } = {}) {
+  const rows = options.rows ?? [];
+  const written: { op: 'create' | 'update'; term: string; data: Record<string, unknown> }[] = [];
+  return {
+    written,
+    glossaryTerm: {
+      findFirst: async ({ where }: { where: { term: { equals: string } } }) => {
+        const row = rows.find((candidate) => candidate.term.toLowerCase() === where.term.equals.toLowerCase());
+        return row ? { status: 'DRAFT', ...row } : null;
+      },
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        if (options.failOn !== undefined && options.failOn === data.term) throw options.failWith ?? new Error('write refused');
+        written.push({ op: 'create', term: String(data.term), data });
+        return { id: `id-${written.length}` };
+      },
+      update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        written.push({ op: 'update', term: rows.find((row) => row.id === where.id)?.term ?? '', data });
+        return { id: where.id };
+      },
+    },
+  };
+}
+
+const IMPORT = { organizationId: 'org-1', projectId: 'proj-1', createdById: 'user-1', status: 'DRAFT' as const };
+
+/**
+ * Bringing a termbase in, from the caller's side.
+ *
+ * `translations` is optional on the wire — the guide tells a caller that is unsure of a rendering to
+ * send the source word alone — and the column has no default, so the omission used to reach Prisma and
+ * come back as `Argument 'translations' is missing` on entry 1 of 244. What a caller can act on is
+ * *which* entry broke the batch: naming it is the difference between one correction and a bisect.
+ */
+describe('importGlossaryTerms', () => {
+  it('imports a term with no translation yet as an empty entry, rather than failing the batch', async () => {
+    const tx = writer();
+
+    const result = await importGlossaryTerms(tx as never, { ...IMPORT, terms: [{ term: '提升业绩' }] });
+
+    expect(result.created).toEqual(['提升业绩']);
+    // A term nothing has been translated into is a real state — the field was left out because the
+    // caller does not know the rendering yet, not because the term should not exist.
+    expect(tx.written[0]!.data.translations).toEqual({});
+  });
+
+  it('stores the translations it was given, unchanged', async () => {
+    const tx = writer();
+
+    await importGlossaryTerms(tx as never, {
+      ...IMPORT,
+      terms: [{ term: '提升业绩', translations: { 'en-US': 'Improve performance' }, note: '结算' }],
+    });
+
+    expect(tx.written[0]!.data).toMatchObject({
+      translations: { 'en-US': 'Improve performance' },
+      description: '结算',
+      status: 'DRAFT',
+    });
+  });
+
+  it('names the entry that broke the batch, and lets the transaction roll the whole batch back', async () => {
+    const tx = writer({ failOn: '提升业绩' });
+
+    const failure = await importGlossaryTerms(tx as never, {
+      ...IMPORT,
+      terms: [{ term: '结算' }, { term: '提升业绩' }, { term: '课程' }],
+    }).catch((error: unknown) => error);
+
+    // Which entry, in the caller's own indexing — "terms[1]「提升业绩」" is a fix; "1 of 3 failed" is a
+    // bisect, and the batch was 244 terms the one time this happened.
+    expect(failure).toBeInstanceOf(LocaleHubError);
+    expect((failure as LocaleHubError).message).toContain('提升业绩');
+    expect((failure as LocaleHubError).message).toContain('terms[1]');
+    // The throw is what rolls the batch back: nothing after the failing entry was attempted.
+    expect(tx.written.map((write) => write.term)).toEqual(['结算']);
+  });
+
+  it('keeps the code and status a failure already carried', async () => {
+    // A refusal the platform itself raised is the caller's answer; wrapping it in a generic code would
+    // throw away the one part of it the caller can switch on.
+    const refusal = new LocaleHubError('POLICY_VIOLATION', '这个词条不能由 Agent 写入', 403);
+    const tx = writer({ failOn: '提升业绩', failWith: refusal });
+
+    const failure = (await importGlossaryTerms(tx as never, { ...IMPORT, terms: [{ term: '提升业绩' }] }).catch(
+      (error: unknown) => error,
+    )) as LocaleHubError;
+
+    expect(failure.code).toBe('POLICY_VIOLATION');
+    expect(failure.status).toBe(403);
+    expect(failure.message).toContain('terms[0]');
+  });
+
+  it('does not rewrite a term somebody approved', async () => {
+    const tx = writer({ rows: [{ id: 't1', term: 'Course', status: 'APPROVED' }] });
+
+    const result = await importGlossaryTerms(tx as never, {
+      ...IMPORT,
+      terms: [{ term: 'course', translations: { 'ja-JP': '講座' } }],
+    });
+
+    expect(result.updated).toEqual([]);
+    expect(result.untouched).toMatchObject([{ term: 'Course', status: 'APPROVED' }]);
+    expect(tx.written).toEqual([]);
+  });
+
+  it('leaves the stored translations alone when an update does not carry any', async () => {
+    // The sibling rule `upsert_glossary_terms` follows: a caller that only knows the source word must
+    // not blank out the rendering somebody already filled in.
+    const tx = writer({ rows: [{ id: 't1', term: 'Course', translations: { 'ja-JP': 'コース' } }] });
+
+    const result = await importGlossaryTerms(tx as never, { ...IMPORT, terms: [{ term: 'Course' }] });
+
+    expect(result.updated).toEqual(['Course']);
+    expect(tx.written[0]!.data.translations).toBeUndefined();
   });
 });
 

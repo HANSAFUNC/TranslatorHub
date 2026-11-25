@@ -1,4 +1,5 @@
 import type { Prisma } from '@localehub/database';
+import { ErrorCode, LocaleHubError } from '@localehub/contracts';
 
 /**
  * The terms that apply to a project, as one list.
@@ -131,4 +132,126 @@ export function termTarget(term: ResolvedTerm, locale: string): string | null {
   if (term.doNotTranslate) return term.status === 'DEPRECATED' ? null : term.term;
   const value = term.translations?.[locale];
   return value ? value : null;
+}
+
+/* ------------------------------------------------------------------ importing a termbase */
+
+/** One entry of a termbase arriving from a caller that has parsed its own spreadsheet. */
+export interface GlossaryImportEntry {
+  term: string;
+  translations?: Record<string, string>;
+  case_sensitive?: boolean;
+  do_not_translate?: boolean;
+  forbidden_targets?: Record<string, string[]>;
+  note?: string;
+}
+
+export interface GlossaryImportResult {
+  created: string[];
+  updated: string[];
+  /** Terms somebody already settled, which a draft import is not allowed to rewrite. */
+  untouched: { term: string; status: string; reason: string }[];
+}
+
+/** Just enough of a transaction to write terms. */
+type GlossaryWriter = Pick<Prisma.TransactionClient, 'glossaryTerm'>;
+
+/**
+ * Bring an existing termbase in: upsert by term, one entry at a time.
+ *
+ * It lives here rather than in the MCP handler because the two rules it keeps are both about the
+ * *entries*, not about the transport:
+ *
+ *  * **`translations` is optional on the wire.** The guide tells a caller unsure of a rendering to
+ *    send the source word alone, and the column has no default — so the omission has to become an
+ *    empty object here. It used to reach Prisma as a missing argument, and one untranslated term in a
+ *    244-term batch failed the whole import with a message about `glossaryTerm.create()`.
+ *  * **A batch that fails names the entry that broke it.** The transaction rolls the batch back, which
+ *    is the point of a batch, but the caller is holding a 244-row spreadsheet: "terms[1]「提升业绩」"
+ *    is a correction, "1 of 3 failed" is a bisect.
+ */
+export async function importGlossaryTerms(
+  tx: GlossaryWriter,
+  params: {
+    organizationId: string;
+    projectId: string;
+    createdById: string | null;
+    status: 'DRAFT' | 'APPROVED';
+    terms: readonly GlossaryImportEntry[];
+  },
+): Promise<GlossaryImportResult> {
+  const created: string[] = [];
+  const updated: string[] = [];
+  const untouched: GlossaryImportResult['untouched'] = [];
+
+  for (const [index, entry] of params.terms.entries()) {
+    try {
+      // Case-insensitive, matching the unique index: `Course` and `course` are one term, and creating
+      // the second one would fail against the index rather than say why.
+      const existing = await tx.glossaryTerm.findFirst({
+        where: {
+          organizationId: params.organizationId,
+          projectId: params.projectId,
+          term: { equals: entry.term, mode: 'insensitive' },
+        },
+      });
+      if (existing && existing.status !== 'DRAFT' && params.status !== 'APPROVED') {
+        untouched.push({ term: existing.term, status: existing.status, reason: '已定稿或已废弃的词条只能由人改动' });
+        continue;
+      }
+      const data: Record<string, unknown> = {
+        status: params.status,
+        caseSensitive: entry.case_sensitive ?? false,
+        doNotTranslate: entry.do_not_translate ?? false,
+        forbiddenTargets: (entry.forbidden_targets ?? null) as never,
+        description: entry.note ?? null,
+        // Importing a term is defining it, so a project row that had switched it off applies again: a
+        // spreadsheet whose values land on a switched-off row would otherwise import silently into
+        // nothing.
+        disabled: false,
+      };
+      // Set only when the caller said something: on an update, an omitted translation means "leave the
+      // one that is there". That is the rule `upsert_glossary_terms` states out loud, and blanking a
+      // rendering because a second import did not repeat it would lose work nobody asked to lose.
+      if (entry.translations !== undefined) data.translations = entry.translations;
+      if (existing) {
+        await tx.glossaryTerm.update({ where: { id: existing.id }, data: data as never });
+        updated.push(existing.term);
+      } else {
+        await tx.glossaryTerm.create({
+          data: {
+            organizationId: params.organizationId,
+            projectId: params.projectId,
+            term: entry.term,
+            createdById: params.createdById,
+            // The column is required and has no default, and a term with no translation yet is a real
+            // state rather than an error. Spread last, so a translation the caller did send wins.
+            translations: entry.translations ?? {},
+            ...data,
+          } as never,
+        });
+        created.push(entry.term);
+      }
+    } catch (error) {
+      throw entryFailure(index, entry, error);
+    }
+  }
+
+  return { created, updated, untouched };
+}
+
+/**
+ * One entry's failure, said in the caller's terms.
+ *
+ * The entry is named first, because that is the part the caller can act on, and the cause is kept
+ * rather than replaced: an unexpected failure here is a platform fault, and the message is the only
+ * channel a caller has to report it — `details` does not travel on the MCP surface.
+ */
+function entryFailure(index: number, entry: GlossaryImportEntry, error: unknown): LocaleHubError {
+  const cause = error instanceof Error ? error.message : String(error);
+  const label = `terms[${index}]「${entry.term}」`;
+  const message = `导入词条失败：第 ${index + 1} 条 ${label} 写不进项目，整批已回滚。原始错误：${cause}`;
+  // A refusal the platform itself raised already carries the code and status the caller should see.
+  if (error instanceof LocaleHubError) return new LocaleHubError(error.code, message, error.status, error.details);
+  return new LocaleHubError(ErrorCode.INTERNAL_ERROR, message, 500, { index, term: entry.term, cause });
 }
