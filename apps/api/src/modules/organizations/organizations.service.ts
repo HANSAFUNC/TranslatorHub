@@ -1,7 +1,21 @@
 import { Injectable } from '@nestjs/common';
-import { ErrorCode, LocaleHubError, Role, type AgentIssueKind, type AgentIssueStatusValue } from '@localehub/contracts';
+import {
+  ErrorCode,
+  LocaleHubError,
+  Role,
+  type AgentIssueKind,
+  type AgentIssueStatusValue,
+  type PlatformName,
+} from '@localehub/contracts';
 import { assertRole, isMemberManagerRole, type ActorContext } from '@localehub/permissions';
-import { STORED_KIND, WIRE_KIND, WIRE_STATUS, collapseRowsByFingerprint, type CollapsedGroup } from '@localehub/domain';
+import {
+  STORED_KIND,
+  WIRE_KIND,
+  WIRE_STATUS,
+  collapseRowsByFingerprint,
+  loadReportContext,
+  type CollapsedGroup,
+} from '@localehub/domain';
 import type { Prisma } from '@localehub/database';
 import { PrismaService } from '../../common/prisma.service';
 import { AuditService } from '../../common/audit.service';
@@ -53,6 +67,19 @@ export interface AgentFeedbackItem {
    */
   sampleDetail: string;
   screen: string | null;
+  /** The end the newest sighting was on, when its caller named one. Never part of the fingerprint. */
+  platform: PlatformName | null;
+  /** The project's name, so the page shows "高研院iOS 工程" rather than a uuid. */
+  projectName: string | null;
+  /**
+   * Which credential filed the newest sighting: the MCP client's own name and the prefix of the token
+   * it was issued on.
+   *
+   * From the token, not from anything the Agent said about itself — the audit trail makes the same
+   * argument about the actor. An organization admin reading its own feedback can therefore see which
+   * of its own tokens filed a report, which is what makes "去问那个 Agent" actionable.
+   */
+  reporter: { name: string; tokenPrefix: string } | null;
   severity: string | null;
   /** Sightings summed over the group's rows: each row counts the wire issues it collapsed itself. */
   occurrences: number;
@@ -92,6 +119,15 @@ export interface AgentFeedbackRead {
 export interface AgentFeedbackFilters {
   status?: AgentIssueStatusValue | 'all';
   kind?: AgentIssueKind | 'all';
+  /**
+   * The end to show, or `all`.
+   *
+   * Filtered in memory rather than in the `where`, for the same reason `kind` is narrowed in the
+   * `where` and `status` is not: an issue *without* an end is still an issue, and a `where` on a
+   * nullable column quietly drops every row filed before callers could say — which is every row this
+   * column has today. `all` is the honest default; naming an end is asking for that end only.
+   */
+  platform?: PlatformName | 'all';
   limit?: number;
 }
 
@@ -212,6 +248,7 @@ export class OrganizationsService {
     assertRole(actor, '', Role.ORG_ADMIN);
     const status = filters.status ?? 'open';
     const kind = filters.kind ?? 'all';
+    const platform = filters.platform ?? 'all';
     const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
 
     return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
@@ -224,16 +261,20 @@ export class OrganizationsService {
         // row-limited — a `take` on rows would silently shrink the counters that are the point of
         // the grouping — so `limit` bounds groups after the fact, exactly as the tool does.
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        include: { report: { select: { id: true, summary: true, sessionId: true } } },
+        include: { report: { select: { id: true, summary: true, sessionId: true, mcpClientId: true } } },
       });
+      // The names behind the ids — which token filed it, which project it was seen in — resolved in
+      // this same transaction, from ids the RLS-scoped query above produced.
+      const context = await loadReportContext(tx, rows);
 
       // Per-status counts come from the rows just read; a wrap-up is counted once whatever it
       // carried, so that one is its own query. Both are scoped by RLS, not by a `where` clause.
       const counts: AgentFeedbackRead['counts'] = { open: 0, fixed: 0, wontfix: 0, reports: await tx.agentReport.count() };
       for (const row of rows) counts[WIRE_STATUS[row.status]] += 1;
 
-      const items = collapseFeedbackRows(rows)
+      const items = collapseFeedbackRows(rows, context)
         .filter((group) => status === 'all' || group.counts[status] > 0)
+        .filter((group) => platform === 'all' || group.item.platform === platform)
         // The maintenance tool's order, exactly: most-hit first, then most recently seen — so the
         // page and the tool tell the same story about the same rows, and a tie resolves the same
         // way on both sides.
@@ -296,7 +337,7 @@ export class OrganizationsService {
 
 /** The rows this read joins in: the issue, plus the wrap-up of the report that carried it. */
 type FeedbackRow = Prisma.AgentReportIssueGetPayload<{
-  include: { report: { select: { id: true; summary: true; sessionId: true } } };
+  include: { report: { select: { id: true; summary: true; sessionId: true; mcpClientId: true } } };
 }>;
 
 /**
@@ -318,7 +359,10 @@ type FeedbackGroupItem = Omit<AgentFeedbackItem, 'lastSeenAt'> & { lastSeenAt: D
  * imported for the same reason, so this read speaks the wire's lowercase `ui`/`open` exactly as the
  * tool does.
  */
-function collapseFeedbackRows(rows: readonly FeedbackRow[]): CollapsedGroup<FeedbackRow, FeedbackGroupItem>[] {
+function collapseFeedbackRows(
+  rows: readonly FeedbackRow[],
+  context: Awaited<ReturnType<typeof loadReportContext>>,
+): CollapsedGroup<FeedbackRow, FeedbackGroupItem>[] {
   return collapseRowsByFingerprint(rows, (sample, occurrences, counts) => ({
     fingerprint: sample.fingerprint,
     kind: WIRE_KIND[sample.kind],
@@ -328,6 +372,10 @@ function collapseFeedbackRows(rows: readonly FeedbackRow[]): CollapsedGroup<Feed
     title: sample.title,
     sampleDetail: sample.detail,
     screen: sample.screen,
+    platform: sample.platform,
+    projectName: sample.projectId === null ? null : (context.projects.get(sample.projectId) ?? null),
+    reporter:
+      sample.report.mcpClientId === null ? null : (context.clients.get(sample.report.mcpClientId) ?? null),
     severity: sample.severity,
     occurrences,
     openCount: counts.open,

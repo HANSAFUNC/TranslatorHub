@@ -204,6 +204,10 @@ try {
     detail: 'y=4.64 的标记画到了画布外，平台的报告却写着 clean: true',
     error_code: 'FRAME_OVERFLOW',
     screen: '结算页',
+    // The end this sighting was on. Only the first report names one, so the run proves both halves at
+    // once: the fingerprint does not change (the second sighting still lands on the same group), and
+    // the line shows the end of the *newest* sighting rather than inventing one.
+    platform: 'android',
     severity: 'blocker',
     input: { project_id: project.id, name: 'checkout', markers: [{ x: 0.06, y: 4.64 }] },
     // The credential sits where it actually turns up: inside the platform's own answer, which echoes
@@ -279,6 +283,19 @@ try {
       'the line keeps the fields that define the issue',
       `${group?.kind}/${group?.tool}/${group?.errorCode}`,
     );
+    check(
+      group?.platform === 'android',
+      'the end the sighting was on is on the line',
+      `platform: ${group?.platform}`,
+    );
+    // Both MCP clients in this run are the check's own, issued from the admin session: the name on
+    // the line is what the issuing call called the token, and the prefix is the revocable half.
+    check(
+      typeof group?.reporter?.name === 'string' && group.reporter.name.includes('agent-reports') && Boolean(group?.reporter?.tokenPrefix),
+      'the line says which token filed it, from the token itself',
+      JSON.stringify(group?.reporter),
+    );
+    check(group?.projectName === project.name, 'and in which project, by name', `projectName: ${group?.projectName}`);
 
     const marked = await tool(staffClient, 'update_agent_report', {
       fingerprint,
@@ -295,6 +312,23 @@ try {
       fixedGroup?.fixedCount === 2 && fixedGroup?.openCount === 0,
       'the fixed read shows both sightings, and nothing left open',
       `fixedCount: ${fixedGroup?.fixedCount}, openCount: ${fixedGroup?.openCount}`,
+    );
+
+    // The page's own read: same rows, tenant-scoped, and the end is a filter there rather than a
+    // column nobody can narrow by. Read through the organization admin's session, because that is the
+    // role the page runs as.
+    const narrowed = await call(`/organization/agent-feedback?status=all&platform=android`, { token: adminSession });
+    const pageItem = (narrowed.body?.data?.items ?? []).find((item) => item.fingerprint === fingerprint);
+    check(Boolean(pageItem), 'the organization’s read filters by end', `status ${narrowed.status}`);
+    check(
+      pageItem?.reporter?.name?.includes?.('agent-reports') === true && pageItem?.projectName === project.name,
+      'and carries the same reporter fields the tool does',
+      JSON.stringify(pageItem?.reporter),
+    );
+    const otherEnd = await call(`/organization/agent-feedback?status=all&platform=ios`, { token: adminSession });
+    check(
+      !(otherEnd.body?.data?.items ?? []).some((item) => item.fingerprint === fingerprint),
+      'an end nothing was filed under does not match it',
     );
 
     const third = await report(`check-${runId}-3`, [issue(TITLE), issue(TITLE)], '修好之后又撞上，这一次一次报了两条');

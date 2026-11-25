@@ -35,6 +35,8 @@ import { get, type Me } from '@/lib/api';
 type FeedbackStatus = 'open' | 'fixed' | 'wontfix';
 type StatusFilter = FeedbackStatus | 'all';
 type KindFilter = 'ui' | 'omission' | 'all';
+type PlatformFilter = Platform | 'all';
+type Platform = 'web' | 'ios' | 'android' | 'universal';
 
 /** One fingerprint, as `GET /organization/agent-feedback` returns it. */
 interface FeedbackItem {
@@ -51,6 +53,15 @@ interface FeedbackItem {
    */
   sampleDetail: string;
   screen: string | null;
+  /** The end the newest sighting was on; null when that caller did not name one. */
+  platform: Platform | null;
+  /** The project's name, when the newest sighting named a project. */
+  projectName: string | null;
+  /**
+   * Which credential filed it — the MCP token's name and the prefix of its secret, taken from the
+   * token rather than from anything the Agent said about itself.
+   */
+  reporter: { name: string; tokenPrefix: string } | null;
   severity: string | null;
   occurrences: number;
   openCount: number;
@@ -95,6 +106,21 @@ const KIND_FILTERS: { value: KindFilter; label: string }[] = [
   { value: 'ui', label: 'UI 问题' },
   { value: 'omission', label: '遗漏' },
 ];
+
+/**
+ * The ends an issue can be filed under, in the product's own spelling.
+ *
+ * `all` comes first because an issue without an end is still an issue: every row filed before callers
+ * could say one is null, and a default that hid those would hide the entire history.
+ */
+const PLATFORM_FILTERS: { value: PlatformFilter; label: string }[] = [
+  { value: 'all', label: '全部端' },
+  { value: 'ios', label: 'iOS' },
+  { value: 'android', label: '安卓' },
+  { value: 'web', label: 'Web' },
+  { value: 'universal', label: '通用' },
+];
+const PLATFORM_LABEL: Record<Platform, string> = { ios: 'iOS', android: '安卓', web: 'Web', universal: '通用' };
 
 /** `null` and `undefined` are both "the agent sent no evidence"; JSON.stringify can return undefined. */
 function asJson(value: unknown): string {
@@ -251,6 +277,7 @@ function FeedbackCard({ item, sameWrapUpAsPrevious }: { item: FeedbackItem; same
         <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <span className="font-mono">{item.tool}</span>
           {item.errorCode ? <span className="font-mono">{item.errorCode}</span> : null}
+          {item.platform ? <span>{PLATFORM_LABEL[item.platform]}</span> : null}
           {item.screen ? <span>屏幕：{item.screen}</span> : null}
           {item.severity ? <span>严重度：{item.severity}</span> : null}
           <span>
@@ -258,6 +285,20 @@ function FeedbackCard({ item, sameWrapUpAsPrevious }: { item: FeedbackItem; same
           </span>
           {item.openCount > 0 ? <span>待处理 {item.openCount}</span> : null}
           {item.fixedCount > 0 ? <span>已修 {item.fixedCount}</span> : null}
+        </div>
+
+        {/* Who filed it, from the token rather than from anything the Agent said about itself: the
+            name is what the team called that token, the prefix what an operator revokes. */}
+        <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {item.reporter ? (
+            <span className="font-mono">
+              {item.reporter.name} · {item.reporter.tokenPrefix}…
+            </span>
+          ) : (
+            <span>（没有 token 记录）</span>
+          )}
+          {item.projectName ? <span>项目：{item.projectName}</span> : null}
+          {item.sessionId ? <span className="font-mono">会话 {item.sessionId}</span> : null}
         </div>
 
         {/* The one thing a maintainer needs to act: triage takes a fingerprint, and this page has
@@ -277,14 +318,19 @@ function FeedbackCard({ item, sameWrapUpAsPrevious }: { item: FeedbackItem; same
 export default function FeedbackPage() {
   const [status, setStatus] = useState<StatusFilter>('open');
   const [kind, setKind] = useState<KindFilter>('all');
+  const [platform, setPlatform] = useState<PlatformFilter>('all');
   const [search, setSearch] = useState('');
 
   const { data: me } = useAsync(() => get<Me>('/auth/me'), []);
   // Status and kind narrow the read server-side, because both decide which *groups* come back (a
   // group is a fingerprint's rows, and `status` counts them). The keyword cannot: it is a look at
   // what already arrived, so it filters in the browser.
-  const query = new URLSearchParams({ status, kind });
-  const { data, error, loading } = useAsync(() => get<FeedbackRead>(`/organization/agent-feedback?${query}`), [status, kind]);
+  const query = new URLSearchParams({ status, kind, platform });
+  const { data, error, loading } = useAsync(() => get<FeedbackRead>(`/organization/agent-feedback?${query}`), [
+    status,
+    kind,
+    platform,
+  ]);
 
   const keyword = search.trim().toLowerCase();
   const items = useMemo(() => {
@@ -351,6 +397,17 @@ export default function FeedbackPage() {
                     size="sm"
                     variant={option.value === kind ? 'default' : 'outline'}
                     onClick={() => setKind(option.value)}
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+                <span className="text-muted-foreground ml-1 text-xs">端</span>
+                {PLATFORM_FILTERS.map((option) => (
+                  <Button
+                    key={option.value}
+                    size="sm"
+                    variant={option.value === platform ? 'default' : 'outline'}
+                    onClick={() => setPlatform(option.value)}
                   >
                     {option.label}
                   </Button>

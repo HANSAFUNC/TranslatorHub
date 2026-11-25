@@ -1233,6 +1233,13 @@ model AgentReportIssue {
   title          String
   detail         String
   screen         String?
+  /// The end the Agent hit it on (`ios` / `android` / `web` / `universal`), when it named one.
+  ///
+  /// Not part of the fingerprint: the fingerprint names the *defect*, and a defect the platform has
+  /// (a tool answering 500, a guide that never said) is one defect however many ends it was met on.
+  /// What this column is for is the two questions the fingerprint cannot answer — "是否安卓那一类"
+  /// and "这一条是在哪个端上复现的" — so the page filters on it and the line shows it.
+  platform       PlatformKind?
   severity       String?
   evidenceInput  Json?             @map("evidence_input")
   evidenceReturn Json?             @map("evidence_return")

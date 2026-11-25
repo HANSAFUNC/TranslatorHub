@@ -83,6 +83,14 @@ export function fingerprintIssue(issue: {
   error_code?: string;
   title: string;
   screen?: string;
+  /**
+   * Accepted and ignored, so that a caller can hand this function the issue it has.
+   *
+   * The end an issue was hit on is shown and filtered on, and deliberately not hashed: a defect the
+   * platform has is one defect however many ends it was met on, and hashing the end would split
+   * "import_glossary_terms 500" into an iOS row and an Android row, halving the count triage sorts by.
+   */
+  platform?: string | null;
 }): string {
   const identity = [
     issue.tool,

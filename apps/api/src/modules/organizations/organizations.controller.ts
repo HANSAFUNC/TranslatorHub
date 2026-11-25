@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Patch, Query } from '@nestjs/common';
 import { z } from 'zod';
+import { platformSchema } from '@localehub/contracts';
 import type { ActorContext } from '@localehub/permissions';
 import { Actor } from '../../common/auth';
 import { zodBody } from '../../common/zod.pipe';
@@ -27,6 +28,8 @@ const agentFeedbackQuerySchema = z.object({
   status: z.enum(['open', 'fixed', 'wontfix', 'all']).optional(),
   /** Where the friction was: a screen the platform drew wrong, or something it never provided. */
   kind: z.enum(['ui', 'omission', 'all']).optional(),
+  /** Which end to show. `all` (the default) keeps issues nobody named an end for — see the service. */
+  platform: z.union([platformSchema, z.literal('all')]).optional(),
   /** Groups, not rows — the read groups whole fingerprints and cuts the ordered list. */
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });

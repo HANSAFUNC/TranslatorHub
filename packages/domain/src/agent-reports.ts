@@ -13,8 +13,10 @@ import {
   ErrorCode,
   LocaleHubError,
   fingerprintIssue,
+  platformSchema,
   type AgentIssueKind,
   type AgentIssueStatusValue,
+  type PlatformName,
 } from '@localehub/contracts';
 import { prepareEvidence, scanForSecrets } from './redact';
 
@@ -76,6 +78,17 @@ export interface AgentReportWriteInput {
     title: string;
     detail: string;
     screen?: string | null;
+    /**
+     * The end the Agent hit it on (`ios` / `android` / `web` / `universal`), when it named one.
+     *
+     * Deliberately **not** part of the fingerprint, and the one field here where that deserves a
+     * sentence: the fingerprint names the defect, and a defect the platform has — a tool answering 500,
+     * a guide that never mentioned a step — is one defect however many ends it was met on. Hashing the
+     * end would split "import_glossary_terms 500" into an iOS row and an Android row and halve the count
+     * that says how many Agents hit it. What the column is for is the other two questions: which end to
+     * go and reproduce on, and "是否安卓那一类".
+     */
+    platform?: string | null;
     severity?: string | null;
     input?: unknown;
     response?: unknown;
@@ -129,6 +142,8 @@ interface PreparedIssue {
     title: string;
     detail: string;
     screen: string | null;
+    /** The end it was hit on, when the caller named one the platform has. Never part of the fingerprint. */
+    platform: PlatformName | null;
     severity: string | null;
     evidenceInput: StoredEvidence;
     evidenceReturn: StoredEvidence;
@@ -265,6 +280,19 @@ export interface AgentReportListItem {
    */
   organizationId: string;
   projectId: string | null;
+  /** The project's name, so a maintainer reads "高研院iOS 工程" rather than a uuid. */
+  projectName: string | null;
+  /** Which end the newest sighting was on, when its caller named one. Never part of the fingerprint. */
+  platform: PlatformName | null;
+  /**
+   * Which credential filed the newest sighting: the MCP client's own name and the prefix of the token
+   * it was issued on.
+   *
+   * Taken from the token rather than from anything the caller said about itself, for the reason the
+   * audit trail gives about the actor: an Agent naming its own workspace is unverifiable, while the
+   * token is the thing an operator can look up and revoke. Null when the row did not come in on one.
+   */
+  reporter: { name: string; tokenPrefix: string } | null;
   /**
    * The wrap-up of the report the newest sighting came in on: what that Agent was doing, what state it
    * left the platform in, what it still had to do — in its own words.
@@ -369,10 +397,14 @@ export async function listAgentReports(
       // what the Agent was doing when it hit the wall — the summary's stated purpose. A join inside
       // this transaction, so it inherits the same single RLS bypass `withPlatformStaff` opened and
       // adds no second way into `agent_reports`.
-      include: { report: { select: { id: true, summary: true, sessionId: true } } },
+      include: { report: { select: { id: true, summary: true, sessionId: true, mcpClientId: true } } },
     });
+    // Which credential filed each group and in which project, resolved in the same transaction the
+    // rows were read in: `mcp_clients` and `projects` carry their own policies, and the ids in hand
+    // came from a query this transaction already scoped.
+    const context = await loadReportContext(tx, rows);
     return (
-      collapseRows(rows)
+      collapseRows(rows, context)
         .filter((group) => group.counts[status] > 0)
         .map((group) => group.item)
         // Most-hit first — "10 个 Agent 都撞上" is the line worth reading — and the most recently seen of
@@ -427,13 +459,17 @@ interface IssueRow {
   title: string;
   detail: string;
   screen: string | null;
+  platform: PlatformName | null;
   fingerprint: string;
   occurrences: number;
   createdAt: Date;
   evidenceInput: unknown;
   evidenceReturn: unknown;
-  /** The report this row was filed in — where the wrap-up that gives the row its context lives. */
-  report: { id: string; summary: string; sessionId: string | null };
+  /**
+   * The report this row was filed in — where the wrap-up that gives the row its context lives, and
+   * where the credential that filed it is recorded.
+   */
+  report: { id: string; summary: string; sessionId: string | null; mcpClientId: string | null };
 }
 
 /** A group while it is being built: the counters it is summed from, plus the line the caller reads. */
@@ -461,6 +497,63 @@ export interface CollapsedGroup<TRow, TItem> {
   occurrences: number;
   counts: Record<AgentIssueStatusValue, number>;
   item: TItem;
+}
+
+/**
+ * The transaction shape this needs, written out rather than borrowed.
+ *
+ * Both readers of these rows call it — the platform-wide one behind `withPlatformStaff`, the
+ * organization-scoped one in the API — and neither of them should have to pass its own Prisma flavour
+ * for the other's sake. A `Prisma.TransactionClient` satisfies this structurally; what it buys is that
+ * the two reads cannot drift into resolving names two different ways.
+ */
+export interface ReportContextLookup {
+  mcpClient: {
+    findMany(args: {
+      where: { id: { in: string[] } };
+      select: { id: true; name: true; tokenPrefix: true };
+    }): Promise<{ id: string; name: string; tokenPrefix: string }[]>;
+  };
+  project: {
+    findMany(args: { where: { id: { in: string[] } }; select: { id: true; name: true } }): Promise<
+      { id: string; name: string }[]
+    >;
+  };
+}
+
+/** The names behind the ids a group carries: which credential filed it, which project it was seen in. */
+export interface ReportContext {
+  /** MCP clients by id — `name` is what the caller called its token, `tokenPrefix` what an operator revokes. */
+  clients: Map<string, { name: string; tokenPrefix: string }>;
+  projects: Map<string, string>;
+}
+
+/**
+ * Resolve what a group is *about* beyond the defect: which credential filed it and in which project.
+ *
+ * Both ids come from rows the caller already read through its own scope, which is the reasoning the
+ * audit read next door uses for the same two joins: the caller's scoped query is what decided which
+ * ids are in hand, and `mcp_clients` (like `projects`) carries a row-level policy that would otherwise
+ * hide an organization's own token from an organization admin reading its own feedback.
+ */
+export async function loadReportContext(
+  tx: ReportContextLookup,
+  rows: readonly { projectId: string | null; report: { mcpClientId: string | null } }[],
+): Promise<ReportContext> {
+  const clientIds = [...new Set(rows.map((row) => row.report.mcpClientId).filter((id): id is string => Boolean(id)))];
+  const projectIds = [...new Set(rows.map((row) => row.projectId).filter((id): id is string => Boolean(id)))];
+  const [clients, projects] = await Promise.all([
+    clientIds.length
+      ? tx.mcpClient.findMany({ where: { id: { in: clientIds } }, select: { id: true, name: true, tokenPrefix: true } })
+      : Promise.resolve([]),
+    projectIds.length
+      ? tx.project.findMany({ where: { id: { in: projectIds } }, select: { id: true, name: true } })
+      : Promise.resolve([]),
+  ]);
+  return {
+    clients: new Map(clients.map((client) => [client.id, { name: client.name, tokenPrefix: client.tokenPrefix }])),
+    projects: new Map(projects.map((project) => [project.id, project.name])),
+  };
 }
 
 /**
@@ -514,7 +607,7 @@ export function collapseRowsByFingerprint<TRow extends CollapsibleIssueRow, TIte
  * the sample the shared grouping picked. Which row that is, and what the counters mean, is
  * `collapseRowsByFingerprint`'s to say — this function only projects the columns triage reads.
  */
-function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
+function collapseRows(rows: readonly IssueRow[], context: ReportContext): GroupedReport[] {
   return collapseRowsByFingerprint(rows, (sample, occurrences, counts) => ({
     fingerprint: sample.fingerprint,
     kind: WIRE_KIND[sample.kind],
@@ -522,8 +615,12 @@ function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
     errorCode: sample.errorCode,
     title: sample.title,
     screen: sample.screen,
+    platform: sample.platform,
     organizationId: sample.organizationId,
     projectId: sample.projectId,
+    projectName: sample.projectId === null ? null : (context.projects.get(sample.projectId) ?? null),
+    reporter:
+      sample.report.mcpClientId === null ? null : (context.clients.get(sample.report.mcpClientId) ?? null),
     // From the sample's own report, so the wrap-up on the line is the one that belongs to the
     // words and the evidence beside it — a session's second sighting should not be explained by
     // the summary of its first.
@@ -619,6 +716,7 @@ function collapseByFingerprint(issues: AgentReportWriteInput['issues']): Prepare
       ...wire,
       error_code: optionalText(wire.error_code),
       screen: optionalText(wire.screen),
+      platform: optionalText(wire.platform),
       severity: optionalText(wire.severity),
     };
     // Hashed here, on the folded value and *before* `toRow` scans and cuts anything: the fingerprint
@@ -649,11 +747,25 @@ function collapseByFingerprint(issues: AgentReportWriteInput['issues']): Prepare
  * this says what the code past the entrance works with, so that every read below is a plain
  * `=== undefined` check rather than a decision about which spelling of "nothing" it got.
  */
-type FoldedIssue = Omit<AgentReportWriteInput['issues'][number], 'error_code' | 'screen' | 'severity'> & {
+type FoldedIssue = Omit<AgentReportWriteInput['issues'][number], 'error_code' | 'screen' | 'platform' | 'severity'> & {
   error_code?: string;
   screen?: string;
+  platform?: string;
   severity?: string;
 };
+
+/**
+ * The end the caller named, or null when it named something the platform does not have.
+ *
+ * The column is an enum, so this is the one place a value from the wire either becomes an end or
+ * becomes nothing at all — a typo must not turn into a failed insert for the whole report, and it must
+ * not turn into a fifth end either. Parsed rather than cast, because the parser is the thing that knows
+ * the four spellings.
+ */
+function optionalPlatform(value: string | undefined): PlatformName | null {
+  const parsed = platformSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 
 /** One wire-shaped issue, mapped to the columns it is stored in. */
 function toRow(issue: FoldedIssue, fingerprint: string, occurrences: number): PreparedIssue['row'] {
@@ -674,6 +786,10 @@ function toRow(issue: FoldedIssue, fingerprint: string, occurrences: number): Pr
     // fingerprint is unaffected: it hashed the folded value in `collapseByFingerprint`, before this
     // function ran, so nothing already grouped re-keys when this treatment changes.
     screen: issue.screen === undefined ? null : clip(scanProse(issue.screen), AGENT_REPORT_SCREEN_MAX),
+    // An enum column, so an unknown spelling is dropped rather than stored: the tool schema already
+    // restricts it to the four ends, and a second entrance (a caller reaching the domain directly)
+    // would otherwise turn a typo into a failed insert for the whole report.
+    platform: optionalPlatform(issue.platform),
     // `severity` is free text here — the spec's `'blocker' | 'friction' | 'nit'` is a shape the tool
     // schema enforces, not one this column promises — so it gets the prose treatment too: a credential
     // pasted into any field reaches the database, and this is not a field a triager expects to be long,
