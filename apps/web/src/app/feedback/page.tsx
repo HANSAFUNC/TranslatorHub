@@ -102,6 +102,76 @@ function asJson(value: unknown): string {
 }
 
 /**
+ * Whether a block of prose is longer than the clamp that shows it.
+ *
+ * Only decides whether to offer a toggle at all — the clamp does the visual work. Three lines of
+ * Chinese at 390px is around sixty characters, so ninety deliberately errs towards folding: a
+ * toggle that turns out to do nothing visible is harmless, whereas text the clamp hid with no way
+ * to reach it is not. The line count is there because the agent writes real paragraphs, and a
+ * summary of five short lines is long on screen at any character count.
+ *
+ * Deliberately not measured from the DOM: a card that decided its own height would flip the toggle
+ * on and off during hydration.
+ */
+const LONG_TEXT = 90;
+
+function isLongText(text: string): boolean {
+  return text.length > LONG_TEXT || text.split('\n').filter((line) => line.trim()).length > 3;
+}
+
+/**
+ * The session wrap-up — why the agent was there at all.
+ *
+ * Folded to three lines by default, because this is the one block that repeats: an agent filing
+ * five issues from one session stamps the same wrap-up onto all five groups, and printed in full on
+ * every card it is what made the page unreadable for exactly the shape `report_session` invites
+ * (one session, several problems). The label stays, and so does the escape hatch: the full text is
+ * one click away, and the paragraph *is* the toggle, not a preview beside one.
+ */
+function WrapUp({ item, sameAsPrevious }: { item: FeedbackItem; sameAsPrevious: boolean }) {
+  const long = isLongText(item.summary);
+  const header = (
+    <span className="flex flex-wrap items-center gap-2">
+      <span className="text-muted-foreground text-xs font-medium">最近一次收尾的总结</span>
+      {/* Two adjacent groups from one session are the same wrap-up word for word — say so instead of
+          leaving the reader to work out why the block looks familiar. Simple on purpose: it is a
+          comparison of the report id on the card beside this one, nothing more. */}
+      {sameAsPrevious ? (
+        <Badge variant="outline" className="text-[10px]">
+          同上一次收尾
+        </Badge>
+      ) : null}
+      {long ? (
+        <>
+          <span className="text-muted-foreground ml-auto text-xs group-open:hidden">展开</span>
+          <span className="text-muted-foreground ml-auto hidden text-xs group-open:inline">收起</span>
+        </>
+      ) : null}
+    </span>
+  );
+
+  if (!long) {
+    return (
+      <div className="bg-muted/50 rounded-md px-3 py-2">
+        {header}
+        <p className="mt-1 whitespace-pre-wrap">{item.summary}</p>
+      </div>
+    );
+  }
+  return (
+    <details className="bg-muted/50 group rounded-md px-3 py-2">
+      <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+        {header}
+        {/* A `span` rather than a `p`: `<summary>` admits phrasing content, and a paragraph in it is
+            invalid HTML that browsers render anyway. `line-clamp` is what folds it and lifts the
+            fold, display included — which is why this carries no `block` to fight it with. */}
+        <span className="mt-1 line-clamp-3 whitespace-pre-wrap group-open:line-clamp-none">{item.summary}</span>
+      </summary>
+    </details>
+  );
+}
+
+/**
  * The agent's raw input and the platform's answer for one sighting.
  *
  * Collapsed by default: it is the most useful thing on the page when a maintainer is judging a
@@ -143,7 +213,20 @@ function Evidence({ item }: { item: FeedbackItem }) {
   );
 }
 
-function FeedbackCard({ item }: { item: FeedbackItem }) {
+/**
+ * Whether the card above this one was filed under the same session, and therefore prints the same
+ * wrap-up word for word.
+ *
+ * About the page rather than about the data: the point is that the reader has just read this exact
+ * paragraph one card ago, so it needs a word of explanation rather than another full printing.
+ * `reportId` is never empty, so the first card cannot match by accident.
+ */
+function filedUnderSameWrapUp(items: readonly FeedbackItem[], index: number): boolean {
+  const previous = items[index - 1];
+  return previous !== undefined && previous.reportId === items[index]?.reportId;
+}
+
+function FeedbackCard({ item, sameWrapUpAsPrevious }: { item: FeedbackItem; sameWrapUpAsPrevious: boolean }) {
   return (
     <Card>
       <CardHeader>
@@ -154,12 +237,7 @@ function FeedbackCard({ item }: { item: FeedbackItem }) {
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
-        <div className="bg-muted/50 rounded-md px-3 py-2">
-          <div className="text-muted-foreground mb-1 text-xs font-medium">最近一次收尾的总结</div>
-          {/* Why the agent was there at all — the question a maintainer has to answer before the
-              issue itself means anything. */}
-          <p className="whitespace-pre-wrap">{item.summary}</p>
-        </div>
+        <WrapUp item={item} sameAsPrevious={sameWrapUpAsPrevious} />
 
         <p className="whitespace-pre-wrap">{item.sampleDetail}</p>
 
@@ -289,8 +367,8 @@ export default function FeedbackPage() {
                 <Skeleton className="h-48" />
               ) : items.length ? (
                 <div className="flex flex-col gap-3">
-                  {items.map((item) => (
-                    <FeedbackCard key={item.fingerprint} item={item} />
+                  {items.map((item, index) => (
+                    <FeedbackCard key={item.fingerprint} item={item} sameWrapUpAsPrevious={filedUnderSameWrapUp(items, index)} />
                   ))}
                 </div>
               ) : data?.items.length ? (
