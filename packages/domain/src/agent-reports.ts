@@ -89,9 +89,18 @@ export interface AgentReportWriteResult {
   issues: { id: string; kind: AgentIssueKind; fingerprint: string; occurrences: number; seenBefore: number }[];
 }
 
-/** The wire speaks lowercase, the enum column speaks uppercase — here and back again. */
-const STORED_KIND: Record<AgentIssueKind, 'UI' | 'OMISSION'> = { ui: 'UI', omission: 'OMISSION' };
-const WIRE_KIND: Record<'UI' | 'OMISSION', AgentIssueKind> = { UI: 'ui', OMISSION: 'omission' };
+/**
+ * The wire speaks lowercase, the enum column speaks uppercase — here and back again.
+ *
+ * Exported because the mapping is a fact about the *columns* (`UI`/`OPEN` in Postgres, `'ui'`/`'open'`
+ * on the wire) rather than about either read: the API's organization-scoped read of the same rows
+ * (see `apps/api/src/modules/organizations/organizations.service.ts`'s `listAgentFeedback`) has to
+ * spell a group the way the MCP tool spells it, and a second copy of these three tables is a spelling
+ * that gets corrected in one of them. The module's own claim — that this is where the mapping happens
+ * and nowhere else — is what exporting them keeps true.
+ */
+export const STORED_KIND: Record<AgentIssueKind, 'UI' | 'OMISSION'> = { ui: 'UI', omission: 'OMISSION' };
+export const WIRE_KIND: Record<'UI' | 'OMISSION', AgentIssueKind> = { UI: 'ui', OMISSION: 'omission' };
 
 /** The same disagreement on `status`, written out for both directions. */
 const STORED_STATUS: Record<AgentIssueStatusValue, 'OPEN' | 'FIXED' | 'WONTFIX'> = {
@@ -99,7 +108,7 @@ const STORED_STATUS: Record<AgentIssueStatusValue, 'OPEN' | 'FIXED' | 'WONTFIX'>
   fixed: 'FIXED',
   wontfix: 'WONTFIX',
 };
-const WIRE_STATUS: Record<'OPEN' | 'FIXED' | 'WONTFIX', AgentIssueStatusValue> = {
+export const WIRE_STATUS: Record<'OPEN' | 'FIXED' | 'WONTFIX', AgentIssueStatusValue> = {
   OPEN: 'open',
   FIXED: 'fixed',
   WONTFIX: 'wontfix',
@@ -433,20 +442,53 @@ interface GroupedReport {
   counts: Record<AgentIssueStatusValue, number>;
 }
 
+/** What one row has to carry for the grouping to collapse it. */
+export interface CollapsibleIssueRow {
+  /** The issue's identity: every row sharing it is one thing to fix, hit N times. */
+  fingerprint: string;
+  /** As stored — the counters are keyed by the wire's spelling of it. */
+  status: 'OPEN' | 'FIXED' | 'WONTFIX';
+  /** Sightings this single row already collapsed when it was written. */
+  occurrences: number;
+  /** What decides which row becomes the group's sample: the newest one wins. */
+  createdAt: Date;
+}
+
+/** One fingerprint collapsed, plus the line the caller asked to have built out of it. */
+export interface CollapsedGroup<TRow, TItem> {
+  /** The newest row of the group — the one `item` was built from. */
+  sample: TRow;
+  occurrences: number;
+  counts: Record<AgentIssueStatusValue, number>;
+  item: TItem;
+}
+
 /**
  * Collapse rows into one line per fingerprint.
  *
  * Rows must arrive oldest first. The newest row of a group supplies the sample — its words, its
- * organization, its project, its report's wrap-up, its evidence, its clock — while the counters describe
- * every row the group has ever had, which is what makes a recurrence visible rather than a reopening:
- * two fixed sightings and one new open one read as "已修 2 / 又有 1", not as a group that went back to
- * open.
+ * organization, its project, its report's wrap-up, its evidence, its clock — while the counters
+ * describe every row the group has ever had, which is what makes a recurrence visible rather than a
+ * reopening: two fixed sightings and one new open one read as "已修 2 / 又有 1", not as a group that
+ * went back to open.
+ *
+ * Shared by both readers of these rows rather than written twice. They agree on what one group *is*
+ * — which row becomes the sample, how `occurrences` and the per-status counters add up — and differ
+ * only in the columns they project (this file's read names the organization a group was last seen
+ * in; the API's organization-scoped read carries the status and triage's note). A rule copied into
+ * two places is a rule that gets updated in one of them, and "同一个问题被报了几次" is exactly the
+ * number nobody would notice going wrong.
+ *
+ * Rows, not issues: the write path's `collapseByFingerprint` below folds the issues of one call
+ * before they are ever written, and the two are different operations on different input. Both keys
+ * are the fingerprint, which is the point of the fingerprint — but this one takes stored rows and
+ * answers what triage reads.
  */
-function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
-  const byFingerprint = new Map<
-    string,
-    { sample: IssueRow; occurrences: number; counts: Record<AgentIssueStatusValue, number> }
-  >();
+export function collapseRowsByFingerprint<TRow extends CollapsibleIssueRow, TItem>(
+  rows: readonly TRow[],
+  toItem: (sample: TRow, occurrences: number, counts: Record<AgentIssueStatusValue, number>) => TItem,
+): CollapsedGroup<TRow, TItem>[] {
+  const byFingerprint = new Map<string, { sample: TRow; occurrences: number; counts: Record<AgentIssueStatusValue, number> }>();
   for (const row of rows) {
     const group = byFingerprint.get(row.fingerprint) ?? {
       sample: row,
@@ -459,35 +501,43 @@ function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
     byFingerprint.set(row.fingerprint, group);
   }
 
-  return [...byFingerprint.values()].map((group) => {
-    const { sample, occurrences, counts } = group;
-    return {
-      counts,
-      item: {
-        fingerprint: sample.fingerprint,
-        kind: WIRE_KIND[sample.kind],
-        tool: sample.tool,
-        errorCode: sample.errorCode,
-        title: sample.title,
-        screen: sample.screen,
-        organizationId: sample.organizationId,
-        projectId: sample.projectId,
-        // From the sample's own report, so the wrap-up on the line is the one that belongs to the
-        // words and the evidence beside it — a session's second sighting should not be explained by
-        // the summary of its first.
-        summary: sample.report.summary,
-        reportId: sample.report.id,
-        sessionId: sample.report.sessionId,
-        occurrences,
-        openCount: counts.open,
-        fixedCount: counts.fixed,
-        lastSeenAt: sample.createdAt,
-        sampleDetail: sample.detail,
-        evidenceInput: sample.evidenceInput,
-        evidenceReturn: sample.evidenceReturn,
-      },
-    };
-  });
+  return [...byFingerprint.values()].map(({ sample, occurrences, counts }) => ({
+    sample,
+    occurrences,
+    counts,
+    item: toItem(sample, occurrences, counts),
+  }));
+}
+
+/**
+ * The platform-wide read's line for one group: the fields `AgentReportListItem` carries, taken from
+ * the sample the shared grouping picked. Which row that is, and what the counters mean, is
+ * `collapseRowsByFingerprint`'s to say — this function only projects the columns triage reads.
+ */
+function collapseRows(rows: readonly IssueRow[]): GroupedReport[] {
+  return collapseRowsByFingerprint(rows, (sample, occurrences, counts) => ({
+    fingerprint: sample.fingerprint,
+    kind: WIRE_KIND[sample.kind],
+    tool: sample.tool,
+    errorCode: sample.errorCode,
+    title: sample.title,
+    screen: sample.screen,
+    organizationId: sample.organizationId,
+    projectId: sample.projectId,
+    // From the sample's own report, so the wrap-up on the line is the one that belongs to the
+    // words and the evidence beside it — a session's second sighting should not be explained by
+    // the summary of its first.
+    summary: sample.report.summary,
+    reportId: sample.report.id,
+    sessionId: sample.report.sessionId,
+    occurrences,
+    openCount: counts.open,
+    fixedCount: counts.fixed,
+    lastSeenAt: sample.createdAt,
+    sampleDetail: sample.detail,
+    evidenceInput: sample.evidenceInput,
+    evidenceReturn: sample.evidenceReturn,
+  }));
 }
 
 /**

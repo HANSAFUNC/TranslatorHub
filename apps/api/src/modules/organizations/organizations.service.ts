@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ErrorCode, LocaleHubError, Role, type AgentIssueKind, type AgentIssueStatusValue } from '@localehub/contracts';
 import { assertRole, isMemberManagerRole, type ActorContext } from '@localehub/permissions';
+import { STORED_KIND, WIRE_KIND, WIRE_STATUS, collapseRowsByFingerprint, type CollapsedGroup } from '@localehub/domain';
 import type { Prisma } from '@localehub/database';
 import { PrismaService } from '../../common/prisma.service';
 import { AuditService } from '../../common/audit.service';
@@ -44,8 +45,13 @@ export interface AgentFeedbackItem {
   tool: string;
   errorCode: string | null;
   title: string;
-  /** The newest sighting's own words, with that same sighting's evidence behind them. */
-  detail: string;
+  /**
+   * The newest sighting's own words, with that same sighting's evidence behind them.
+   *
+   * Named the way the platform-wide read names it, so a maintainer who has just read a group out of
+   * the MCP tool finds the same fields on the page: same group, same shape, different reach.
+   */
+  sampleDetail: string;
   screen: string | null;
   severity: string | null;
   /** Sightings summed over the group's rows: each row counts the wire issues it collapsed itself. */
@@ -288,86 +294,52 @@ export class OrganizationsService {
 
 /* ------------------------------------------------------------------ agent feedback */
 
-/**
- * The stored enum ⇄ the wire value, for both columns and both directions.
- *
- * A second copy of what `@localehub/domain`'s `agent-reports` module keeps private, because the
- * mapping is a fact about the *columns* (`UI`/`OPEN` in Postgres, `'ui'`/`'open'` in JSON) rather
- * than about either read, and that module's tables are not exported. The wire's lowercase spelling
- * is what this read speaks, so that a group looks the same here as it does in the MCP tool.
- */
-const STORED_KIND: Record<AgentIssueKind, 'UI' | 'OMISSION'> = { ui: 'UI', omission: 'OMISSION' };
-const WIRE_KIND: Record<'UI' | 'OMISSION', AgentIssueKind> = { UI: 'ui', OMISSION: 'omission' };
-const WIRE_STATUS: Record<'OPEN' | 'FIXED' | 'WONTFIX', AgentIssueStatusValue> = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  WONTFIX: 'wontfix',
-};
-
 /** The rows this read joins in: the issue, plus the wrap-up of the report that carried it. */
 type FeedbackRow = Prisma.AgentReportIssueGetPayload<{
   include: { report: { select: { id: true; summary: true; sessionId: true } } };
 }>;
 
-/** A group while it is being built: the line the caller reads, plus the counters it is summed from. */
-interface FeedbackGroup {
-  /** `lastSeenAt` is a `Date` here and an ISO string in `AgentFeedbackItem`, so the sort below
-   *  compares clocks rather than formatted text. */
-  item: Omit<AgentFeedbackItem, 'lastSeenAt'> & { lastSeenAt: Date };
-  counts: Record<AgentIssueStatusValue, number>;
-}
+/**
+ * The item before its clock is formatted.
+ *
+ * `lastSeenAt` is a `Date` at this stage and an ISO string in `AgentFeedbackItem`, so the sort in
+ * `listAgentFeedback` compares clocks rather than formatted text; the method formats it last.
+ */
+type FeedbackGroupItem = Omit<AgentFeedbackItem, 'lastSeenAt'> & { lastSeenAt: Date };
 
 /**
- * Collapse rows into one line per fingerprint — the same grouping the platform-side read does, on
- * one organization's rows.
+ * The organization's line for one group: the columns `AgentFeedbackItem` carries, taken from the
+ * sample the shared grouping picked.
  *
- * Rows must arrive oldest first: the newest row of a group supplies the sample (its words, its
- * evidence, its status, its report's wrap-up, its clock), while the counters describe every row the
- * group has ever had. That is what makes a recurrence visible rather than invisible — two fixed
- * sightings and one new open one read as "已修 2 / 又有 1", not as a group that quietly went back
- * to open.
+ * The grouping itself — which row becomes the sample, how `occurrences` and the per-status counters
+ * add up — is `collapseRowsByFingerprint`'s, imported from the domain module the MCP tool reads
+ * through, and not a second implementation of it here: the page and the tool have to agree on what
+ * one group is, and two copies of that rule is one copy that gets updated. The enum spelling is
+ * imported for the same reason, so this read speaks the wire's lowercase `ui`/`open` exactly as the
+ * tool does.
  */
-function collapseFeedbackRows(rows: readonly FeedbackRow[]): FeedbackGroup[] {
-  const byFingerprint = new Map<
-    string,
-    { sample: FeedbackRow; occurrences: number; counts: Record<AgentIssueStatusValue, number> }
-  >();
-  for (const row of rows) {
-    const group = byFingerprint.get(row.fingerprint) ?? {
-      sample: row,
-      occurrences: 0,
-      counts: { open: 0, fixed: 0, wontfix: 0 },
-    };
-    group.sample = row;
-    group.occurrences += row.occurrences;
-    group.counts[WIRE_STATUS[row.status]] += 1;
-    byFingerprint.set(row.fingerprint, group);
-  }
-
-  return [...byFingerprint.values()].map(({ sample, occurrences, counts }) => ({
-    counts,
-    item: {
-      fingerprint: sample.fingerprint,
-      kind: WIRE_KIND[sample.kind],
-      status: WIRE_STATUS[sample.status],
-      tool: sample.tool,
-      errorCode: sample.errorCode,
-      title: sample.title,
-      detail: sample.detail,
-      screen: sample.screen,
-      severity: sample.severity,
-      occurrences,
-      openCount: counts.open,
-      fixedCount: counts.fixed,
-      lastSeenAt: sample.createdAt,
-      // From the sample's own report, so the wrap-up beside the words is the one that belongs to
-      // them: a session's second sighting should not be explained by its first summary.
-      summary: sample.report.summary,
-      reportId: sample.report.id,
-      sessionId: sample.report.sessionId,
-      evidenceInput: sample.evidenceInput,
-      evidenceReturn: sample.evidenceReturn,
-      resolvedNote: sample.resolvedNote,
-    },
+function collapseFeedbackRows(rows: readonly FeedbackRow[]): CollapsedGroup<FeedbackRow, FeedbackGroupItem>[] {
+  return collapseRowsByFingerprint(rows, (sample, occurrences, counts) => ({
+    fingerprint: sample.fingerprint,
+    kind: WIRE_KIND[sample.kind],
+    status: WIRE_STATUS[sample.status],
+    tool: sample.tool,
+    errorCode: sample.errorCode,
+    title: sample.title,
+    sampleDetail: sample.detail,
+    screen: sample.screen,
+    severity: sample.severity,
+    occurrences,
+    openCount: counts.open,
+    fixedCount: counts.fixed,
+    lastSeenAt: sample.createdAt,
+    // From the sample's own report, so the wrap-up beside the words is the one that belongs to
+    // them: a session's second sighting should not be explained by its first summary.
+    summary: sample.report.summary,
+    reportId: sample.report.id,
+    sessionId: sample.report.sessionId,
+    evidenceInput: sample.evidenceInput,
+    evidenceReturn: sample.evidenceReturn,
+    resolvedNote: sample.resolvedNote,
   }));
 }

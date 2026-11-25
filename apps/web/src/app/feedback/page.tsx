@@ -45,7 +45,11 @@ interface FeedbackItem {
   tool: string;
   errorCode: string | null;
   title: string;
-  detail: string;
+  /**
+   * The newest sighting's own words — named the way the MCP tool's read names it, so the page and
+   * the maintenance tool hand a reader the same fields.
+   */
+  sampleDetail: string;
   screen: string | null;
   severity: string | null;
   occurrences: number;
@@ -157,7 +161,7 @@ function FeedbackCard({ item }: { item: FeedbackItem }) {
           <p className="whitespace-pre-wrap">{item.summary}</p>
         </div>
 
-        <p className="whitespace-pre-wrap">{item.detail}</p>
+        <p className="whitespace-pre-wrap">{item.sampleDetail}</p>
 
         {item.resolvedNote ? (
           <div className="rounded-md border px-3 py-2">
@@ -208,7 +212,7 @@ export default function FeedbackPage() {
   const items = useMemo(() => {
     const all = data?.items ?? [];
     if (!keyword) return all;
-    return all.filter((item) => `${item.title}\n${item.detail}`.toLowerCase().includes(keyword));
+    return all.filter((item) => `${item.title}\n${item.sampleDetail}`.toLowerCase().includes(keyword));
   }, [data, keyword]);
 
   const canRead = me ? me.isPlatformAdmin || me.role === 'ORG_OWNER' || me.role === 'ORG_ADMIN' : null;
