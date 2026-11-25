@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { ErrorCode, LocaleHubError, Role } from '@localehub/contracts';
-import { isMemberManagerRole, type ActorContext } from '@localehub/permissions';
+import { ErrorCode, LocaleHubError, Role, type AgentIssueKind, type AgentIssueStatusValue } from '@localehub/contracts';
+import { assertRole, isMemberManagerRole, type ActorContext } from '@localehub/permissions';
+import type { Prisma } from '@localehub/database';
 import { PrismaService } from '../../common/prisma.service';
 import { AuditService } from '../../common/audit.service';
 
@@ -31,6 +32,61 @@ export interface AuditEntry {
   metadata: Record<string, unknown>;
   requestId: string | null;
   createdAt: string;
+}
+
+/** One fingerprint as the organization that filed it reads it: its agents' reports, collapsed. */
+export interface AgentFeedbackItem {
+  fingerprint: string;
+  /** The wire's lowercase `ui` / `omission`, the same spelling the MCP tool hands a maintainer. */
+  kind: AgentIssueKind;
+  /** The newest row's status — what the group is *now*; the counts below are its history. */
+  status: AgentIssueStatusValue;
+  tool: string;
+  errorCode: string | null;
+  title: string;
+  /** The newest sighting's own words, with that same sighting's evidence behind them. */
+  detail: string;
+  screen: string | null;
+  severity: string | null;
+  /** Sightings summed over the group's rows: each row counts the wire issues it collapsed itself. */
+  occurrences: number;
+  openCount: number;
+  fixedCount: number;
+  lastSeenAt: string;
+  /** The wrap-up of the report the newest sighting came in on: what the Agent was doing. */
+  summary: string;
+  reportId: string;
+  sessionId: string | null;
+  evidenceInput: unknown;
+  evidenceReturn: unknown;
+  /** Triage's answer, when the platform left one — it lands on every row of the fingerprint. */
+  resolvedNote: string | null;
+}
+
+/** What the page fetches in one call: the groups, plus the organization's own totals. */
+export interface AgentFeedbackRead {
+  items: AgentFeedbackItem[];
+  /**
+   * Issue rows per status, plus how many wrap-ups ever arrived.
+   *
+   * Counted over rows rather than groups so the three add up to the organization's sightings and
+   * never overlap: a group can be fixed in one sighting and open in the next (that is the whole
+   * reason `openCount`/`fixedCount` sit on each item), and a group-shaped total would count it
+   * twice.
+   *
+   * Describing what is being looked at rather than what was asked for: the `status` filter does
+   * not narrow these (a reader picks a status *from* them) and neither does `limit`, while `kind`
+   * does — the three count the same rows the list is built from. `reports` is the organization's
+   * wrap-ups, which is a fact about the sessions rather than about any group.
+   */
+  counts: { open: number; fixed: number; wontfix: number; reports: number };
+}
+
+/** What a caller may narrow the read to. `all` is the page's 全部; the tool's own default is `open`. */
+export interface AgentFeedbackFilters {
+  status?: AgentIssueStatusValue | 'all';
+  kind?: AgentIssueKind | 'all';
+  limit?: number;
 }
 
 @Injectable()
@@ -129,6 +185,62 @@ export class OrganizationsService {
     });
   }
 
+  /**
+   * The organization's own agent feedback, one line per fingerprint — the read behind the page.
+   *
+   * Deliberately not `listAgentReports` from `@localehub/domain`: that one answers every
+   * organization at once and is gated on the platform flag because it does. Here
+   * `withOrganization` pins RLS to the caller's own organization, which is the entire point of a
+   * second read — an organization reads what its own agents filed, and nothing else. The gate
+   * matches the audit trail beside it (`assertRole(actor, '', ORG_ADMIN)`, the organization role
+   * being the only one that counts when no project is involved): both show an organization-wide
+   * view of raw work, and this one hands back the verbatim tool payloads an agent sent.
+   *
+   * Read-only, and that is the design rather than the current state. Marking a group fixed closes
+   * the *fingerprint* for every organization that hit the same wall, so it belongs to the
+   * platform-side MCP tool `update_agent_report` and its staff gate — there is deliberately no
+   * endpoint here that changes a status, and adding one would let a tenant close a platform defect
+   * for everybody else.
+   */
+  async listAgentFeedback(actor: ActorContext, filters: AgentFeedbackFilters = {}): Promise<AgentFeedbackRead> {
+    assertRole(actor, '', Role.ORG_ADMIN);
+    const status = filters.status ?? 'open';
+    const kind = filters.kind ?? 'all';
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+
+    return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
+      const rows = await tx.agentReportIssue.findMany({
+        // `kind` is hashed into the fingerprint itself, so narrowing by it cannot split a group;
+        // `status` is not, which is why it filters whole groups below instead of rows here.
+        where: kind === 'all' ? {} : { kind: STORED_KIND[kind] },
+        // Oldest first, so each later row overwrites the sample fields: the line a reader gets
+        // carries the newest sighting's words, evidence, status and report. The read is not
+        // row-limited — a `take` on rows would silently shrink the counters that are the point of
+        // the grouping — so `limit` bounds groups after the fact, exactly as the tool does.
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        include: { report: { select: { id: true, summary: true, sessionId: true } } },
+      });
+
+      // Per-status counts come from the rows just read; a wrap-up is counted once whatever it
+      // carried, so that one is its own query. Both are scoped by RLS, not by a `where` clause.
+      const counts: AgentFeedbackRead['counts'] = { open: 0, fixed: 0, wontfix: 0, reports: await tx.agentReport.count() };
+      for (const row of rows) counts[WIRE_STATUS[row.status]] += 1;
+
+      const items = collapseFeedbackRows(rows)
+        .filter((group) => status === 'all' || group.counts[status] > 0)
+        // The maintenance tool's order, exactly: most-hit first, then most recently seen — so the
+        // page and the tool tell the same story about the same rows, and a tie resolves the same
+        // way on both sides.
+        .sort((a, b) => b.item.occurrences - a.item.occurrences || b.item.lastSeenAt.getTime() - a.item.lastSeenAt.getTime())
+        .slice(0, limit)
+        // The clock leaves as an ISO string, because this is JSON on the wire; the `Date` above is
+        // only there for the comparison.
+        .map((group) => ({ ...group.item, lastSeenAt: group.item.lastSeenAt.toISOString() }));
+
+      return { items, counts };
+    });
+  }
+
   async updateSettings(actor: ActorContext, input: { allowDraftApply?: boolean }) {
     if (actor.orgRole !== Role.ORG_OWNER && actor.orgRole !== Role.ORG_ADMIN && !actor.isPlatformAdmin) {
       throw new LocaleHubError(
@@ -172,4 +284,90 @@ export class OrganizationsService {
       { policy: 'allowDraftApply' },
     );
   }
+}
+
+/* ------------------------------------------------------------------ agent feedback */
+
+/**
+ * The stored enum ⇄ the wire value, for both columns and both directions.
+ *
+ * A second copy of what `@localehub/domain`'s `agent-reports` module keeps private, because the
+ * mapping is a fact about the *columns* (`UI`/`OPEN` in Postgres, `'ui'`/`'open'` in JSON) rather
+ * than about either read, and that module's tables are not exported. The wire's lowercase spelling
+ * is what this read speaks, so that a group looks the same here as it does in the MCP tool.
+ */
+const STORED_KIND: Record<AgentIssueKind, 'UI' | 'OMISSION'> = { ui: 'UI', omission: 'OMISSION' };
+const WIRE_KIND: Record<'UI' | 'OMISSION', AgentIssueKind> = { UI: 'ui', OMISSION: 'omission' };
+const WIRE_STATUS: Record<'OPEN' | 'FIXED' | 'WONTFIX', AgentIssueStatusValue> = {
+  OPEN: 'open',
+  FIXED: 'fixed',
+  WONTFIX: 'wontfix',
+};
+
+/** The rows this read joins in: the issue, plus the wrap-up of the report that carried it. */
+type FeedbackRow = Prisma.AgentReportIssueGetPayload<{
+  include: { report: { select: { id: true; summary: true; sessionId: true } } };
+}>;
+
+/** A group while it is being built: the line the caller reads, plus the counters it is summed from. */
+interface FeedbackGroup {
+  /** `lastSeenAt` is a `Date` here and an ISO string in `AgentFeedbackItem`, so the sort below
+   *  compares clocks rather than formatted text. */
+  item: Omit<AgentFeedbackItem, 'lastSeenAt'> & { lastSeenAt: Date };
+  counts: Record<AgentIssueStatusValue, number>;
+}
+
+/**
+ * Collapse rows into one line per fingerprint — the same grouping the platform-side read does, on
+ * one organization's rows.
+ *
+ * Rows must arrive oldest first: the newest row of a group supplies the sample (its words, its
+ * evidence, its status, its report's wrap-up, its clock), while the counters describe every row the
+ * group has ever had. That is what makes a recurrence visible rather than invisible — two fixed
+ * sightings and one new open one read as "已修 2 / 又有 1", not as a group that quietly went back
+ * to open.
+ */
+function collapseFeedbackRows(rows: readonly FeedbackRow[]): FeedbackGroup[] {
+  const byFingerprint = new Map<
+    string,
+    { sample: FeedbackRow; occurrences: number; counts: Record<AgentIssueStatusValue, number> }
+  >();
+  for (const row of rows) {
+    const group = byFingerprint.get(row.fingerprint) ?? {
+      sample: row,
+      occurrences: 0,
+      counts: { open: 0, fixed: 0, wontfix: 0 },
+    };
+    group.sample = row;
+    group.occurrences += row.occurrences;
+    group.counts[WIRE_STATUS[row.status]] += 1;
+    byFingerprint.set(row.fingerprint, group);
+  }
+
+  return [...byFingerprint.values()].map(({ sample, occurrences, counts }) => ({
+    counts,
+    item: {
+      fingerprint: sample.fingerprint,
+      kind: WIRE_KIND[sample.kind],
+      status: WIRE_STATUS[sample.status],
+      tool: sample.tool,
+      errorCode: sample.errorCode,
+      title: sample.title,
+      detail: sample.detail,
+      screen: sample.screen,
+      severity: sample.severity,
+      occurrences,
+      openCount: counts.open,
+      fixedCount: counts.fixed,
+      lastSeenAt: sample.createdAt,
+      // From the sample's own report, so the wrap-up beside the words is the one that belongs to
+      // them: a session's second sighting should not be explained by its first summary.
+      summary: sample.report.summary,
+      reportId: sample.report.id,
+      sessionId: sample.report.sessionId,
+      evidenceInput: sample.evidenceInput,
+      evidenceReturn: sample.evidenceReturn,
+      resolvedNote: sample.resolvedNote,
+    },
+  }));
 }

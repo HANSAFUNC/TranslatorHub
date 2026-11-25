@@ -22,6 +22,15 @@ const auditQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 
+const agentFeedbackQuerySchema = z.object({
+  /** Which state of the queue to show. `all` is the page's 全部; the default is `open`. */
+  status: z.enum(['open', 'fixed', 'wontfix', 'all']).optional(),
+  /** Where the friction was: a screen the platform drew wrong, or something it never provided. */
+  kind: z.enum(['ui', 'omission', 'all']).optional(),
+  /** Groups, not rows — the read groups whole fingerprints and cuts the ordered list. */
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+
 @Controller('organization')
 export class OrganizationsController {
   constructor(private readonly organizations: OrganizationsService) {}
@@ -36,6 +45,20 @@ export class OrganizationsController {
   async audit(@Actor() actor: ActorContext, @Query() query: Record<string, string | undefined>) {
     const parsed = auditQuerySchema.parse(query);
     return this.organizations.listAudit(actor, parsed);
+  }
+
+  /**
+   * The organization's own agent feedback, read-only.
+   *
+   * The page beside the audit trail reads this. There is no write here and there will not be one:
+   * marking a group fixed closes the fingerprint for every organization that hit the same wall, so
+   * triage lives in the platform-side MCP tool `update_agent_report` (see the service method).
+   */
+  @ApiAuth({ role: 'ORG_ADMIN', note: 'service 内校验：仅组织所有者 / 管理员' })
+  @Get('agent-feedback')
+  async agentFeedback(@Actor() actor: ActorContext, @Query() query: Record<string, string | undefined>) {
+    const parsed = agentFeedbackQuerySchema.parse(query);
+    return this.organizations.listAgentFeedback(actor, parsed);
   }
 
   @ApiAuth({ role: 'ORG_ADMIN', note: 'service 内校验：仅组织所有者 / 管理员' })
