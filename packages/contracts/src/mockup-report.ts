@@ -625,7 +625,7 @@ export function analyzeDocument(input: {
   // button drawn in the project's colours nowhere — none of which changes a single number the report
   // already printed, and all of which is written down in the markup.
   const layout: LayoutIssue[] = [];
-  for (const elements of pages) layout.push(...layoutIssues(elements));
+  for (const elements of pages) layout.push(...layoutIssues(elements, input.frame));
 
   const contrast = layout.find((issue) => issue.code === 'LOW_CONTRAST');
   if (contrast) {

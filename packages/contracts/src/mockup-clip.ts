@@ -180,8 +180,15 @@ function refusal(
   if (!PICTURE_ELEMENTS.has(element.tag)) {
     return '标记要写在**那块图自己**身上（`<img>` / `<image>` / `<svg>`）：收口的容器和别的东西身上都不算';
   }
-  if (!element.box || !element.frameBox) {
+  if (!element.box) {
     return '这块图没有自己的盒子：把 `left/top/width/height` 写在它自己的 `style` 上（四个数都要 px）';
+  }
+  if (!element.frameBox) {
+    return (
+      '它画在哪里算不出来：上面有一层是定位的（`position` 不是 `static`），但这一层自己没有能读出 px 的 ' +
+      '`left/top`（百分比、`right`/`bottom` 定位、或是从别的规则继承来的值都算）——平台不知道那一层把内容挪到了哪儿。' +
+      '给那一层写上 px 的 `left/top`（哪怕它是 `position:relative` 只当容器），或把这块图挪到有盒子的那一层里'
+    );
   }
   // The four numbers have to be on the element itself. A box that comes from a class rule is shared
   // with every other element that class names, and the fit leaves a *declaration block* out — so an

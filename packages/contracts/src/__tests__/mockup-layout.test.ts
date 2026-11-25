@@ -135,7 +135,7 @@ describe('text overlap', () => {
       readLayout(
         page(
           `<span style="${box(10, 10, 100, 20, 'color:#111;')}">结业考试</span>` +
-            `<span style="${box(60, 14, 100, 20, 'color:#111;')}">课程进度</span>`,
+            `<span style="${box(40, 14, 100, 20, 'color:#111;')}">课程进度</span>`,
         ),
       ),
     );
@@ -267,7 +267,9 @@ describe('reading a page the way a browser reads it', () => {
   });
 
   it('counts every overlapping pair but keeps only the three worst', () => {
-    const rows = Array.from({ length: 40 }, (_, at) => `<span style="${box(at, 0, 200, 20, 'color:#111;')}">第${at}块</span>`).join('');
+    // All forty in one place, so every pair really does collide — the count is what the finding is
+    // about, and the samples are only ever the three worst.
+    const rows = Array.from({ length: 40 }, (_, at) => `<span style="${box(10, 10, 200, 20, 'color:#111;')}">第${at}块文字</span>`).join('');
     const issue = layoutIssues(readLayout(page(rows))).find((entry) => entry.code === 'TEXT_OVERLAP')!;
     expect(issue.count).toBe((40 * 39) / 2);
     expect(issue.samples).toHaveLength(3);
@@ -282,5 +284,84 @@ describe('reading a page the way a browser reads it', () => {
         `<div style="${box(at % 390, at % 844, 100, 20, 'color:#ffffff;background-color:#ffffff;')}">第 ${at} 行</div>`,
     ).join('');
     expect(layoutIssues(readLayout(page(rows)))).toEqual([]);
+  });
+});
+
+/**
+ * The four shapes a real Agent reported, each now a test.
+ *
+ * All four came in through the platform's own feedback loop (STATUS §1.86) against the first version of
+ * these checks, and each is a way the check was wrong about a page that was written correctly.
+ */
+describe('what a reported page taught the two checks', () => {
+  it('does not call a left-aligned title and a right-aligned value an overlap', () => {
+    // 一行「标题（左对齐、盒宽 240）+ 值（右对齐、盒宽 337）」：两个盒子几何上完全重叠，文字却各站一边。
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<span style="${box(0, 0, 240, 20, 'color:#111;')}">手机号</span>` +
+            `<span style="${box(0, 0, 337, 20, 'color:#111;text-align:right;')}">138****8888</span>`,
+        ),
+      ),
+    );
+    expect(issues).toEqual([]);
+  });
+
+  it('still reports two pieces of text written into the same place', () => {
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<span style="${box(0, 0, 240, 20, 'color:#111;')}">手机号加注</span>` +
+            `<span style="${box(6, 2, 240, 20, 'color:#111;')}">138****8888</span>`,
+        ),
+      ),
+    );
+    expect(issues.map((issue) => issue.code)).toContain('TEXT_OVERLAP');
+  });
+
+  it('finds the background when it is a sibling painted before the words', () => {
+    // 底色画成兄弟节点（DOM 顺序在前）：白字压在深色面板上是对的，只有面板是白的才是错的。
+    const onDark = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 200, 40, 'background-color:#111111;')}"></div>` +
+            `<span style="${box(0, 12, 200, 20, 'color:#ffffff;')}">白字在深色面板上</span>`,
+        ),
+      ),
+    );
+    expect(onDark).toEqual([]);
+    const onWhite = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 200, 40, 'background-color:#ffffff;')}"></div>` +
+            `<span style="${box(0, 12, 200, 20, 'color:#ffffff;')}">白字在白面板上</span>`,
+        ),
+      ),
+    );
+    expect(onWhite.map((issue) => issue.code)).toContain('LOW_CONTRAST');
+  });
+
+  it('does not compare one whole-screen layer against the next', () => {
+    // 一页里放了同一屏的四个状态（每层都占满画框、叠在同一处）：层与层之间的重逢不是「两块字叠着」。
+    const layer = (at: number) =>
+      `<div style="${box(0, 0, 390, 844, `background-color:#fff;`)}">` +
+      `<span style="${box(24, 120, 180, 24, 'color:#101828;')}">第 ${at} 个状态</span></div>`;
+    const stacked = layoutIssues(readLayout(page(layer(1) + layer(2) + layer(3) + layer(4))), {
+      width: 390,
+      height: 844,
+    });
+    expect(stacked).toEqual([]);
+    // …but two pieces of text inside one layer still are.
+    const inside = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 390, 844, 'background-color:#fff;')}">` +
+            `<span style="${box(24, 120, 180, 24, 'color:#101828;')}">结业考试</span>` +
+            `<span style="${box(40, 126, 180, 24, 'color:#101828;')}">课程进度</span></div>`,
+        ),
+      ),
+      { width: 390, height: 844 },
+    );
+    expect(inside.map((issue) => issue.code)).toContain('TEXT_OVERLAP');
   });
 });

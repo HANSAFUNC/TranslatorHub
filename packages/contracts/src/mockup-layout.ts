@@ -106,6 +106,17 @@ export interface LayoutElement {
   /** The element's own box, when it states one: all four numbers in px, as it wrote them. */
   box: LayoutBox | null;
   /**
+   * Where this element's box *starts* in the frame's coordinates, or null when that cannot be worked out.
+   *
+   * Kept apart from `box` because the two answer different questions and only one of them needs a size.
+   * A positioned layer that states `left/top` but no width or height still *offsets* everything inside
+   * it — a wrapper around one decoration is exactly that shape — and reading "it has no box" as "its
+   * children have no position" refused a declaration that was correct, with a message blaming the
+   * picture rather than the layer above it. So this already carries the element's own `left/top`, and
+   * `frameBox` pairs it with the size rather than adding the offset a second time.
+   */
+  origin: { left: number; top: number } | null;
+  /**
    * The same box in the frame's coordinates, or null when that cannot be worked out.
    *
    * An element's numbers are relative to its containing block — the nearest ancestor that is
@@ -115,6 +126,10 @@ export interface LayoutElement {
    * frame was judged against the wrong origin.
    */
   frameBox: LayoutBox | null;
+  /** The size its text is drawn at, in px — the browser's own default when the page states none. */
+  fontSize: number;
+  /** Which edge its text starts from: what a box wider than its words says about where they sit. */
+  textAlign: 'left' | 'right' | 'center';
   /** The colour it states for its own text, or null to inherit. */
   color: string | null;
   /** The colour it states for its own background. */
@@ -610,7 +625,10 @@ export function readLayout(html: string): LayoutElement[] {
       text: '',
       deepText: '',
       box: null,
+      origin: null,
       frameBox: null,
+      fontSize: 14,
+      textAlign: 'left',
       color: null,
       background: null,
       backgroundPicture: false,
@@ -660,17 +678,23 @@ export function readLayout(html: string): LayoutElement[] {
     for (const [name, value] of inline.values) {
       (inline.important.has(name) ? important : normal).set(name, value);
     }
-    applyStyle(element, new Map([...normal, ...important]));
-    // Parents come first in this array, so the origin is always known by the time a child needs it.
-    const origin = frameOrigin(element.parent === null ? null : elements[element.parent]!, elements);
+    const resolved = new Map([...normal, ...important]);
+    applyStyle(element, resolved);
+    // Parents come first in this array, so both are always known by the time a child needs them.
+    const base = frameOrigin(element.parent === null ? null : elements[element.parent]!, elements);
+    // A positioned element offsets itself from its containing block; a static one ignores left/top and
+    // sits where the flow put it, which this reader cannot know — it takes the containing block's
+    // origin and says so in the checks that care (see `paintedBox`).
+    const offset = element.positioned
+      ? { left: offsetOr(resolved.get('left')), top: offsetOr(resolved.get('top')) }
+      : { left: 0, top: 0 };
+    element.origin =
+      base === null || offset.left === null || offset.top === null
+        ? null
+        : { left: base.left + offset.left, top: base.top + offset.top };
     element.frameBox =
-      element.box && origin
-        ? {
-            left: origin.left + element.box.left,
-            top: origin.top + element.box.top,
-            width: element.box.width,
-            height: element.box.height,
-          }
+      element.box && element.origin
+        ? { left: element.origin.left, top: element.origin.top, width: element.box.width, height: element.box.height }
         : null;
     // Hiddenness inherits: a span inside a `display:none` card is painted nowhere, and neither check
     // may report on it. Parents always come first in this array, so one pass settles it.
@@ -680,11 +704,12 @@ export function readLayout(html: string): LayoutElement[] {
 }
 
 /**
- * Where a positioned element's own coordinates start from.
+ * Where a positioned element's coordinates start from: its nearest positioned ancestor's origin.
  *
- * The nearest positioned ancestor, if it states a box of its own; the frame itself when nothing above
- * is positioned. Null when that ancestor states no box: then where this element lands is not something
- * this reader can say, and a check that guessed would be a finding about the checker.
+ * The ancestor's own `origin` already carries its offset, so a layer that states `left/top` and no
+ * size — a wrapper around one decoration, which is the ordinary shape — still places what is inside it
+ * correctly. Only an ancestor whose offset this reader cannot read (a percentage, a `right:`-anchored
+ * layer) leaves the origin unknown, and then it is null rather than a guess.
  */
 function frameOrigin(
   element: LayoutElement | null,
@@ -692,12 +717,23 @@ function frameOrigin(
 ): { left: number; top: number } | null {
   let current = element;
   while (current) {
-    if (current.positioned) {
-      return current.frameBox ? { left: current.frameBox.left, top: current.frameBox.top } : null;
-    }
+    if (current.positioned) return current.origin;
     current = current.parent === null ? null : elements[current.parent]!;
   }
   return { left: 0, top: 0 };
+}
+
+/**
+ * An offset this reader can actually read: nothing declared means none, a px value means that number,
+ * and anything else — a percentage, an `em`, a `calc()` — means the position is unknown.
+ *
+ * The distinction is the whole safety of the clip path: assuming 0 for `left:50%` would place the
+ * picture somewhere the browser never puts it, and the visible rect the platform then verifies would be
+ * a rect for a page that does not exist.
+ */
+function offsetOr(value: string | undefined): number | null {
+  if (value === undefined) return 0;
+  return PX.test(value) ? Number.parseFloat(value) : null;
 }
 
 /** A rule that asks for generated text: a string, a counter, an attribute — anything but "nothing". */
@@ -718,6 +754,10 @@ function applyStyle(element: LayoutElement, style: Map<string, string>): void {
   const opacity = style.get('opacity');
   const position = style.get('position');
   element.positioned = position !== undefined && position !== 'static';
+  const fontSize = style.get('font-size');
+  if (fontSize !== undefined && PX.test(fontSize)) element.fontSize = Number.parseFloat(fontSize);
+  const align = style.get('text-align');
+  element.textAlign = align === 'right' || align === 'center' ? align : 'left';
   // The `hidden` attribute is the same statement as `display:none`, written in the markup.
   element.hidden =
     element.attributes.hidden !== undefined ||
@@ -753,22 +793,45 @@ function inheritedColour(element: LayoutElement, byIndex: (index: number) => Lay
   return null; // the browser default, black — stated here so the caller of this function sees why
 }
 
-/** What is painted behind the element's text: a colour, or a picture the platform cannot read. */
-function backgroundBehind(
+/** True when the outer box covers all but a sliver of the inner one. */
+function covers(outer: LayoutBox, inner: LayoutBox): boolean {
+  const width = Math.min(outer.left + outer.width, inner.left + inner.width) - Math.max(outer.left, inner.left);
+  const height = Math.min(outer.top + outer.height, inner.top + inner.height) - Math.max(outer.top, inner.top);
+  if (width <= 0 || height <= 0) return false;
+  return (width * height) / (inner.width * inner.height) >= 0.95;
+}
+
+/**
+ * What is painted behind this box, read as a paint order rather than as a family tree.
+ *
+ * The first version only climbed the ancestors, and a page that draws the background as a *sibling* —
+ * a rounded panel, then the words on top of it, which is how half the cards in the world are written —
+ * was told its white text sat on white. Paint order is what the question is actually about: everything
+ * that comes before the text in document order, plus the element's own background, is behind it.
+ *
+ * `z-index` is not modelled, so a page that stacks with it is read in document order. That is a ceiling
+ * this reader states rather than guesses at, and it errs the way the caller would expect: what they
+ * wrote first is what they meant to be underneath.
+ */
+function layerBehind(
   element: LayoutElement,
-  byIndex: (index: number) => LayoutElement | undefined,
+  box: LayoutBox,
+  elements: readonly LayoutElement[],
 ): { kind: 'colour'; value: string } | { kind: 'picture' } | { kind: 'canvas' } {
-  let current: LayoutElement | undefined = element;
-  while (current) {
-    if (current.backgroundPicture) return { kind: 'picture' };
-    if (current.background) return { kind: 'colour', value: current.background };
-    current = current.parent === null ? undefined : byIndex(current.parent);
+  for (let at = element.index; at >= 0; at -= 1) {
+    const other = elements[at]!;
+    if (other.hidden || !other.frameBox) continue;
+    if (!other.background && !other.backgroundPicture && !PICTURE_TAGS.has(other.tag)) continue;
+    if (!covers(other.frameBox, box)) continue;
+    // A picture is a colour the platform cannot read: guessing one would be a finding about the checker.
+    if (other.backgroundPicture || PICTURE_TAGS.has(other.tag)) return { kind: 'picture' };
+    return { kind: 'colour', value: other.background! };
   }
   return { kind: 'canvas' };
 }
 
 /**
- * Where the element's text is painted: its own box, or the nearest ancestor that states one.
+ * Where the element's text is painted: its own frame box, or the nearest ancestor's.
  *
  * A bare `<span style="color:#fff">` inside a positioned card has no box of its own — that is the
  * ordinary shape of a page that positions its containers and leaves the words inside them to flow.
@@ -784,27 +847,6 @@ function paintedBox(element: LayoutElement, elements: readonly LayoutElement[]):
   return null;
 }
 
-/** The pictures on the page that are painted at all, collected once rather than found per text box. */
-function picturesIn(elements: readonly LayoutElement[]): LayoutElement[] {
-  return elements.filter(
-    (element) => !element.hidden && element.frameBox && (PICTURE_TAGS.has(element.tag) || element.backgroundPicture),
-  );
-}
-
-/** True when one of these pictures covers the whole of the box. */
-function pictureOver(box: LayoutBox, element: LayoutElement, pictures: readonly LayoutElement[]): boolean {
-  for (const other of pictures) {
-    if (other.index === element.index || !other.frameBox) continue;
-    const width =
-      Math.min(box.left + box.width, other.frameBox.left + other.frameBox.width) - Math.max(box.left, other.frameBox.left);
-    const height =
-      Math.min(box.top + box.height, other.frameBox.top + other.frameBox.height) - Math.max(box.top, other.frameBox.top);
-    if (width <= 0 || height <= 0) continue;
-    if ((width * height) / (box.width * box.height) >= 0.95) return true;
-  }
-  return false;
-}
-
 /** A short, recognisable name for a place on the page: its words, or its tag. */
 function name(text: string, element: LayoutElement): string {
   const words = text.length > 14 ? `${text.slice(0, 14)}…` : text;
@@ -813,7 +855,6 @@ function name(text: string, element: LayoutElement): string {
 
 function contrastIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
   const byIndex = (index: number): LayoutElement | undefined => elements[index];
-  const pictures = picturesIn(elements);
   const hits: { label: string; ratio: number }[] = [];
   for (const element of elements) {
     if (element.hidden || !element.text) continue;
@@ -821,9 +862,8 @@ function contrastIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
     // lands is not something this path can say — and `FLOW_LAYOUT` is already telling the caller that.
     const box = paintedBox(element, elements);
     if (!box) continue;
-    const behind = backgroundBehind(element, byIndex);
+    const behind = layerBehind(element, box, elements);
     if (behind.kind === 'picture') continue;
-    if (pictureOver(box, element, pictures)) continue;
     const foreground = inheritedColour(element, byIndex) ?? '#000000';
     const background = behind.kind === 'colour' ? behind.value : '#ffffff';
     const ratio = contrastRatio(foreground, background);
@@ -844,10 +884,83 @@ function contrastIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
   ];
 }
 
-function overlapIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
+/**
+ * Roughly how wide the words are, which is the one thing a box says nothing about.
+ *
+ * The check used to compare boxes, and a row written the ordinary way — a title against its left edge,
+ * a value against its right, both boxes as wide as the row — is two boxes in the same place with a
+ * hundred pixels of nothing between the words. A page reported six of those as "两段文字叠在一起",
+ * which is how a check stops being believed. Estimates are what this path has instead of a layout
+ * engine: CJK around one em per character, Latin around half, and the estimate is only ever used to
+ * decide *whether to look*, never printed as a measurement. `font-size` is what the page states, and
+ * the browser's own 14px when it states none.
+ */
+function estimatedTextWidth(text: string, fontSize: number): number {
+  let width = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code > 0x2e80) width += 1;
+    else if (character === ' ') width += 0.3;
+    else if (code >= 0x30 && code <= 0x39) width += 0.55;
+    else width += 0.5;
+  }
+  return width * fontSize;
+}
+
+/** Where the words sit inside their box, given the edge they are aligned to. */
+function textRect(element: LayoutElement, box: LayoutBox): LayoutBox {
+  const width = Math.min(box.width, estimatedTextWidth(element.text, element.fontSize));
+  const left =
+    element.textAlign === 'right'
+      ? box.left + box.width - width
+      : element.textAlign === 'center'
+        ? box.left + (box.width - width) / 2
+        : box.left;
+  return { left, top: box.top, width, height: box.height };
+}
+
+/**
+ * Which whole-screen layer an element is drawn in, or null when the page has no such layers.
+ *
+ * Some pages carry several states of one screen in a single document: four layers, each the size of the
+ * frame, stacked at the same origin. Every row of one sits on top of the row below it in the next, so a
+ * state board came back with ninety-five overlaps — all of them true about the boxes and none of them
+ * about the picture the reader sees, because only one layer is meant to be looked at. Two elements in
+ * different layers are therefore not compared; two inside one layer still are.
+ */
+function layerOf(
+  element: LayoutElement,
+  elements: readonly LayoutElement[],
+  frame: { width: number; height: number },
+): number | null {
+  let current: LayoutElement | null = element;
+  while (current) {
+    if (
+      current.positioned &&
+      current.frameBox &&
+      current.frameBox.width >= frame.width - 1 &&
+      current.frameBox.height >= frame.height - 1
+    ) {
+      return current.index;
+    }
+    current = current.parent === null ? null : elements[current.parent]!;
+  }
+  return null;
+}
+
+function overlapIssues(
+  elements: readonly LayoutElement[],
+  frame?: { width: number; height: number },
+): LayoutIssue[] {
   // Only elements that paint their own words. A container whose text lives in its children is not a
   // box of text, and every child would otherwise be reported against it.
-  const boxes = elements.filter((element) => element.frameBox && element.text && !element.hidden && !element.zIndex);
+  const boxes = elements
+    .filter((element) => element.frameBox && element.text && !element.hidden && !element.zIndex)
+    .map((element) => ({
+      element,
+      rect: textRect(element, element.frameBox!),
+      layer: frame ? layerOf(element, elements, frame) : null,
+    }));
   // Every pair is counted, but only the three worst are kept: a page of 12000 boxes has hundreds of
   // thousands of overlapping pairs, and the record for each one is a string nobody will ever read.
   // The whole page is one caller's upload, and the count is what the finding is about.
@@ -857,9 +970,10 @@ function overlapIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
     for (let j = i + 1; j < boxes.length; j += 1) {
       const a = boxes[i]!;
       const b = boxes[j]!;
-      const first = a.frameBox!;
-      const second = b.frameBox!;
-      if (isAncestor(a, b, elements) || isAncestor(b, a, elements)) continue;
+      if (a.layer !== null && b.layer !== null && a.layer !== b.layer) continue;
+      if (isAncestor(a.element, b.element, elements) || isAncestor(b.element, a.element, elements)) continue;
+      const first = a.rect;
+      const second = b.rect;
       const width = Math.min(first.left + first.width, second.left + second.width) - Math.max(first.left, second.left);
       const height = Math.min(first.top + first.height, second.top + second.height) - Math.max(first.top, second.top);
       // A shared edge or a rounding error is not an overlap; something a reader would see is.
@@ -868,7 +982,7 @@ function overlapIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
       if (share < 0.25) continue;
       count += 1;
       if (best.length < 3 || share > best[best.length - 1]!.share) {
-        best.push({ label: `${name(a.text, a)} 压在 ${name(b.text, b)} 上`, share });
+        best.push({ label: `${name(a.element.text, a.element)} 压在 ${name(b.element.text, b.element)} 上`, share });
         best.sort((left, right) => right.share - left.share);
         if (best.length > 3) best.pop();
       }
@@ -898,11 +1012,14 @@ function isAncestor(maybe: LayoutElement, element: LayoutElement, elements: read
  * as what is behind it, and two pieces of text in one place. Both are statements about what the page
  * itself declares — which is the only thing this path can see, and exactly what the reader sees.
  */
-export function layoutIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
+export function layoutIssues(
+  elements: readonly LayoutElement[],
+  frame?: { width: number; height: number },
+): LayoutIssue[] {
   // Both checks compare boxes in pairs, and an upload is a stranger's page: past this many elements
   // the page is not a screen any more (a dense one is a few hundred) and the work is unbounded — the
   // upload runs inside a transaction that expires after five seconds, and the report is recomputed on
   // every read of the screen. Nothing is reported for such a page rather than something invented.
   if (elements.length > MAX_LAYOUT_ELEMENTS) return [];
-  return [...contrastIssues(elements), ...overlapIssues(elements)];
+  return [...contrastIssues(elements), ...overlapIssues(elements, frame)];
 }

@@ -259,3 +259,32 @@ describe('a clip the platform cannot be talked into', () => {
     expect(allowance.honoured).toBe(0);
   });
 });
+
+/** A positioned layer with no size still places what is inside it — and the refusal has to say which. */
+describe('the layer above the picture', () => {
+  const SCREEN = 'position:relative;left:0px;top:0px;width:390px;height:844px;';
+  const WRAP = 'position:relative;left:0px;top:8px;';
+
+  const CLIPBOX = 'position:absolute;left:0px;top:0px;width:390px;height:230px;overflow:hidden;';
+
+  it('honours a decoration inside a positioned wrapper that states offsets but no size', () => {
+    // The reported shape: a full-screen layer, then a `position:relative` wrapper that only offsets —
+    // it states `left/top` and no size. Reading "no box" as "no position" refused a correct page.
+    const allowance = clip(
+      `<div style="${SCREEN}"><div style="${WRAP}"><div style="${CLIPBOX}">` +
+        `<img data-clipped-by-parent="1" src="${ASSET}" style="${DECOR}"/></div></div></div>`,
+    );
+    expect(allowance.refused).toEqual([]);
+    expect(allowance.honoured).toBe(1);
+  });
+
+  it('names the layer, not the picture, when that layer states an offset it cannot read', () => {
+    const allowance = clip(
+      `<div style="${SCREEN}"><div style="position:relative;left:50%;"><div style="${CLIPBOX}">` +
+        `<img data-clipped-by-parent="1" src="${ASSET}" style="${DECOR}"/></div></div></div>`,
+    );
+    expect(allowance.honoured).toBe(0);
+    expect(allowance.refused[0]!.reason).toContain('定位');
+    expect(allowance.refused[0]!.reason).not.toContain('这块图没有自己的盒子');
+  });
+});

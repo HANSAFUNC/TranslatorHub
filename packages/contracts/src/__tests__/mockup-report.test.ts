@@ -310,7 +310,7 @@ describe('every finding is reachable and explained', () => {
             html:
               '<html><body>' +
               '<span style="position:absolute;left:24px;top:120px;width:180px;height:24px;color:#101828" data-key="a">结业考试</span>' +
-              '<span style="position:absolute;left:120px;top:126px;width:180px;height:24px;color:#101828" data-key="b">课程进度</span>' +
+              '<span style="position:absolute;left:40px;top:126px;width:180px;height:24px;color:#101828" data-key="b">课程进度</span>' +
               '</body></html>',
           },
         ],
