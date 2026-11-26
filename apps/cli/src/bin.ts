@@ -151,9 +151,14 @@ async function main(): Promise<void> {
         process.stdout.write(`平台补充了：${(result.expanded as string[]).join('、')}\n`);
       }
       if ((result.errors as unknown[]).length) process.stdout.write(`errors: ${JSON.stringify(result.errors)}\n`);
-      // Print the warnings themselves, not just how many there were: when a scan matches no files
-      // they are the only thing that explains why.
-      if ((result.warnings as unknown[]).length) process.stdout.write(`warnings: ${JSON.stringify(result.warnings)}\n`);
+      // Print the warnings themselves, not just how many there were: when a scan matches no files they
+      // are the only thing that explains why, and when a string table is not covered by any mapping
+      // they are the only place a person can find that out at all. One line each, code first so it
+      // stays greppable, because the messages are sentences written for a person to read.
+      for (const warning of result.warnings as { file?: string; code?: string; message?: string }[]) {
+        const where = warning.file ? `（${warning.file}）` : '';
+        process.stdout.write(`  ⚠ ${warning.code ? `[${warning.code}] ` : ''}${warning.message ?? JSON.stringify(warning)}${where}\n`);
+      }
       if (result.filesScanned === 0) {
         process.stdout.write(
           'no files matched. Check the `files[].paths` globs in .localehub/config.yaml against this ' +

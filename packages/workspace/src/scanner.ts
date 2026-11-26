@@ -130,7 +130,11 @@ export async function scanWorkspace(guard: WorkspaceGuard, options: ScanOptions)
       warnings.push({
         file,
         code: 'UNMAPPED_FILE',
-        message: '文件未匹配到文件映射 / file does not match any configured file mapping',
+        message:
+          '这个文件看起来是本地化文件，但 .localehub/config.yaml 里没有任何 files[] 映射覆盖它——它里面的文案不会上平台，' +
+          '译者看不到、也不会被翻译（This file looks like a localization file, but no `files[]` mapping covers it）。' +
+          '要导就给它加一条映射（`localehub init` 生成的 config 里有示例）；确实不该由这个项目管（别的项目、构建产物）' +
+          '就把它写进 workspace.denyRead，这条提醒不再出现。',
       });
     }
   }
