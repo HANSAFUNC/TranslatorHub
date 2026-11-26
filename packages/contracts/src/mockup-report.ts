@@ -95,6 +95,11 @@ export const FINDING_CODES = [
   // different canvas arrives clipped — or, past a whole screen's worth, arrives blank.
   'FRAME_OVERFLOW',
   'CANVAS_MISMATCH',
+  // A screen filed under an end the project has no keys for. Not a defect in the screen: the platform
+  // does not own the caller's choice of `platform`, and a project may legitimately have screens before
+  // it has that end's keys. It is reported because the cost is invisible from where the caller sits —
+  // every marker wears a 「Key 在 x，不在 y」 badge, and per-end reads file the screen elsewhere.
+  'PLATFORM_HAS_NO_KEYS',
   // A mark the caller wrote that the platform would not honour. Reported rather than dropped: a mark
   // that silently does nothing leaves the caller reading `FRAME_OVERFLOW` with no way to find out why.
   'CLIP_NOT_HONORED',
@@ -183,6 +188,15 @@ export interface MockupReport {
   findings: MockupFinding[];
   stats: MockupReportStats;
   /** True when nothing needs saying. */
+  /**
+   * Nothing to fix: no finding of `warning` severity.
+   *
+   * `info` findings are the platform saying something it noticed — a script that will not run, assets
+   * that live on the network, a page filed under an end this project has no keys for — and none of them
+   * is a reason to hold a screen back. They used to count, which made `clean` a gate that a caller could
+   * not reach while one of them was true: a project mid-import could never deliver a screen, and the
+   * field report that produced this change was exactly that ("clean 不可达，没法当交付闸门用").
+   */
   clean: boolean;
 }
 
@@ -293,6 +307,43 @@ function distinctFrames(markers: readonly ReportMarker[]): string[] {
  * Deliberately conservative: every finding here is something the picture itself shows, so the report
  * cannot claim a problem that is not there. Silence is a valid answer.
  */
+/**
+ * The end a screen was filed under, against the ends the project actually has keys for.
+ *
+ * Not a defect, and not the platform's call to make: a project can have screens before it has keys for
+ * that end, and `platform` is the caller's field. What the caller cannot see from inside its own
+ * upload is what the mismatch costs — every marker on the screen wears 「Key 在 web，不在 ios」 in the
+ * editor, and the per-end reads (`get_screen_coverage` with `platform`) file the screen under an end its
+ * keys are not in. Measured on this platform it is nearly always the wrong `platform` rather than a
+ * project mid-import: a mobile web page was uploaded as `ios` because that was the only phone-shaped
+ * frame the platform had (see `effectiveFrame`).
+ *
+ * Info, not warning. Nothing here is broken, and a warning would make the honest sequence — screens
+ * first, that end's keys after — impossible to complete without a red mark on every screen.
+ */
+/** Nothing to fix: see `MockupReport.clean`. */
+function isClean(findings: readonly MockupFinding[]): boolean {
+  return findings.every((finding) => finding.severity !== 'warning');
+}
+
+function platformEndsFinding(platform: string | undefined, projectEnds: readonly string[] | undefined): MockupFinding | null {
+  if (!platform || !projectEnds?.length) return null;
+  if (projectEnds.includes(platform)) return null;
+  const ends = [...projectEnds].sort();
+  return {
+    code: 'PLATFORM_HAS_NO_KEYS',
+    severity: 'info',
+    count: ends.length,
+    title: `这一页按 ${platform} 传的，但项目里的 key 都在 ${ends.join('、')}：每条标记都会标出这个不一致`,
+    advice:
+      '不是错误——项目可以先有屏幕、后有某一端的 key——但代价是编辑器里每条标记都会带上「Key 在 ' +
+      `${ends[0]}，不在 ${platform}」，按端做的读（get_screen_coverage 的 platform 过滤）也会把这一页算到别的端上。` +
+      '这一页其实是 web 的页面（手机宽度的 Web 页面也算 web）就把 platform 传成 web——页面自己声明了画布时按声明渲染，' +
+      '不会再因为比平台画框高而被拒；确实是别的端的一屏，就用 import_translations 把那一端的 key 导进来。',
+    keys: ends,
+  };
+}
+
 export function analyzeSketch(input: {
   svg: string;
   /** What the caller asserts about this screen. See `MockupExpectations`. */
@@ -300,6 +351,9 @@ export function analyzeSketch(input: {
   markers: readonly ReportMarker[];
   /** The component numbering the picture carries; empty means the board named no components. */
   legend?: readonly { name: string }[];
+  /** The end this screen was filed under, and the ends the project has keys for. See `platformEndsFinding`. */
+  platform?: string;
+  projectEnds?: readonly string[];
 }): MockupReport {
   const { svg } = input;
   const findings: MockupFinding[] = [];
@@ -356,6 +410,9 @@ export function analyzeSketch(input: {
   const noComponents = componentFinding(components);
   if (noComponents) findings.push(noComponents);
 
+  const platformEnds = platformEndsFinding(input.platform, input.projectEnds);
+  if (platformEnds) findings.push(platformEnds);
+
   return {
     findings,
     stats: {
@@ -367,7 +424,7 @@ export function analyzeSketch(input: {
       missingKeys: input.markers.filter((marker) => marker.missing).length,
       components,
     },
-    clean: findings.length === 0,
+    clean: isClean(findings),
   };
 }
 
@@ -424,7 +481,7 @@ export function analyzeRasterImage(input: {
       components: input.legend?.length ?? 0,
       inspected: false,
     },
-    clean: findings.length === 0,
+    clean: isClean(findings),
   };
 }
 
@@ -451,6 +508,9 @@ export function analyzeDocument(input: {
    * then nothing is said about the fit — a finding invented without the frame would be a guess.
    */
   frame?: { width: number; height: number };
+  /** The end this page was filed under, and the ends the project has keys for. See `platformEndsFinding`. */
+  platform?: string;
+  projectEnds?: readonly string[];
 }): MockupReport {
   const findings: MockupFinding[] = [];
   // One reading of each page, shared by everything below: the clip analysis, the two layout checks,
@@ -724,6 +784,9 @@ export function analyzeDocument(input: {
   const noComponents = componentFinding(components);
   if (noComponents) findings.push(noComponents);
 
+  const platformEnds = platformEndsFinding(input.platform, input.projectEnds);
+  if (platformEnds) findings.push(platformEnds);
+
   return {
     findings,
     stats: {
@@ -755,6 +818,6 @@ export function analyzeDocument(input: {
           }
         : {}),
     },
-    clean: findings.length === 0,
+    clean: isClean(findings),
   };
 }

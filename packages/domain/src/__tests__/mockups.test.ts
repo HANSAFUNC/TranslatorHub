@@ -283,6 +283,33 @@ describe('the frame a replica is drawn in', () => {
     expect(() => resolveMockupInput({ document: html.replace('overflow:hidden;', ''), platform: 'ios' })).toThrow(/390×844/);
   });
 
+  it('renders a page at the canvas it declares, so a phone-shaped web page can be uploaded as web', () => {
+    // The field case: a mobile web page — 390×844, keys on `web` — whose only phone-shaped frame used
+    // to be `ios`, because the web frame is 1280×800 and the page has a box down at y=820.
+    const html =
+      '<html><head><style>body{width:390px;height:844px}</style></head><body>' +
+      '<div data-key="home.title" style="position:absolute;left:16px;top:120px;width:200px;height:24px">我的</div>' +
+      '<div style="position:absolute;left:16px;top:820px;width:200px;height:24px">底部</div>' +
+      '</body></html>';
+    const resolved = resolveMockupInput({ document: html, platform: 'web' });
+    expect(resolved.width).toBe(390);
+    expect(resolved.height).toBe(844);
+    // Without the declaration the same page is the ordinary refusal: 820 + 24 is past a 800-tall frame.
+    expect(() =>
+      resolveMockupInput({ document: html.replace('body{width:390px;height:844px}', ''), platform: 'web' }),
+    ).toThrow(/1280×800/);
+  });
+
+  it('does not follow a declared canvas that is twice the frame', () => {
+    // The dp/px mix-up, and the reason the tolerance exists: believing this page would render a
+    // 412-wide screen at 824.
+    const doubled =
+      '<html><head><style>.screen{width:824px;height:1830px}</style></head><body>' +
+      '<div data-key="home.title" style="position:absolute;left:16px;top:1600px;width:200px;height:24px">我的</div>' +
+      '</body></html>';
+    expect(() => resolveMockupInput({ document: doubled, platform: 'android' })).toThrow(/412×915/);
+  });
+
   it('measures against the iOS frame for an iOS page', () => {
     // 390 wide, not 412: the same numbers that fit an Android page overflow an iPhone one.
     expect(() => resolveMockupInput({ document: page(box(0, 0, 400, 844)), platform: 'ios' })).toThrow(/390×844/);

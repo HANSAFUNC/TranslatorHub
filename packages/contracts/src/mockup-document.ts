@@ -1,4 +1,5 @@
 import { allowanceCovers, type ClipAllowance } from './mockup-clip';
+import { defaultViewport, UI_VIEWPORTS } from './ui-spec';
 import { KEY_ATTRIBUTES, parseHtml } from './ui-extract';
 
 /**
@@ -377,6 +378,48 @@ export function framesAreCopies(document: MockupDocument): number {
   return [...seen.values()].filter((count) => count > 1).reduce((sum, count) => sum + count, 0);
 }
 
+/**
+ * How close a declared canvas has to be to a screen size the platform knows.
+ *
+ * Design drafts come in at 393×852 where the frame is 390×844, so "matches" cannot mean "equals". A
+ * couple of dozen pixels covers the phone sizes in use around the platform's three frames without
+ * letting a page that is genuinely a *different* shape through (the 412×1371 of the field report is
+ * 456px past the android frame's height, which is a page that should have been two frames).
+ */
+export const VIEWPORT_MATCH_TOLERANCE = 24;
+
+/**
+ * The frame this page is rendered into: the screen size the page declares, when that is one the
+ * platform knows, and the platform's own frame otherwise.
+ *
+ * The canvas and the 端 are two different questions, and this is where they come apart. The 端 says
+ * which keys a screen belongs to; the canvas says how big the screen is. A mobile web page is 390×844 —
+ * the iOS *size* — and its keys are `web`: refusing it because the web frame is 1280×800 left that page
+ * with no correct way to be uploaded at all (upload it as `ios` and every marker wears 「Key 在 web，
+ * 不在 ios」). So a declared canvas that matches one of `UI_VIEWPORTS` is honoured whatever 端 the page
+ * was filed under, and a declared canvas that matches nothing the platform knows stays a refusal — that
+ * is the dp/px mix-up (824×1830 for a 412×915 phone) and the too-long page (412×1371), and believing
+ * either would render the screen at a size the screen is not.
+ *
+ * Every reader that has to know "how big is this screen" goes through here — the upload that decides to
+ * accept it, the local check that has to predict that verdict, the stored report recomputed on every
+ * read — so that they cannot disagree about which frame the same page is.
+ */
+export function effectiveFrame(
+  document: { frames: readonly { html: string }[] },
+  platform: string | undefined,
+): { width: number; height: number; declared: { width: number; height: number; selector: string } | null } {
+  const frame = defaultViewport(platform);
+  const declared = documentFrameFit(document, frame).declared;
+  if (!declared) return { ...frame, declared: null };
+  const known = Object.values(UI_VIEWPORTS).some(
+    (viewport) =>
+      Math.abs(viewport.width - declared.width) <= VIEWPORT_MATCH_TOLERANCE &&
+      Math.abs(viewport.height - declared.height) <= VIEWPORT_MATCH_TOLERANCE,
+  );
+  return known ? { width: declared.width, height: declared.height, declared } : { ...frame, declared };
+}
+
 export interface DocumentFrameFit {
   /** Coordinates boxes with all four numbers in px — everything a layout engine is not needed for. */
   measured: number;
@@ -400,6 +443,15 @@ export interface DocumentFrameFit {
 
 const BOX_DECLARATION = /position\s*:\s*(?:absolute|fixed)/i;
 const DECLARED_CANVAS = /(?:screen|frame|canvas|page|artboard)/i;
+/**
+ * The selectors that mean "this is the page's canvas" without naming one.
+ *
+ * `body{width:390px;height:844px}` is how a page drawn for one phone screen states its size, and it is
+ * the *only* way a page whose root is just `<body>` can say so. Reading only named canvases missed it,
+ * and the page then measured against the platform's default frame — 1280×800 for web — and was refused
+ * for being 844 tall.
+ */
+const ROOT_SELECTOR = /^(?:html|body|:root)$/i;
 
 /** px numbers out of one declaration block, keyed by property. */
 function declarationNumbers(block: string): Record<string, number> {
@@ -497,9 +549,10 @@ export function documentFrameFit(
       if (bottom > frame.height + 0.5) fit.pastBottom += 1;
     }
 
-    // A rule that names the screen and states both dimensions is the page telling us its own canvas.
+    // A rule that names the screen — or the root — and states both dimensions is the page telling us
+    // its own canvas.
     for (const block of blocks) {
-      if (!block.selector || !DECLARED_CANVAS.test(block.selector)) continue;
+      if (!block.selector || !(DECLARED_CANVAS.test(block.selector) || ROOT_SELECTOR.test(block.selector))) continue;
       const numbers = declarationNumbers(block.body);
       if (numbers.width === undefined || numbers.height === undefined) continue;
       const declared = { width: numbers.width, height: numbers.height, selector: block.selector };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { effectiveFrame } from '../mockup-document';
 
 import {
   detectImageType,
@@ -177,5 +178,43 @@ describe('unsafe SVG constructs', () => {
   it('passes a sketch that only draws', () => {
     const svg = '<svg viewBox="0 0 100 100"><rect x="1" y="1" width="20" height="10"/><text x="2" y="8">Hi</text></svg>';
     expect(unsafeSvgReasons(svg)).toEqual([]);
+  });
+});
+
+/**
+ * Which frame a page is rendered into, and the one case that made this a function of its own.
+ *
+ * The report, the upload that decides to accept the page, and the local check that has to predict that
+ * verdict all ask this question, so they ask it here. The case that forced it: a mobile web page —
+ * 390×844, keys on `web` — had no correct way in. Its only phone-shaped frame was `ios`, and uploading
+ * it as `web` was refused for being 44 pixels taller than the 1280×800 web frame.
+ */
+describe('the frame a page is rendered into', () => {
+  const page = (style: string, body = '<div style="position:absolute;left:0px;top:0px;width:100px;height:20px">字</div>') =>
+    `<html><head><style>${style}</style></head><body>${body}</body></html>`;
+
+  it('takes the platform default when the page declares nothing', () => {
+    expect(effectiveFrame({ frames: [{ html: page('') }] }, 'web')).toMatchObject({ width: 1280, height: 800, declared: null });
+    expect(effectiveFrame({ frames: [{ html: page('') }] }, 'ios')).toMatchObject({ width: 390, height: 844 });
+  });
+
+  it('believes a canvas the page declares on its own root', () => {
+    // `body{width:390px;height:844px}` is how a phone-shaped web page states its size.
+    const frame = effectiveFrame({ frames: [{ html: page('body{width:390px;height:844px}') }] }, 'web');
+    expect(frame).toMatchObject({ width: 390, height: 844 });
+    expect(frame.declared?.selector).toBe('body');
+  });
+
+  it('still reads a canvas named after itself', () => {
+    const frame = effectiveFrame({ frames: [{ html: page('.screen{width:412px;height:915px}') }] }, 'android');
+    expect(frame).toMatchObject({ width: 412, height: 915 });
+  });
+
+  it('refuses to follow a canvas the platform does not know', () => {
+    // The dp/px mix-up signs itself this way: 824×1830 for a 412×915 phone. Believing it would leave
+    // the screen the reader sees at twice the size the screen is.
+    const frame = effectiveFrame({ frames: [{ html: page('.screen{width:824px;height:1830px}') }] }, 'android');
+    expect(frame).toMatchObject({ width: 412, height: 915 });
+    expect(frame.declared).not.toBeNull();
   });
 });

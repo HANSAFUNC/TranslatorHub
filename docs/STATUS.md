@@ -3195,6 +3195,40 @@ Dockerfile 一直是这样，它 27 层很健康）、把 runtime 尾巴写回 l
 `PLACEHOLDER_MISMATCH`），QA 那条数据是探针项目现造现看、看完删掉；`check-inline-edit` 与 `check-replica`
 （都会驱动这两个页面）对重新部署后的栈全过。
 
+### 1.92 端与画布拆开：手机宽度的 Web 页面不必再冒充 iOS
+
+用户问「为什么高研院web他会标记ios」。查清了：**不是平台标的，是上传时调用端填的 `platform: "ios"`**
+（留痕：`{"via":"upload_screen_mockup", "platform":"ios", …, "unmatched":0}`，token「赵鑫」，今天 09:26–09:28 四张）。
+它只能这么填：`platform` 决定**画框**（ios 390×844 / android 412×915 / web 1280×800），而这一页是手机尺寸的
+Web 页面（页面注释写着「画框 ios 390x844；设计稿 393x852 等比缩至 99.1%」，`body{width:390px;height:844px}`），
+按 web 传会被 **FRAME_OVERFLOW** 拒（实测 4 处越界、ratio 1.06）。项目的 1307 个 key 全是 `web`，于是每条标记
+顶着「Key 在 web，不在 ios」。**根因是端模型把两件事捆在一起**：key 属于哪个端，和这一屏画在多大的画布上。
+
+**拆开（A）**：新增 `effectiveFrame(document, platform)`——页面自己声明的画布（`html`/`body` 或
+screen/frame/canvas/page/artboard 上的 `width`/`height`）**只要是平台认识的屏幕尺寸之一（±24px：
+390×844 / 412×915 / 1280×800）就按它渲染**，不管这页挂在哪个端；不认识的照旧按平台画框量、照旧拒
+（`CANVAS_MISMATCH`）——那正是单位搞混（824×1830）与「该拆成两帧的长页」（412×1371）的签名，两个既有用例
+因此原样保留。上传、本地 `mockup check`、已存页面的重算读**共用这一个函数**，所以三处不会各说各的。
+拿库里那份真页面验过：按 ios → 390×844 干净；按 web → **也是 390×844、干净**（改之前是 4 处越界被拒）。
+
+**当场说出来（B）**：新 finding `PLATFORM_HAS_NO_KEYS`（info）——这一页所属的端在项目里一个 key 都没有时，
+报告直说「这一页按 ios 传的，但项目里的 key 都在 web：每条标记都会标出这个不一致」，并给出两条出路
+（这一页其实是 web 的就按 web 传——现在画框跟页面走；确实是另一端的应用就 `import_translations` 把 key 导进来）。
+刻意是 **info 不是 warning**：项目可以先有屏幕、后有那一端的 key，拦上传会把这条老实的顺序堵死。
+
+**顺带改掉 `clean` 的语义**：它原来是「一条 finding 都不能有」，于是 info 等于 warning——这正是当初
+「clean 不可达、没法当交付闸门」那个老问题的成因（集成测试里还留着那个故事）。现在 `clean` = **没有 warning**；
+info（脚本不会跑、素材在网络上、这一端没 key、位图不可解析）只是平台说一声。UI 页面弹窗改成按
+`findings.length` 显示（否则纯 info 的页面会连提示都不显示）。
+
+指南同步重写：六处「画框由 platform 固定、上传方改不了」改成「默认由 platform 决定，页面声明了平台认识的画布就按它」，
+并新增 `PLATFORM_HAS_NO_KEYS` 一行。
+
+**验证**：696 单测（新增 11 条：`effectiveFrame` 的四种情形、按 web 传真页面、2× 与长页照旧被拒）/ 203 集成
+（15 文件）/ lint 0 / typecheck 16 全过；`check-screen-coverage` 扩到 **19/19**（声明画布的页面按 web 传得上去且
+画框 390×844、报告点名端不一致、同一页不声明画布照旧 422）；`check-clip-declaration`、`check-mcp-sketch-guide`、
+`check-mcp-tool-pages` 全过。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

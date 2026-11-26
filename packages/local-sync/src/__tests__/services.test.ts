@@ -247,7 +247,10 @@ describe('localehub mockup check', () => {
       join(root, 'screen.html'),
       [
         '<!doctype html><html><head><style>',
-        '.screen{position:relative;width:1280px;height:800px}',
+        // No canvas declaration on purpose: a page that states one is measured against *that*, so the
+        // question this test asks — whose frame applies when the caller names no platform — needs a page
+        // that states nothing.
+        '.screen{position:relative}',
         '.row{position:absolute;left:1200px;top:100px;width:400px;height:44px}',
         '</style></head><body><div class="screen">',
         '<span class="row" data-key="home.title">我的</span></div></body></html>',

@@ -36,8 +36,9 @@ export const REMOTE_MCP_INSTRUCTIONS = [
   '不管源码是什么技术栈（iOS / Android / Web / Flutter / RN），都先把它转成 HTML 传进来。两条路：',
   '**整页**（document，首选）平台不重画——它把那份 HTML 原样交给浏览器渲染，所以界面长什么样，图上就是什么样；',
   '**片段/描述**（html/ui）平台才解析元素树、自己排版画图。两条路都不用你画图、不用你量坐标；标签栏、开关、滑块、卡片都有对应写法，见教程。',
-  '整页这条路上画框由 platform 固定（ios 390×844、android 412×915、web 1280×800），上传方改不了：',
-  '坐标越出画框、或页面自己声明了另一块画布，**上传会被拒**（FRAME_OVERFLOW / CANVAS_MISMATCH）。',
+  '整页这条路上画框默认由 platform 决定（ios 390×844、android 412×915、web 1280×800）；页面自己声明的画布只要是',
+  '平台认识的屏幕尺寸之一（±24px，390×844 / 412×915 / 1280×800）就按它渲染——手机宽度的 Web 页面就写 `body{width:390px;height:844px}`。',
+  '坐标越出**生效的画框**会被拒（FRAME_OVERFLOW），声明的画布平台不认识（多半是单位搞混）也拒（CANVAS_MISMATCH）。',
   '最常见的成因是单位：安卓的数值是 dp，同一屏的截图是 2× 或 2.625×，把截图像素当 dp 抄就会整屏放大。',
   '节点的 text 默认就是 key（可用 key 覆盖）；指向还没导入的 key 不算错，会在 markers.unmatched 里报告，导入后自动对上。',
   '有 shell 权限、且页面是 JSX/TSX/HTML 时更省事：localehub mockup --page <页面文件> --confirm 读同一个页面的源码并直接上传。',
@@ -230,8 +231,11 @@ class（含 Tailwind）/ inline style / \`<style>\` 规则还原。用在没有�
 译者认不出是哪个页面，平台也会报 \`DRAWN_SHAPES\`。**原生界面也一样**：布局数值和图片都在工程里
 （Auto Layout 约束、\`layout_*\`、Flutter 的 padding、资源目录里的图），按 §9 的逐栈对照表读出来照抄。
 
-**画框由 \`platform\` 固定，上传方改不了**：android 412×915、ios 390×844、web 1280×800。整页这条路按绝对定位的
-\`left/top/width/height\` 核对，**坐标越界或页面自己声明了另一块画布就拒绝上传**（\`FRAME_OVERFLOW\` / \`CANVAS_MISMATCH\`），
+**画框默认由 \`platform\` 决定，但页面可以声明自己的画布**：android 412×915、ios 390×844、web 1280×800 是默认值；
+在 \`html\`/\`body\` 或 screen/frame/canvas/page/artboard 这类选择器上写 \`width\`/\`height\`（px）就是声明，平台按声明渲染，
+**前提是它等于平台认识的某个屏幕尺寸**（±24px：390×844 / 412×915 / 1280×800）——手机宽度的 Web 页面正是这么写的
+（\`platform: "web\` 加上 \`body{width:390px;height:844px}\`，不用为了拿到手机画框去冒充 ios）。整页这条路按绝对定位的
+\`left/top/width/height\` 核对，**坐标越出生效的画框就拒绝上传**（\`FRAME_OVERFLOW\`；声明的画布平台不认识是 \`CANVAS_MISMATCH\`），
 因为框外的内容在编辑器和图里都不存在。数值从截图量的要先除以密度——安卓是 dp，412dp 的屏截图宽 824（2×）或 1080（2.625×），
 按 1× 抄会整屏放大一倍（§10 ⑦）。
 
@@ -544,6 +548,7 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 | \`TEXT_OVERLAP\` | 两段**文字**画进了同一块位置，复刻出来两块字叠在一起 | 按工程里的 frame 核对这两个盒子的 \`left/top/width/height\`（§9 S6）：多半是坐标抄错、或宽度写小了；这里本来就是叠着的（角标、浮层），给压在**上面**那个元素写 \`z-index\`。比的是**文字**不是盒子（按 \`text-align\` 的边 + 字号估出来的字宽），所以「标题左对齐 + 值右对齐」这种同行排布不会报；一页里占满画框的多个整屏层之间也不比 |
 | \`TEXT_WITHOUT_KEY\` | 这一页上有看起来是文案、却**没有 key** 的文字——平台完全看不见它们（不在标记里、不在编辑器里、也不会进翻译），而页面看起来是完整的 | 给这些文字所在的元素写上工程里的真实 key（S7）；确实是数字/日期/\`3/5\`/\`—\` 这类不该翻译的，在那个元素上写 \`data-not-copy="1"\`（整棵子树都算）。报的是**候选**——判据是「看起来像文案」 |
 | \`CLIP_NOT_HONORED\` | 写了 \`data-clipped-by-parent\` 但平台没认：这一页按没标记读，越界的坐标照旧被拒 | 逐条对 §9「App 自己裁掉的图怎么写」里的六个条件；每条没生效的原因也写在 \`advice\` 里，一条一行 |
+| \`PLATFORM_HAS_NO_KEYS\` | 这一屏按某一个端传，而项目里那一端**一个 key 都没有**：编辑器里每条标记都会顶着「Key 在 x，不在 y」 | 看清楚这是不是你要的：这一页其实是 web 的页面（手机宽度的 Web 页面也算 web）就把 \`platform\` 传成 web；确实是另一端的应用，就用 \`import_translations\` 把那一端的 key 导进来。**不是错误**（可以先有屏幕、后有 key），只是提醒一次 |
 
 只有这些：报告只说自己**看得见**的事，不会猜。自己传 \`image_base64\` + \`markers\` 时，平台手里只有那张图，
 没有图上元素的坐标，所以判断不了圈得准不准——片段与 \`ui\` 由平台排版时算，整页由浏览器渲染时实测，
@@ -557,7 +562,8 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 **先看 \`report\`，再决定重传**：重画那条路上出现 \`NO_PICTURES\` / \`NO_SOURCE_COLOURS\` / \`IDENTICAL_FRAMES\`，
 整页那条路上出现 \`NO_KEYS\` / \`ASSETS_NOT_INLINED\` / \`NO_STYLE\`，都说明还没达到「看得出是哪个页面」，
 值得改输入再传一次（同名重传是整体替换，不留旧版本，所以直接改就行）。
-\`clean: true\` 或只剩 \`MISSING_KEYS\` 就可以继续下一步，不必为了好看反复重传。
+\`clean: true\` 或只剩 \`MISSING_KEYS\` 就可以继续下一步，不必为了好看反复重传（\`clean\` 的含义是**没有 warning**；
+info 那些是平台说一声——脚本不会跑、素材在网络上、这一端项目里还没有 key——不拦你）。
 
 ## 8. 整页复刻：什么时候用、素材怎么跟着走
 
@@ -596,8 +602,10 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 **画布**
 
 - **S1** 一屏一帧；画框尺寸 = 那一屏（ios 390×844、android 412×915、web 1280×800）。
-  **画框由平台按 \`platform\` 固定，上传方改不了**（传 \`width\`/\`height\` 也不会改它）。所以数值必须先换算到
-  画框的坐标系里再写：安卓的 \`layout_*\`/\`padding\` 是 **dp**，如果数值是从截图量的，先**除以截图倍数**
+  **画框默认由平台按 \`platform\` 决定**（传 \`width\`/\`height\` 不会改它），但**页面自己声明了画布就按它渲染**：
+  在 \`html\`/\`body\` 或 screen/frame/canvas/page/artboard 这类选择器上写 \`width\`/\`height\`（px）即是声明，
+  而声明的尺寸必须是平台认识的屏幕之一（±24px；不认识的照样拒，那多半是单位搞混）。所以数值必须先换算到**生效画框**的坐标系里再写：
+  安卓的 \`layout_*\`/\`padding\` 是 **dp**，如果数值是从截图量的，先**除以截图倍数**
   （412dp 的屏，2× 截图宽 824px、2.625× 截图宽 1080px）——按 1× 抄进去，整页会放大 2 倍，
   第 2 屏之后的内容全部落到框外。（\`FRAME_OVERFLOW\`、\`CANVAS_MISMATCH\`）
 - **S2 盒子不许裁掉内容。** 内容多高，盒子就多高；不要用 \`height:844px\` + \`overflow:hidden\` 收口。
@@ -638,7 +646,7 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 5. 从截图量的那些数，除过密度倍数了吗？（安卓是 dp，2× 截图宽 824、1080p 截图 2.625×）
 
 **一屏装不下时不要拉长画框。** 页面确实比一屏长（长列表、要滚动才看完）时，把下面的内容作为**另一帧**
-（\`frames\`）或**另一个 UI 页面**传：画框就是那一屏，拉长了平台会拒（\`FRAME_OVERFLOW\`），
+（\`frames\`）或**另一个 UI 页面**传：一屏就是一屏，超出了生效画框平台会拒（\`FRAME_OVERFLOW\`），
 而"内容多高盒子就多高"说的是**每个盒子**别裁自己的文字，不是让画框长过一屏。（S2 与 S3 不冲突：S2 管盒子，S3 管画框。）
 
 **App 自己裁掉的图（\`clipsToBounds\`）怎么写。** 卡片里的矢量装饰在工程里常常是负偏移、还比屏宽，是卡片自己把它
@@ -741,9 +749,11 @@ const html = \`<img src="data:image/png;base64,\${readFileSync(src).toString('ba
 声明**跟着屏幕存下来**（整页的报告每次读取都重算，只活一次请求的话下次读它又回来了）。它**只能消除 \`NO_PICTURES\`**：
 素材没内联、地址取不到、图全是手画的形状，这些照报——那些是"图没上来"，不是"本来没有图"。
 
-**⑦ 画框是平台的，数值要先换算到它的坐标系里。** 一屏渲染在 412×915（android）/ 390×844（ios）/ 1280×800（web）上，
-整页复刻传 \`width\`/\`height\` 也改不了（片段 / \`ui\` 的画布由 \`ui.width\`/\`ui.height\` 决定）。核对是按绝对定位盒子的 \`left+width\` / \`top+height\` 做的：超出去就**拒绝上传**
-（\`FRAME_OVERFLOW\`），页面自己声明的画布与画框不符同样拒绝（\`CANVAS_MISMATCH\`）。实测里最常见的两种形态——
+**⑦ 画框默认是平台的，数值要先换算到它的坐标系里；页面声明了自己的画布就按声明来。** 一屏默认渲染在
+412×915（android）/ 390×844（ios）/ 1280×800（web）上，整页复刻传 \`width\`/\`height\` 改不了它（片段 / \`ui\` 的画布由
+\`ui.width\`/\`ui.height\` 决定），但在页面的 \`html\`/\`body\` 或 screen/frame 这类选择器上写死 \`width\`/\`height\`（px）
+就是声明，平台按声明渲染——前提是那个尺寸在平台认识的三个里（±24px）。核对是按绝对定位盒子的 \`left+width\` / \`top+height\` 做的：
+超出生效画框就**拒绝上传**（\`FRAME_OVERFLOW\`），声明的画布平台不认识同样拒绝（\`CANVAS_MISMATCH\`）。实测里最常见的两种形态——
 **整屏 2 倍**（安卓数值是 dp，截图是 2×/2.625×，按 1× 抄）和**右边界外 14~16px**（元素按更宽的画布摆的）。
 一个 29 屏的安卓工程里 19 屏越界（同期一个 iOS 工程 32 屏 0 屏），最远的一屏声明了 412×4250，还有一屏登录页
 内容排到 1371px、渲染出来**一片空白**——报告当时还写着 \`clean: true\`。
@@ -838,8 +848,9 @@ export function remoteSketchPrompt(args: { projectId?: string; page?: string } =
     '   把「哪些字符串变成了标记、用了哪些颜色」报给我确认，再加 --confirm 上传。（它读不了 Dart/Kotlin/Swift——原生工程按第 3 步自己抄成 HTML。）',
     '3. 不能跑命令，就交那一屏**真实的 HTML**：upload_screen_mockup 传 document（整页，平台不重画，编辑器照浏览器的方式渲染）。',
     '   原生界面也一样——布局数值和图片都在工程里（Auto Layout 约束 / layout_* / Flutter 的 padding / RN 的 StyleSheet）。写的时候按标准：',
-    '   · **画框由 platform 固定，你改不了**（android 412×915 / ios 390×844 / web 1280×800）：坐标必须落在框内，页面也别自己声明画布，',
-    '     否则**会被拒绝上传**（FRAME_OVERFLOW / CANVAS_MISMATCH）。数值从截图量的要先除以密度：安卓是 dp，412dp 的屏截图宽 824（2×）或 1080（2.625×），',
+    '   · **画框默认由 platform 决定**（android 412×915 / ios 390×844 / web 1280×800）：坐标必须落在生效画框内。页面自己声明了画布',
+    '     （在 html/body 或 screen/frame 这类选择器上写 width/height）就按声明渲染——前提是它等于平台认识的某个屏幕尺寸（±24px，',
+    '     390×844 / 412×915 / 1280×800），否则**会被拒绝上传**（FRAME_OVERFLOW / CANVAS_MISMATCH）。数值从截图量的要先除以密度：安卓是 dp，412dp 的屏截图宽 824（2×）或 1080（2.625×），',
     '     按 1× 抄进去整页会放大一倍、第二屏之后的内容全在框外；',
     '   · 盒子高度按内容给足（**内容多高盒子就多高**）：不要 height:844px + overflow:hidden，排到盒子外面的内容在图上不存在（CLIPPED_BOX）；',
     '     但**页面比一屏长时不要拉长画框**：把下面的内容作为另一帧（frames）或另一个 UI 页面传，画布就是那一屏；',
@@ -860,7 +871,7 @@ export function remoteSketchPrompt(args: { projectId?: string; page?: string } =
     '   从截图量的那些数，除过密度倍数了吗（安卓 dp vs 2×/2.625× 截图）？',
     '7. 把返回值里的 markers.total / markers.matchedKeys / markers.unmatched 报给我：unmatched 说明这些 key 还没导入，先传 UI 页面没问题，导入后会自动对上。',
     '8. 读同一个返回值里的 report：它是平台看过这一页之后的结论（stats 里 pictures / shapes / positioned / flow / clipped 是页面上真实的数量，findings 每条带 advice）。',
-    '   若调用直接以 isError 回来、消息以 FRAME_OVERFLOW（坐标出画框）或 CANVAS_MISMATCH（页面自带了别的画布）开头，',
+    '   若调用直接以 isError 回来、消息以 FRAME_OVERFLOW（坐标超出画框）或 CANVAS_MISMATCH（自带的画布比平台画框大太多）开头，',
     '   说明上传就被拒了，照消息里的尺寸与处数重画这一页，不用找 report。',
     '   能出现在 report 里的：CLIPPED_BOX（内容被裁掉）、DRAWN_SHAPES（图全是手画的形状）、',
     '   FLOW_LAYOUT（用 flex/grid 重排的）、NO_PICTURES、PLACEHOLDER_PICTURES、NO_SOURCE_COLOURS、IDENTICAL_FRAMES 都说明还没达到「看得出是哪个页面」，',

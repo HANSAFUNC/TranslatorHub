@@ -1,6 +1,6 @@
 import { Prisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
-import { analyseClips, ErrorCode, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
+import { analyseClips, effectiveFrame, ErrorCode, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
 import { createHash } from 'node:crypto';
 
 /**
@@ -328,7 +328,10 @@ function resolveDocumentInput(
     if (existing) existing.count += 1;
     else legend.push({ index: legend.length + 1, name: marker.component, count: 1 });
   }
-  const viewport = defaultViewport(input.platform ?? undefined);
+  // The page's own canvas when it declares one (a mobile web page inside the web frame), the
+  // platform's default otherwise — and the same function the local check and the stored report use, so
+  // all three agree about which frame this page is. See `effectiveFrame`.
+  const viewport = effectiveFrame(document, input.platform ?? undefined);
   assertPageFitsFrame(document, viewport, input.platform ?? undefined);
   return { image: null, document, markers, legend, width: viewport.width, height: viewport.height };
 }
@@ -734,6 +737,15 @@ export async function upsertScreenMockup(
   // drawn sketch that is the picture (a placeholder, no colour of the page's own, copied frames); for
   // a replica it is the page itself (a relative asset nothing can resolve, a state with no key, a
   // script that will not run). One report shape, two readers.
+  // The ends the project has keys for, so the report can say when this screen was filed under one it
+  // has none of. Read once, before the report is built, because both readers of it need the same list.
+  const endsWithKeys = await tx.translationKey.findMany({
+    where: { projectId: input.projectId, archivedAt: null },
+    select: { platform: true },
+    distinct: ['platform'],
+  });
+  const ends = endsWithKeys.map((row) => row.platform as string);
+
   const reportMarkers = markers.map((marker) => ({
     key: marker.key,
     namespace: marker.namespace,
@@ -749,6 +761,8 @@ export async function upsertScreenMockup(
           markers: reportMarkers,
           legend: input.legend ?? [],
           ...(input.expectations ? { expectations: input.expectations } : {}),
+          platform: input.platform,
+          projectEnds: ends,
         })
       : // A raster is pixels, not markup: running the sketch analyzer over PNG bytes found no pictures
         // and no colours every time, and told every screenshot it looked like a wireframe. Nothing here
@@ -771,8 +785,10 @@ export async function upsertScreenMockup(
         frame:
           input.width && input.height
             ? { width: input.width, height: input.height }
-            : defaultViewport(input.platform),
+            : effectiveFrame(input.document!, input.platform),
         ...(input.expectations ? { expectations: input.expectations } : {}),
+        platform: input.platform,
+        projectEnds: ends,
       });
 
   const data = {

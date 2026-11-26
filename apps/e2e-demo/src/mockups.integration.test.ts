@@ -611,11 +611,18 @@ describe('screen mockups', () => {
     expect(asImage.status).toBe(409);
 
     // And it is the report that tells the caller what the page still needs: this one brought its own
-    // style and its picture, so the only thing left to say is that the script will not run.
-    const report = response.body.data!.report as { findings: { code: string }[]; stats: { keys?: number; scripts?: number } };
-    expect(report.stats.keys).toBe(2);
-    expect(report.stats.scripts).toBe(1);
-    expect(report.findings.map((finding) => finding.code)).toEqual(['SCRIPTS_NOT_RUN']);
+    // style and its picture, so the only warning left is that the script will not run.
+    //
+    // The second code is this fixture's own inconsistency, said out loud: its keys were imported on
+    // `ios` and this page is filed as `web`. `PLATFORM_HAS_NO_KEYS` is `info` — it does not affect
+    // `clean` — but it is reported, and a fixture that asserted a list without it would be asserting
+    // that the platform keeps quiet about a mismatch it can see.
+    const report = response.body.data!.report;
+    expect(report.stats?.keys).toBe(2);
+    expect(report.stats?.scripts).toBe(1);
+    expect(report.findings.map((finding) => finding.code)).toEqual(['SCRIPTS_NOT_RUN', 'PLATFORM_HAS_NO_KEYS']);
+    // Nothing to fix, so the delivery gate is open even with that notice on the page.
+    expect(report.clean).toBe(true);
   }, 60_000);
 
   it('reads a stored page back through today’s rules, not the ones it was uploaded under', async () => {

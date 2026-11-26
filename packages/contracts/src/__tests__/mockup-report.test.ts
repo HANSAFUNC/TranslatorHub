@@ -301,6 +301,22 @@ describe('every finding is reachable and explained', () => {
       legend: [{ name: 'card' }],
       frame: { width: 390, height: 844 },
     },
+    PLATFORM_HAS_NO_KEYS: {
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body><span style="position:absolute;left:0px;top:0px;width:180px;height:24px" data-key="a">我的</span></body></html>',
+          },
+        ],
+      },
+      markers: [{ key: 'a', text: '我的', component: 'card' }],
+      legend: [{ name: 'card' }],
+      platform: 'ios',
+      projectEnds: ['web'],
+    },
     TEXT_WITHOUT_KEY: {
       svg: '',
       document: {
@@ -342,6 +358,12 @@ describe('every finding is reachable and explained', () => {
 
   /** Whichever reader the scenario is for: a picture goes to one, a page to the other. */
   function reportFor(scenario: (typeof scenarios)[string]) {
+    // `platform` + `projectEnds` are what the analyzers need for `PLATFORM_HAS_NO_KEYS`; every other
+    // scenario leaves them out, which is the same as "the project has keys for this end".
+    const ends = {
+      ...(scenario.platform ? { platform: scenario.platform } : {}),
+      ...(scenario.projectEnds ? { projectEnds: scenario.projectEnds } : {}),
+    };
     return scenario.raster
       ? analyzeRasterImage(scenario.raster)
       : scenario.document
@@ -350,8 +372,9 @@ describe('every finding is reachable and explained', () => {
           markers: scenario.markers,
           legend: scenario.legend,
           ...(scenario.frame ? { frame: scenario.frame } : {}),
+          ...ends,
         })
-      : analyzeSketch({ svg: scenario.svg, markers: scenario.markers, legend: scenario.legend });
+      : analyzeSketch({ svg: scenario.svg, markers: scenario.markers, legend: scenario.legend, ...ends });
   }
 
   it('has a scenario for every code, and each scenario emits it', () => {

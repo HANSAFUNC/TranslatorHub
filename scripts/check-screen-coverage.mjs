@@ -147,6 +147,52 @@ try {
   );
 
   console.log('\n覆盖率读出来的样子：', JSON.stringify(covered.payload));
+
+  /* ---- the mobile web page: canvas from the page, 端 from the keys --------------------------- */
+
+  // The field case: a 390×844 page (the iOS *size*) whose keys are `web`, with a box down at y=820 —
+  // 20px past the 800-tall web frame. Until this round the only way in was to file it as `ios` and
+  // accept a 「Key 在 web，不在 ios」 badge on every marker.
+  // Every box states all four numbers in one place, so the frame fit can measure them: a page whose
+  // boxes are split across a class rule and an inline style is a page nothing can check.
+  const box = (top) => `position:absolute;left:24px;top:${top}px;width:200px;height:24px;color:#101828;background-color:#ffffff`;
+  const mobilePage = (canvas) =>
+    `<!doctype html><html><head><style>${canvas}</style></head><body>` +
+    `<div style="${box(120)}" data-key="course.title">我的课程</div>` +
+    `<div style="${box(820)}" data-key="course.progress">底部</div>` +
+    `</body></html>`;
+  const declared = await tool('upload_screen_mockup', {
+    project_id: project.id,
+    name: '手机宽度的 Web 页面',
+    platform: 'web',
+    locale: 'zh-CN',
+    document: mobilePage('body{width:390px;height:844px}'),
+  });
+  check(!declared.isError, '声明了画布的页面按 web 传得上去', declared.isError ? declared.text.slice(0, 240) : '');
+  if (!declared.isError) {
+    const detail = await call(`/projects/${project.id}/mockups/${declared.payload.mockupId}`, { token: session });
+    const mockup = detail.body?.data?.mockup ?? {};
+    check(
+      mockup.width === 390 && mockup.height === 844,
+      '而且画框就是页面声明的那个（不是 web 的 1280×800）',
+      `${mockup.width}×${mockup.height}`,
+    );
+    const codes = (declared.payload?.report?.findings ?? []).map((finding) => finding.code);
+    check(codes.includes('PLATFORM_HAS_NO_KEYS'), '报告点出「这一端项目里没有 key」', JSON.stringify(codes));
+    const finding = (declared.payload?.report?.findings ?? []).find((entry) => entry.code === 'PLATFORM_HAS_NO_KEYS');
+    check(String(finding?.title ?? '').includes('ios'), '并且点名 key 在哪一端', String(finding?.title ?? '').slice(0, 80));
+  }
+
+  // The same page without the declaration is the ordinary refusal: 820 + 24 is past a 800-tall frame.
+  const undeclared = await tool('upload_screen_mockup', {
+    project_id: project.id,
+    name: '没声明画布的同款页面',
+    platform: 'web',
+    locale: 'zh-CN',
+    document: mobilePage(''),
+  });
+  check(undeclared.isError, '同一页不声明画布就照旧被拒（画框才是判据）', undeclared.isError ? '' : '居然过了');
+  check(/FRAME_OVERFLOW/.test(undeclared.text), '拒绝理由还是 FRAME_OVERFLOW', undeclared.text.slice(0, 120));
 } finally {
   await call(`/mcp-tokens/${issued.body.data.id}`, { method: 'DELETE', token: session });
   await call(`/projects/${project.id}?confirmName=${encodeURIComponent(project.name)}`, { method: 'DELETE', token: session });

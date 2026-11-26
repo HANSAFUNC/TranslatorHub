@@ -6,7 +6,7 @@ import {
   buildUiSpec,
   comparePlaceholders,
   contentHash,
-  defaultViewport,
+  effectiveFrame,
   renderUiSketch,
   type ApplyReportRequest,
   type ConflictRecord,
@@ -509,7 +509,10 @@ export class LocalSyncServices {
       // check below makes. Without it this report was the one reading of a page that had no frame, so
       // a declared clip that the platform accepts came back here with `CLIPPED_BOX` in it: the caller
       // was told to fix something, and then watched the upload pass.
-      frame: defaultViewport(platform),
+      //
+      // The page's own canvas when it declares one — the same function the platform's upload uses, so
+      // 「本地过、平台不过」 stays true in both directions.
+      frame: effectiveFrame(document, platform),
     });
 
     const writeManifest = (uploaded: { mockupId: string; checksum: string } | null): void => {
@@ -672,7 +675,10 @@ export class LocalSyncServices {
         // `platform`, not `input.platform`: the platform checks against the call's resolved platform
         // (the project's first when the caller named none), so measuring against the raw flag here
         // would reopen exactly that gap for every project that is not `web`.
-        frame: defaultViewport(platform),
+        //
+        // Same resolution as the upload: a page that declares its own canvas (a phone-shaped web page)
+        // is measured — and accepted — against that canvas here too.
+        frame: effectiveFrame(document, platform),
       });
       return summarise('document', ['默认'], report);
     }

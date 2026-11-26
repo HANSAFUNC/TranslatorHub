@@ -545,7 +545,9 @@ export function ScreenMockupDialog({
         {/* The platform's own reading of the sketch: the failures here are quiet ones (a picture that
             came out as a grey box, a page that contributed no colour, four states that are copies), so
             the dialog says them out loud, with what to do about each. */}
-        {detail?.mockup.report && !detail.mockup.report.clean ? (
+        {/* Shown for `info` as well: `clean` means "nothing to fix", and a reader still wants to see
+            what the platform noticed (a script that will not run, an end with no keys here). */}
+        {detail?.mockup.report && detail.mockup.report.findings.length ? (
           <div className="bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 mx-4 mt-2 flex flex-col gap-1 rounded-md border px-3 py-2 text-xs">
             <span className="font-medium">这个 UI 页面有 {detail.mockup.report.findings.length} 处可以改进</span>
             {detail.mockup.report.findings.map((finding) => (
