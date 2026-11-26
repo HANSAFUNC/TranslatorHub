@@ -58,6 +58,17 @@ const NON_COPY_TAGS = new Set(['script', 'style', 'template']);
 /** Elements whose raw content is not markup, so the scanner must not read tags inside them. */
 const RAW_TEXT_TAGS = new Set(['script', 'style']);
 
+/**
+ * Elements that are never painted in the frame, whatever they contain.
+ *
+ * `<head>` is document metadata: a `<title>` is the browser tab's label, not a line on the screen, and
+ * neither the editor nor a reader's frame ever shows it. Reading its text as copy made the unkeyed-copy
+ * check fire on every page that has a title — which is every page — and the first caller to hit it
+ * worked that out from the text being its own page title. The test lives here rather than in that one
+ * check because "painted nowhere" is what all three of them mean by hidden.
+ */
+const NOT_PAINTED_TAGS = new Set(['head', 'title', 'meta', 'link', 'base']);
+
 /** Elements that paint a picture — something the platform cannot read a colour out of. */
 const PICTURE_TAGS = new Set(['img', 'image', 'svg', 'picture', 'video', 'canvas', 'object', 'embed']);
 
@@ -138,7 +149,10 @@ export interface LayoutElement {
   background: string | null;
   /** True when it paints something a colour cannot be read from: an image, a gradient, a shape. */
   backgroundPicture: boolean;
-  /** `display:none`, `visibility:hidden` or `opacity:0` — on it or on an ancestor: painted nowhere. */
+  /**
+   * Painted nowhere: `display:none`, `visibility:hidden` or `opacity:0` on it or on an ancestor, or it
+   * is document metadata (`<head>` and what lives there), which no frame ever shows.
+   */
   hidden: boolean;
   /** True when the element declares a stacking order, which is how a page says "overlap intended". */
   zIndex: boolean;
@@ -698,9 +712,11 @@ export function readLayout(html: string): LayoutElement[] {
       element.box && element.origin
         ? { left: element.origin.left, top: element.origin.top, width: element.box.width, height: element.box.height }
         : null;
-    // Hiddenness inherits: a span inside a `display:none` card is painted nowhere, and neither check
-    // may report on it. Parents always come first in this array, so one pass settles it.
+    // Hiddenness inherits: a span inside a `display:none` card is painted nowhere, and none of the
+    // three checks may report on it — nor may they report on what `<head>` carries, which is never
+    // painted at all. Parents always come first in this array, so one pass settles both.
     if (element.parent !== null && elements[element.parent]!.hidden) element.hidden = true;
+    if (NOT_PAINTED_TAGS.has(element.tag)) element.hidden = true;
   }
   return elements;
 }

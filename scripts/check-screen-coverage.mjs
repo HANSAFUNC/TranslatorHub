@@ -83,7 +83,13 @@ const tool = async (name, args) => {
 };
 
 const KEYS = ['course.title', 'course.progress', 'course.exam'];
-const page = (body) => `<!doctype html><html><head><style>.k{position:absolute;left:24px;width:200px;height:24px;color:#101828;background-color:#ffffff}</style></head><body>${body}</body></html>`;
+// The `<title>` is the field report this fixture pins: a tab label is document metadata, not copy, and
+// the day the unkeyed-copy check shipped it reported every page's title. The count below is 1 because
+// the title does not count.
+const page = (body) =>
+  '<!doctype html><html><head><meta charset="utf-8"><title>账号绑定 · 院制课</title>' +
+  '<style>.k{position:absolute;left:24px;width:200px;height:24px;color:#101828;background-color:#ffffff}</style>' +
+  `</head><body>${body}</body></html>`;
 
 try {
   const imported = await tool('import_translations', {
@@ -122,7 +128,7 @@ try {
   const codes = (uploaded.payload?.report?.findings ?? []).map((finding) => finding.code);
   check(codes.includes('TEXT_WITHOUT_KEY'), '没有 key 的那行被点出来了', JSON.stringify(codes));
   const finding = (uploaded.payload?.report?.findings ?? []).find((entry) => entry.code === 'TEXT_WITHOUT_KEY');
-  check(finding?.count === 1, '只报那一行', `count: ${finding?.count}`);
+  check(finding?.count === 1, '只报那一行（<title> 不算）', `count: ${finding?.count}`);
   check(String(finding?.keys?.[0] ?? '').includes('结业考试'), '并且点名了它', JSON.stringify(finding?.keys));
   check(
     !JSON.stringify(uploaded.payload?.report?.findings ?? []).includes('共 3 门课程'),

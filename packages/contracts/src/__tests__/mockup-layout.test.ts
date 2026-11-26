@@ -424,6 +424,26 @@ describe('text that belongs to no key', () => {
     expect(issues).toEqual([]);
   });
 
+  it('leaves document metadata alone: a <title> is a tab label, not copy', () => {
+    // Reported from the field the day after this check shipped: every page has a title, so every page
+    // came back with one finding about it. The caller worked it out from the text being its own title.
+    const head = readLayout(
+      page(`<div data-key="a" style="${box(0, 0, 200, 24)}">课程进度</div>`).replace(
+        '<head>',
+        '<head><title>账号绑定 · 院制课</title><meta name="description" content="说明">',
+      ),
+    );
+    const issues = layoutIssues(head);
+    expect(issues.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')).toBeUndefined();
+    // A stray `<title>` in the body is the same thing: it paints nothing either.
+    const stray = layoutIssues(
+      readLayout(
+        page(`<title>掉在正文里的标题</title><div data-key="a" style="${box(0, 0, 200, 24)}">课程进度</div>`),
+      ),
+    );
+    expect(stray.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')).toBeUndefined();
+  });
+
   it('counts every place but names each text once, and skips what is not shown', () => {
     const issues = layoutIssues(
       readLayout(

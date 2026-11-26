@@ -3119,6 +3119,22 @@ reporter 取自 token、projectName 是名字、按端筛得中、别的端筛�
 **没做的**：仓库扫描到的 key 与平台导入的 key 之间的对账（第 1.86 节里那个 (C)），以及把覆盖率搬上网页——
 这一轮先让 agent 在回路里用得上（MCP 工具）；页面上的呈现是下一步。
 
+### 1.89 `<title>` 不是界面文案：新检查上线第二天的一次真实误报
+
+`TEXT_WITHOUT_KEY` 上线第二天，回路里就来了一条（`0a27e02d…`，会话 `orca-ios-insuretalk-terrylange`）：
+**「TEXT_WITHOUT_KEY 把 `<head>` 里的 `<title>` 当成没挂 key 的界面文案」**。报得对——`<title>` 是浏览器标签页标题，
+画框与编辑器里都不显示，而每个页面都有它，等于每个页面都会多一条 finding。调用端自己从「那行字是我的页标题」
+看出来了，并用 `data-not-copy` 绕过。
+
+修法在读者这一层：`<head>` 以及其中的 `<title>`/`<meta>`/`<link>`/`<base>` 直接算「画不到」（与
+`display:none` 同一个 `hidden` 语义）——三条检查（对比度、重叠、无 key 文案）因此一起免疫，而不是给其中一条打补丁。
+测试钉两处（标准写法的 head + 掉在正文里的 `<title>`），`check-screen-coverage.mjs` 的样张也带上了 `<title>` 并断言
+「只报正文那一行」。**没有**采用调用端提的另一条路（文档里写一句「`<title>` 要自己标 `data-not-copy`」）：
+每个调用端都要踩一次的坑该由平台判断，不该变成一条写作规则。
+
+验证：688 单测 / lint 0；`check-screen-coverage`（13/13）、`check-clip-declaration`、`check-replica` 对重新部署后的栈全过；
+报告走 `update_agent_report` 记回 `fixed`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
