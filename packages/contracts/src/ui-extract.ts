@@ -344,6 +344,14 @@ function stringsInExpression(expression: string): { text: string | null; key: st
   return [];
 }
 
+/**
+ * A tag name starting at an exact position, read with a sticky regex so nothing is copied to look.
+ *
+ * Module level and stateful (`lastIndex`), which is safe here for the reason any sticky regex is: the
+ * position is assigned immediately before every use, and the match is read immediately after.
+ */
+const TAG_NAME = /[A-Za-z][\w.:-]*/y;
+
 /** Attributes that hold user-visible copy. */
 const TEXT_ATTRIBUTES = ['placeholder', 'title', 'alt', 'aria-label', 'label', 'description', 'subtitle', 'caption'];
 
@@ -554,7 +562,11 @@ export function parseJsx(source: string): ParsedElement[] {
         tokenizer.position += 2;
         continue;
       }
-      const nameMatch = /^[A-Za-z][\w.:-]*/.exec(source.slice(tokenizer.position + 1));
+      // Sticky, from the position, rather than `exec(source.slice(position + 1))`: that slice copies
+      // everything from here to the end of the page, once per element, which is quadratic in the size
+      // of the page — a 12,000-element replica took 5.9 s inside a transaction that expires after 5.
+      TAG_NAME.lastIndex = tokenizer.position + 1;
+      const nameMatch = TAG_NAME.exec(source);
       if (!nameMatch) {
         tokenizer.position += 1;
         continue;
@@ -621,11 +633,42 @@ export function parseJsx(source: string): ParsedElement[] {
  * in a letter, so a character-only rule reads `return <div>` as `return < div`.
  */
 function looksLikeTagStart(source: string, index: number): boolean {
-  const before = source.slice(0, index).replace(/\s+$/, '');
-  if (/(?:^|[\s;{(,:=!&|?])(?:return|yield|await|else|do|case|default|typeof|in|of)$/.test(before)) return true;
-  const last = before.slice(-1);
+  // Read backwards from the `<`, over a bounded window, instead of slicing everything before it and
+  // running a regex over that. `source.slice(0, index).replace(/\s+$/, '')` ran once per `<` and the
+  // `\s+$` alternation scans to the end of the string before it fails, so the cost grew with the page
+  // *squared*: 5.9 s on a 12,000-element replica, inside a transaction that expires after five seconds.
+  // The window is enough for the longest answer this decision needs — a keyword (`default`, seven
+  // letters) and the character before it — and the whitespace run before it is skipped whole, which is
+  // linear across a page because each run is only ever walked by the `<` right after it.
+  let end = index;
+  while (end > 0 && isSpace(source.charCodeAt(end - 1))) end -= 1;
+  let start = end;
+  while (start > 0 && start > end - 32 && isWordChar(source.charCodeAt(start - 1))) start -= 1;
+  const word = source.slice(start, end);
+  if (KEYWORDS.has(word) && (start === 0 || KEYWORD_BOUNDARY.test(source[start - 1]!))) return true;
+  const last = end > 0 ? source[end - 1]! : '';
   if (last === '>') return true; // `=> <div>` and `a > <b>`
-  return !/[\w$)\]'"`]/.test(last);
+  return !NOT_A_TAG_AFTER.test(last);
+}
+
+/** The words after which a `<` opens an element: `return <div>` is the commonest line of JSX there is. */
+const KEYWORDS = new Set(['return', 'yield', 'await', 'else', 'do', 'case', 'default', 'typeof', 'in', 'of']);
+const KEYWORD_BOUNDARY = /[\s;{(,:=!&|?]/;
+/** A character that can end an identifier, a literal or a closing bracket — never a tag start. */
+const NOT_A_TAG_AFTER = /[\w$)\]'"`]/;
+
+function isSpace(code: number): boolean {
+  return code === 32 || code === 10 || code === 13 || code === 9 || code === 12 || code === 11;
+}
+
+function isWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
 }
 
 const VOID_ELEMENTS = new Set(['input', 'img', 'br', 'hr', 'meta', 'link', 'source', 'track', 'area', 'base', 'col', 'embed', 'param', 'wbr']);

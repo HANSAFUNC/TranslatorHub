@@ -349,3 +349,37 @@ describe('colours from elsewhere, pictures from the payload', () => {
     expect(images.map((node) => node.text)).toEqual(['院徽', '保障计划']);
   });
 });
+
+/**
+ * Two guards on the tokenizer, both from a measured regression rather than from taste.
+ *
+ * `looksLikeTagStart` used to slice everything before each `<` and run `/\s+$/` over it. That regex
+ * scans to the end of its input before it fails, so a 12,000-element replica took 5.9 seconds to parse
+ * — inside a transaction that expires after five, on a read path that recomputes the report every time.
+ * The fix reads backwards over a bounded window; these two tests are what keeps it that way.
+ */
+describe('the tokenizer, at the size a real page reaches', () => {
+  it('still reads a keyword as a tag start when whitespace separates them', () => {
+    // The bounded window must not turn `return` + a run of newlines into "some identifier before a `<`".
+    const source = `return${'\n'.repeat(40)}<div className="card">我的</div>`;
+    const elements = parseJsx(source);
+    expect(elements.map((element) => element.tag)).toEqual(['div']);
+  });
+
+  it('parses a page with twelve thousand elements without going quadratic', () => {
+    // Generous on purpose: the point is to catch the *shape* (quadratic ≈ 6 s here) rather than to
+    // measure, so the bound is ~100× the linear cost and a slow machine still passes.
+    const rows = Array.from(
+      { length: 12_000 },
+      (_, at) => `<div class="b" style="left:${at % 390}px" data-key="k${at}">第 ${at} 行</div>`,
+    ).join('');
+    const source = `<!doctype html><html><body>${rows}</body></html>`;
+    const started = Date.now();
+    const roots = parseJsx(source);
+    const took = Date.now() - started;
+    const count = (nodes: ReturnType<typeof parseJsx>): number =>
+      nodes.reduce((sum, node) => sum + 1 + count(node.children), 0);
+    expect(count(roots)).toBe(12_002); // the rows, plus `<html>` and `<body>`
+    expect(took, `parsing 12k elements took ${took}ms`).toBeLessThan(3000);
+  });
+});
