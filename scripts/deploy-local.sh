@@ -48,10 +48,18 @@ echo "== current image: $(layers) layers"
 if [ "$(layers)" -ge "$DEPTH_LIMIT" ]; then
   echo "== flattening (layer builds cannot go deeper without hitting Docker's limit)"
   docker rm -f localehub-flatten >/dev/null 2>&1 || true
-  docker create --name localehub-flatten "$IMAGE:latest" >/dev/null
-  docker export localehub-flatten | docker import - "$IMAGE:base" >/dev/null
-  docker rm localehub-flatten >/dev/null
-  echo "== flattened into $IMAGE:base ($(docker image inspect "$IMAGE:base" --format '{{len .RootFS.Layers}}') layer)"
+  # Flattening needs a container of the image being flattened, and past Docker's layer limit even that
+  # is refused ("max depth exceeded" on `docker create`). So this is best-effort: when it cannot run,
+  # the build still works as long as the Dockerfile starts FROM `:base` and `:base` carries what the
+  # build needs (node_modules). The web image hit exactly this: 129 layers, unflattenable, undeployable.
+  if docker create --name localehub-flatten "$IMAGE:latest" >/dev/null 2>&1; then
+    docker export localehub-flatten | docker import - "$IMAGE:base" >/dev/null
+    docker rm localehub-flatten >/dev/null
+    echo "== flattened into $IMAGE:base ($(docker image inspect "$IMAGE:base" --format '{{len .RootFS.Layers}}') layer)"
+  else
+    echo "== cannot flatten: $IMAGE:latest is past Docker's layer limit, so no container can be made from it."
+    echo "   The build continues from $IMAGE:base — if that is missing, this deploy cannot proceed."
+  fi
 fi
 # A layer Dockerfile that starts `FROM $IMAGE:base` needs that tag to exist locally — the flatten above
 # is what creates it, and nothing else does. Without it the build asks Docker Hub for an image by that

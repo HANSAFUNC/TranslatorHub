@@ -26,6 +26,15 @@ interface QaIssue {
   severity: string;
   message: string;
   status: string;
+  /**
+   * What the string reads in the project's source language, and in the locale that broke the rule.
+   *
+   * A rule code and a sentence name the problem and nothing else: a fixer reading 「占位符不一致」 has to
+   * know *which* placeholder, and that is only visible by reading both sides. Null when the entry has
+   * since been deleted — the issue outlives the row it was about.
+   */
+  source: string | null;
+  value: string | null;
 }
 
 interface QaReport {
@@ -200,6 +209,8 @@ export default function QaPage() {
                   <TableHead>严重度</TableHead>
                   <TableHead>Key</TableHead>
                   <TableHead>Locale</TableHead>
+                  <TableHead>原文</TableHead>
+                  <TableHead>译文</TableHead>
                   <TableHead>规则</TableHead>
                   <TableHead>说明</TableHead>
                 </TableRow>
@@ -212,6 +223,10 @@ export default function QaPage() {
                     </TableCell>
                     <TableCell className="font-mono text-xs">{issue.translationKey}</TableCell>
                     <TableCell className="font-mono text-xs">{issue.localeCode}</TableCell>
+                    <TableCell className="text-muted-foreground max-w-56 truncate text-xs">{issue.source ?? '—'}</TableCell>
+                    <TableCell className="max-w-56 truncate text-xs">
+                      {issue.value ?? <span className="text-muted-foreground">—</span>}
+                    </TableCell>
                     <TableCell className="text-muted-foreground font-mono text-xs">{issue.ruleCode}</TableCell>
                     <TableCell className="text-sm">{issue.message}</TableCell>
                   </TableRow>

@@ -300,6 +300,13 @@ export default function TranslationsPage() {
                     <TableRow>
                       <TableHead>Key</TableHead>
                       <TableHead>Locale</TableHead>
+                      {/* The reference column, and the language is named in it: 「原文」 is whichever
+                          locale the project is sourced from, and a reader comparing a translation has
+                          to know which language they are comparing against. It was missing here while
+                          the page's own description promised 「原文与译文并排」 — the detail pane had it,
+                          the list did not, so scanning 5,000 rows showed translations with nothing to
+                          read them against. */}
+                      <TableHead>原文{project?.sourceLocale ? `（${project.sourceLocale}）` : ''}</TableHead>
                       <TableHead>译文</TableHead>
                       <TableHead>状态</TableHead>
                       <TableHead className="text-right">更新</TableHead>
@@ -318,6 +325,9 @@ export default function TranslationsPage() {
                           {entry.namespace ? <div className="text-muted-foreground text-xs">{entry.namespace}</div> : null}
                         </TableCell>
                         <TableCell className="font-mono text-xs">{entry.locale}</TableCell>
+                        <TableCell className="text-muted-foreground max-w-56 truncate">
+                          {entry.source ?? '—'}
+                        </TableCell>
                         <TableCell className="max-w-56 truncate">
                           {entry.value || <span className="text-muted-foreground">（空）</span>}
                           {entry.appliedToRepoAt ? (

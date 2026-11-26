@@ -115,8 +115,8 @@ export class QaService {
     filters: { locale?: string; severity?: QaSeverity; status?: 'OPEN' | 'RESOLVED' | 'IGNORED'; limit?: number } = {},
   ) {
     assertRole(actor, projectId, Role.READONLY);
-    return this.prisma.tenant.withOrganization(actor.organizationId, (tx) =>
-      tx.qaIssue.findMany({
+    return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
+      const rows = await tx.qaIssue.findMany({
         where: {
           projectId,
           ...(filters.locale ? { localeCode: filters.locale } : {}),
@@ -125,8 +125,24 @@ export class QaService {
         },
         orderBy: [{ severity: 'asc' }, { createdAt: 'desc' }],
         take: Math.min(filters.limit ?? 100, 500),
-      }),
-    );
+        // The row a fixer reads: what the string says in the source, and what it says in the locale
+        // that broke the rule. A rule code and a sentence ("a variable of the source is missing") name
+        // the problem and nothing else, so without these two the list is a list of complaints about
+        // text nobody can see.
+        include: { entry: { include: { key: { include: { sourceVersions: { orderBy: { version: 'desc' }, take: 1 } } } } } },
+      });
+      // Flattened the way the translations read hands its rows over: the page shows text, not rows, and
+      // a nested join in the response is a shape every reader has to learn. Null when the entry has
+      // since been deleted — the issue outlives the row it was about.
+      return rows.map((row) => {
+        const { entry, ...issue } = row;
+        return {
+          ...issue,
+          source: entry?.key.sourceVersions[0]?.value ?? null,
+          value: entry?.value ?? null,
+        };
+      });
+    });
   }
 
   async report(actor: ActorContext, projectId: string) {

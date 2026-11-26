@@ -3165,6 +3165,36 @@ reporter 取自 token、projectName 是名字、按端筛得中、别的端筛�
 **「还有什么没修」现在剩**：覆盖率上网页、本地 `mockup check` 的多帧输入（等调用端回音）、`get_screen_coverage`
 的列表分页、以及三件按设计不修的（压在图上的对比度、S5 文本溢出、与工程/截图比对的「少画图/颜色不对」）。
 
+### 1.91 译文旁边要有原文：编辑器与质量中心都按**源语言**显示「原文」列
+
+用户：「显示在UI界面上的文字要显示中文 然后中文再对照其他语言 要根据源语言来」。照着现在的界面看，
+缺的正是**列表里的原文**：
+
+- 项目编辑器（`/projects/:id/translations`）的列表是 `Key | Locale | 译文 | 状态 | 更新`——**没有原文**，
+  而这一页自己的说明写着「原文与译文并排」。逐条看右栏详情时有（`原文（zh-Hans）`），一屏一屏扫 5,000 条时没有：
+  审查的人看到的是译文，拿它跟什么对，只能靠 Key 去猜。现在列表多一列 `原文（<项目源语言>）`，
+  列名里带上语言（「原文」是哪一种语言，读的人得知道）。审核页早就有这一列，这次是把编辑器和它对齐。
+- 质量中心（`/qa`）的问题列表是 `严重度 | Key | Locale | 规则 | 说明`：一条「占位符不一致」只说了哪条规则，
+  没说**哪个占位符**——修的人看不到原文也看不到那条坏掉的译文。现在两列都上，`source`/`value` 由 API 展平
+  （和翻译读取一样的形状：页面要的是文字，不是一个嵌套 join 让每个读者自己学）。
+
+界面里的中文按**项目的源语言**来（这里 `zh-Hans`）：`entry.source` 取自 key 的源语言版本，
+不是「把界面写死成中文」。源语言是别的语言时，列名与内容跟着变。
+
+**顺带修掉一个把 web 部署卡死的坑**（这一轮 deploy 时踩到，不是本轮引入）：`docker/local-layer-web.Dockerfile`
+的 `FROM localehub-web:latest` 每部署一次就在上一次的产物上叠一层，web 镜像涨到 **129 层**——超过 Docker 的
+125 层上限，容器 recreate 直接失败（`max depth exceeded`），而脚本里的 flatten 救命路径**也跑不了**：
+flatten 需要 `docker create`，而那正是被上限拒绝的调用。三处一起改：`FROM localehub-web:base`（api 那个
+Dockerfile 一直是这样，它 27 层很健康）、把 runtime 尾巴写回 layer 文件（`USER node` / `EXPOSE 3000` /
+`CMD next start`——`:base` 是 `docker export | import` 出来的，CMD/ENTRYPOINT/USER/ENV 全被丢掉了，
+少了这几行就是 「no command specified」）、flatten 变成尽力而为并说明原因。
+结果：**129 层 → 9 层，镜像 12.3 GB → 1.51 GB**，随后 prune 掉 14.66 GB 悬空镜像。
+
+验证：690 单测 / 203 集成 / lint 0 / typecheck 16 全过；无头 Chrome 真渲染核对两处——编辑器列表
+（`原文（zh-Hans）` 一击即中 → One-Take Success）与质量中心（`共 {n} 门课程` → `No variable here` +
+`PLACEHOLDER_MISMATCH`），QA 那条数据是探针项目现造现看、看完删掉；`check-inline-edit` 与 `check-replica`
+（都会驱动这两个页面）对重新部署后的栈全过。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
