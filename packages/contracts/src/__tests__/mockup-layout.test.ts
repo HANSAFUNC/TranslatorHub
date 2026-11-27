@@ -130,6 +130,60 @@ describe('low contrast', () => {
     expect(geometric(issues)).toEqual([]);
   });
 
+  it('stays quiet about a picture sized by its HTML attributes, which is how a cut-out is written', () => {
+    // The field case: a card's cut-out is `<img src="data:…" width="358" height="138">` — the numbers
+    // in the *attributes*, not in a style. A browser honours those as presentational hints, so the
+    // picture covers the text and the contrast check has nothing it can read; reading only CSS left
+    // the picture with no box, so `1200/2000` was compared against the page's own background and a
+    // finished frame came back with three findings about colours it cannot see.
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<img src="data:image/png;base64,AAAA" width="358" height="138" style="position:absolute;left:16px;top:100px">` +
+            `<div style="position:absolute;left:20px;top:118px;width:90px;height:16px;color:#FF7744">1200/2000</div>`,
+        ),
+      ),
+    );
+    expect(geometric(issues)).toEqual([]);
+  });
+
+  it('reads the attributes only where a browser honours them, and only bare numbers', () => {
+    // A `<div width="200">` is markup a browser ignores, so reading it would put a box where nothing
+    // is painted — and a size that is not a number (`width="50%"`) is one this reader cannot work out.
+    const ignored = layoutIssues(
+      readLayout(
+        page(
+          `<div width="200" height="40" style="position:absolute;left:0;top:0"></div>` +
+            `<span style="${box(0, 0, 80, 18, 'color:#fdfdfd;')}">几乎白的字</span>`,
+        ),
+      ),
+    );
+    expect(ignored.map((issue) => issue.code)).toContain('LOW_CONTRAST');
+
+    const percent = layoutIssues(
+      readLayout(
+        page(
+          `<img src="data:image/png;base64,AAAA" width="50%" height="100%" style="position:absolute;left:0;top:0">` +
+            `<span style="${box(0, 0, 80, 18, 'color:#fdfdfd;')}">几乎白的字</span>`,
+        ),
+      ),
+    );
+    expect(percent.map((issue) => issue.code)).toContain('LOW_CONTRAST');
+  });
+
+  it('lets the CSS size win over the attribute, which is what a browser does with both', () => {
+    // `width` CSS beats the `width` attribute, so a picture whose style says 40×40 covers nothing.
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<img src="data:image/png;base64,AAAA" width="200" height="90" style="${box(0, 0, 40, 40)}">` +
+            `<span style="${box(0, 0, 80, 18, 'color:#fdfdfd;')}">几乎白的字</span>`,
+        ),
+      ),
+    );
+    expect(issues.map((issue) => issue.code)).toContain('LOW_CONTRAST');
+  });
+
   it('says nothing about text that is not shown', () => {
     const issues = layoutIssues(
       readLayout(page(`<div style="${box(0, 0, 200, 40, 'background-color:#ffffff;display:none;')}"><span style="color:#fff">白字</span></div>`)),

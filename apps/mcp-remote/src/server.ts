@@ -43,6 +43,9 @@ import {
   remoteScreenMapPrompt,
   remoteSketchPrompt,
   resolveLocaleTag,
+  spellingNote,
+  spellingVariants,
+  visibleKey,
   type RemoteMcpTool,
 } from '@localehub/contracts';
 import { assertProjectBound, assertRole, assertScope, type ActorContext } from '@localehub/permissions';
@@ -523,7 +526,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           ...(input.cursor ? { cursor: { id: input.cursor } } : {}),
           orderBy: { id: 'asc' },
         });
-        return rows.map((entry) => ({
+        const shape = (entry: (typeof rows)[number], spellingNote?: string) => ({
           entryId: entry.id,
           key: entry.key.key,
           namespace: entry.key.namespace.name,
@@ -533,7 +536,43 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           status: entry.status,
           source: entry.key.sourceVersions[0]?.value ?? null,
           revision: entry.revision,
-        }));
+          ...(spellingNote ? { spellingNote } : {}),
+        });
+        if (rows.length || !input.query) return rows.map((entry) => shape(entry));
+
+        // Nothing matched the text as written — which is not the same as the key not being here. A key's
+        // identity is its exact characters, and the same key arrives spelled two ways depending on the
+        // road it took: a `.strings` file writes a line break as `\` + `n`, a JSON export writes the same
+        // two characters meaning one, and a page written by hand may carry either. An empty list leaves
+        // the caller to guess which, one probe at a time — the field round did exactly that. So one more
+        // look, with the other spellings of what was asked for, and the answer says which it found.
+        const variants = spellingVariants(input.query);
+        if (!variants.length) return [];
+        const spelled = await tx.translationEntry.findMany({
+          where: {
+            projectId: input.project_id,
+            ...(input.locale ? { localeCode: input.locale } : {}),
+            ...(input.status ? { status: input.status as never } : {}),
+            key: {
+              archivedAt: null,
+              ...(input.platform ? { platform: input.platform as never } : {}),
+              key: { in: variants },
+            },
+          },
+          include: { key: { include: { namespace: true, sourceVersions: { orderBy: { version: 'desc' }, take: 1 } } } },
+          take: Math.min(input.limit ?? 50, 200),
+          orderBy: { id: 'asc' },
+        });
+        return spelled.map((entry) => {
+          const note = spellingNote(input.query!, entry.key.key);
+          return shape(
+            entry,
+            note
+              ? `按你写的写法没有这条 key，但平台里有一条只差转义写法：${note.difference}。` +
+                `平台侧是 \`${visibleKey(note.existing)}\`——按这个字面内容写。`
+              : undefined,
+          );
+        });
       });
     },
   );

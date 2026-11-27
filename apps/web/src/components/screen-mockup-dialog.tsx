@@ -556,7 +556,9 @@ export function ScreenMockupDialog({
                   {finding.severity === 'warning' ? '⚠ ' : '· '}
                   {finding.title}
                 </span>
-                <span className="text-muted-foreground pl-3">{finding.advice}</span>
+                {/* Pre-line: an advice that names the keys the platform holds is a list, and a list run
+                    together into one paragraph is the shape that made the caller guess in the first place. */}
+                <span className="text-muted-foreground pl-3 whitespace-pre-line">{finding.advice}</span>
               </div>
             ))}
           </div>

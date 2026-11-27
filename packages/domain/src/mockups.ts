@@ -1,6 +1,6 @@
 import { Prisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
-import { analyseClips, effectiveFrame, ErrorCode, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
+import { analyseClips, effectiveFrame, ErrorCode, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, spellingNote, spellingVariants, spellingVariantsOf, type KeySpellingNote, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
 import { createHash } from 'node:crypto';
 
 /**
@@ -654,6 +654,50 @@ export interface UpsertScreenMockupResult {
 }
 
 /**
+ * The keys a project holds that the caller's missing keys differ from only in how an escape is written.
+ *
+ * A marker that points at nothing has two very different causes, and only one of them is the caller's to
+ * fix: the key may not be imported yet, or it may be imported and spelled the other way — a `.strings`
+ * file writes a line break as `\` + `n`, an HTML attribute may carry either, and the two are different
+ * keys to a matcher and the same key to a reader. The field round: a caller followed the guide, wrote a
+ * real line break, and was told the key it had just written was missing, with no way to tell which of
+ * the two the platform held short of guessing.
+ *
+ * The platform never rewrites the caller's key — it cannot know which spelling the app looks up — so
+ * what it can do is name the one it holds. Asked by exact key over the variants of the misses only, so
+ * it is a handful of rows on the upload path and nothing at all on the common one where every marker
+ * matched.
+ */
+export async function spellingNearMisses(
+  tx: PrismaTypes.TransactionClient,
+  projectId: string,
+  missing: readonly { key: string; namespace: string }[],
+): Promise<KeySpellingNote[]> {
+  const variants = spellingVariantsOf(missing.map((marker) => marker.key));
+  if (!variants.length) return [];
+  const rows = await tx.translationKey.findMany({
+    where: { projectId, key: { in: variants }, archivedAt: null },
+    select: { key: true, namespace: { select: { name: true } } },
+  });
+  if (!rows.length) return [];
+  // Matched through the namespace too, like every other key lookup here: the same string on two ends of
+  // a product may legitimately be two keys, and saying "platform holds this" about the wrong one would
+  // send the caller to write a key that is still not theirs.
+  const held = new Map(rows.map((row) => [`${row.namespace.name}\u0000${row.key}`, row.key]));
+  const notes = new Map<string, KeySpellingNote>();
+  for (const marker of missing) {
+    for (const variant of spellingVariants(marker.key)) {
+      const found = held.get(`${marker.namespace}\u0000${variant}`);
+      if (found === undefined) continue;
+      const note = spellingNote(marker.key, found);
+      if (note) notes.set(`${note.reported}\u0000${note.existing}`, note);
+      break;
+    }
+  }
+  return [...notes.values()];
+}
+
+/**
  * Create or replace a screen mockup, and report which of its markers point at nothing.
  *
  * Unmatched markers are stored, not rejected. A sketch is frequently uploaded while the caller is
@@ -754,6 +798,13 @@ export async function upsertScreenMockup(
     text: marker.text ?? null,
     missing: !known.has(`${marker.namespace}\u0000${marker.key}`),
   }));
+  // Asked only about the misses, and only when there are any: an upload whose markers all matched pays
+  // nothing for this, which is nearly every upload.
+  const nearMisses = await spellingNearMisses(
+    tx,
+    input.projectId,
+    reportMarkers.filter((marker) => marker.missing),
+  );
   const report = input.image
     ? input.image.mimeType === 'image/svg+xml'
       ? analyzeSketch({
@@ -763,6 +814,7 @@ export async function upsertScreenMockup(
           ...(input.expectations ? { expectations: input.expectations } : {}),
           platform: input.platform,
           projectEnds: ends,
+          nearMisses,
         })
       : // A raster is pixels, not markup: running the sketch analyzer over PNG bytes found no pictures
         // and no colours every time, and told every screenshot it looked like a wireframe. Nothing here
@@ -773,6 +825,7 @@ export async function upsertScreenMockup(
           height: input.image.height,
           markers: reportMarkers,
           legend: input.legend ?? [],
+          nearMisses,
         })
     : analyzeDocument({
         document: input.document!,
@@ -789,6 +842,7 @@ export async function upsertScreenMockup(
         ...(input.expectations ? { expectations: input.expectations } : {}),
         platform: input.platform,
         projectEnds: ends,
+        nearMisses,
       });
 
   const data = {

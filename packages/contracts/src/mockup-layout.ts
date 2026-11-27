@@ -243,20 +243,67 @@ export function declarations(body: string): Map<string, string> {
 
 const PX = /^-?\d+(?:\.\d+)?px$/;
 
-/** The box a declaration set states, or null when it does not state all four numbers in px. */
-function boxOf(style: Map<string, string>): LayoutBox | null {
-  const left = style.get('left');
-  const top = style.get('top');
-  const width = style.get('width');
-  const height = style.get('height');
-  if (!left || !top || !width || !height) return null;
-  if (!PX.test(left) || !PX.test(top) || !PX.test(width) || !PX.test(height)) return null;
-  return {
-    left: Number.parseFloat(left),
-    top: Number.parseFloat(top),
-    width: Number.parseFloat(width),
-    height: Number.parseFloat(height),
-  };
+/**
+ * Tags whose `width`/`height` **attributes** a browser honours, as presentational hints.
+ *
+ * `<img src="data:…" width="358" height="138">` is how a cut-out arrives — the numbers in the
+ * attributes, no style at all — and the picture then paints at that size. Reading only the CSS left it
+ * with no box, which is not a neutral mistake: whatever the picture hides became visible to the checks,
+ * and a text box drawn on top of one was compared against the colour *behind* the picture.
+ *
+ * Only these tags, because a `width` attribute on a `<div>` is markup a browser ignores, and putting a
+ * box where nothing is painted is the same mistake in the other direction. `svg`/`image` are geometry
+ * attributes, `table`/`td`/`th`/`col` the legacy presentational ones a browser still honours.
+ */
+const DIMENSION_ATTRIBUTE_TAGS = new Set([
+  'img',
+  'image',
+  'svg',
+  'video',
+  'canvas',
+  'iframe',
+  'embed',
+  'object',
+  'input',
+  'table',
+  'td',
+  'th',
+  'col',
+  'hr',
+]);
+
+/** A px length as a number, or null when the value is absent or not one this reader can read. */
+function pxOrNull(value: string | undefined): number | null {
+  if (value === undefined || !PX.test(value)) return null;
+  return Number.parseFloat(value);
+}
+
+/**
+ * An HTML dimension attribute as a number, or null.
+ *
+ * A bare integer is px (`width="358"`, what every export writes). Percentages are legal there
+ * (`width="50%"`) and are not a size this reader can work out, so they read as no size at all — the
+ * safe direction, like `offsetOr` for `left`.
+ */
+function attributeSize(tag: string, value: string | undefined): number | null {
+  if (value === undefined || !DIMENSION_ATTRIBUTE_TAGS.has(tag)) return null;
+  const text = value.trim();
+  return /^\d+$/.test(text) ? Number.parseInt(text, 10) : null;
+}
+
+/**
+ * The box an element states, or null when the page does not give all four numbers in px.
+ *
+ * `width`/`height` can be written twice — as CSS properties and as HTML attributes — and CSS wins,
+ * which is what a browser does with both.
+ */
+function boxOf(style: Map<string, string>, attributes: Record<string, string>, tag: string): LayoutBox | null {
+  const left = pxOrNull(style.get('left'));
+  const top = pxOrNull(style.get('top'));
+  const width = pxOrNull(style.get('width')) ?? attributeSize(tag, attributes.width);
+  const height = pxOrNull(style.get('height')) ?? attributeSize(tag, attributes.height);
+  if (left === null || top === null || width === null || height === null) return null;
+  return { left, top, width, height };
 }
 
 /* --------------------------------------------------------------- colour */
@@ -759,7 +806,7 @@ const GENERATES_TEXT = /content\s*:\s*(?!\s*(?:none\b|normal\b|''|""))/;
 
 function applyStyle(element: LayoutElement, style: Map<string, string>): void {
   element.style = style;
-  element.box = boxOf(style);
+  element.box = boxOf(style, element.attributes, element.tag);
   element.color = parseColour(style.get('color') ?? null);
   element.background = parseColour(style.get('background-color') ?? null);
   const shorthand = style.get('background') ?? '';

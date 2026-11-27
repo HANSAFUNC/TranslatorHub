@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { FINDING_CODES, analyzeDocument, analyzeRasterImage, analyzeSketch } from '../mockup-report';
 import { documentAssets, documentMarkers, isFullDocument, normalizeDocument } from '../mockup-document';
+import { spellingNotes } from '../key-spelling';
 import {
   REMOTE_MCP_IMPORT_GUIDE,
   REMOTE_MCP_INSTRUCTIONS,
@@ -94,6 +95,44 @@ describe('what the report notices', () => {
     });
     const finding = report.findings.find((entry) => entry.code === 'MISSING_KEYS')!;
     expect(finding.advice).toContain('data-key');
+  });
+
+  it('names the spelling the platform holds when the key was only written the other way', () => {
+    // The field round: the project's keys carry a line break as `\`+`n`, the guide taught callers to
+    // write a real one, and the report answered with the key the caller had just written — so the only
+    // way forward was to guess. Naming both sides ends it in one read.
+    const written = '第一行\n第二行';
+    const held = '第一行\\n第二行';
+    const report = analyzeSketch({
+      svg: page('<image href="data:image/png;base64,AA"/><rect fill="#306eee"/>'),
+      markers: [{ key: written, text: '第一行\n第二行', missing: true }],
+      legend: [{ name: 'card' }],
+      nearMisses: spellingNotes([written], [held]),
+    });
+    const finding = report.findings.find((entry) => entry.code === 'MISSING_KEYS')!;
+    expect(finding.nearMisses).toEqual([
+      {
+        reported: written,
+        existing: held,
+        difference: '平台侧是「\\n」两个字符，你写的是真换行',
+      },
+    ]);
+    expect(finding.advice).toContain('平台侧是「\\n」两个字符，你写的是真换行');
+    // The held key is shown in a form where the two spellings do not look alike, which is the whole
+    // difficulty: a real line break and `\`+`n` print the same in a terminal.
+    expect(finding.advice).toContain('第一行\\n第二行');
+    expect(finding.advice).toContain('search_translation_keys');
+  });
+
+  it('leaves the advice alone when no spelling explains the miss', () => {
+    const report = analyzeSketch({
+      svg: page('<image href="data:image/png;base64,AA"/><rect fill="#306eee"/>'),
+      markers: [{ key: 'home.title', text: '我的', missing: true }],
+      legend: [{ name: 'card' }],
+    });
+    const finding = report.findings.find((entry) => entry.code === 'MISSING_KEYS')!;
+    expect(finding.nearMisses).toBeUndefined();
+    expect(finding.advice).not.toContain('写法');
   });
 
   it('is clean when there is nothing to say', () => {

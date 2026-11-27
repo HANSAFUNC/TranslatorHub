@@ -109,7 +109,11 @@ interface UploadResult {
     frames: { title: string; markers: number }[];
   };
   components: { index: number; name: string; count: number }[];
-  report: { findings: { code: string; title: string; advice: string }[]; clean: boolean; stats?: Record<string, number> };
+  report: {
+    findings: { code: string; title: string; advice: string; nearMisses?: unknown[] }[];
+    clean: boolean;
+    stats?: Record<string, number>;
+  };
   imagePath: string;
 }
 
@@ -746,6 +750,107 @@ describe('screen mockups', () => {
     // And without the flag the list stays the cheap shape it was: a list of screens, not a report.
     const plain = await call<{ unmatchedKeys?: number }[]>(`/projects/${projectId}/mockups`, { token: session.token });
     expect(plain.body.data!.every((entry) => entry.unmatchedKeys === undefined)).toBe(true);
+  }, 60_000);
+
+  it('does not report contrast for text drawn on an inlined cut-out', async () => {
+    // The field round, end to end: a card's cut-out arrives as `<img src="data:…" width="358" height="138">`
+    // — the numbers in the *attributes*, no style at all — and a line of copy sits on top of it. The
+    // platform compared that copy against the colour behind the picture and reported three findings about
+    // colours it cannot see, which is the one thing the guide promises it will not do.
+    const page = (image: string): string =>
+      '<!doctype html><html><body>' +
+      image +
+      '<div data-key="checkout.title" style="position:absolute;left:20px;top:118px;width:90px;height:16px;color:#FF7744">1200/2000</div>' +
+      '</body></html>';
+    const cutOut =
+      '<img src="data:image/png;base64,AA" width="358" height="138" style="position:absolute;left:16px;top:100px">';
+    const upload = (name: string, document: string) =>
+      call<UploadResult>(`/projects/${projectId}/mockups`, {
+        method: 'POST',
+        token: session.token,
+        body: { name, platform: 'ios', locale: 'en-US', document, replace: true },
+      });
+
+    const covered = await upload('contrast-over-cutout', page(cutOut));
+    expect(covered.status, JSON.stringify(covered.body.error)).toBe(201);
+    expect(covered.body.data!.report.findings.map((entry) => entry.code)).not.toContain('LOW_CONTRAST');
+
+    // And the same copy with nothing under it is a real finding, so the check is not simply switched off
+    // for pages that carry a picture somewhere.
+    const bare = await upload('contrast-without-cutout', page(''));
+    expect(bare.status, JSON.stringify(bare.body.error)).toBe(201);
+    expect(bare.body.data!.report.findings.map((entry) => entry.code)).toContain('LOW_CONTRAST');
+  }, 60_000);
+
+  it('names the spelling the platform holds when a key misses only by how it is written', async () => {
+    // The whole round, end to end, because every part of it was reported separately and none of them is
+    // the point alone: a project's key carries a real line break, a page is written with the escape as
+    // the two characters a `.strings` file uses (`\` + `n`), and the report has to say which of the two
+    // the platform holds. Before this, the answer was "this key is missing" — about the key the caller
+    // had just read out of its own file — and the only way through was to guess.
+    const held = '两行文案\n第二行';
+    const written = '两行文案\\n第二行'; // `\` + `n`, not a line break
+    const imported = await client!.callTool({
+      name: 'import_translations',
+      arguments: {
+        project_id: projectId,
+        confirm: true,
+        files: [
+          {
+            path: 'ios/en-US/Localizable.strings',
+            locale: 'en-US',
+            platform: 'ios',
+            entries: [{ key: held, value: 'Learn and improve' }],
+          },
+        ],
+      },
+    });
+    expect(imported.isError, JSON.stringify(imported.content)).toBeFalsy();
+
+    const html =
+      '<!doctype html><html><body>' +
+      `<div data-key="${written}" style="position:absolute;left:16px;top:100px;width:240px;height:40px">Learn and improve</div>` +
+      '</body></html>';
+    const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
+      method: 'POST',
+      token: session.token,
+      body: { name: 'spelling-probe', platform: 'ios', locale: 'en-US', document: html, replace: true },
+    });
+    expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
+    const finding = uploaded.body.data!.report.findings.find((entry) => entry.code === 'MISSING_KEYS')!;
+    expect(finding.advice).toContain('平台侧是真换行，你写的是「\\n」两个字符');
+    // The held key is shown in a form where the two spellings do not look alike, which is the whole
+    // difficulty: a real line break and `\` + `n` print the same in a terminal.
+    expect(finding.advice).toContain('两行文案⏎第二行');
+
+    // And again on a read. A page's report is recomputed on every look, so an answer that only lived in
+    // the upload response would vanish exactly where a person reads it — in the editor.
+    const detail = await call<{ mockup: { report: { findings: { code: string; advice: string }[] } } }>(
+      `/projects/${projectId}/mockups/${uploaded.body.data!.mockupId}`,
+      { token: session.token },
+    );
+    const reread = detail.body.data!.mockup.report.findings.find((entry) => entry.code === 'MISSING_KEYS')!;
+    expect(reread.advice).toContain('平台侧是真换行，你写的是「\\n」两个字符');
+
+    // And the other direction, which the guide tells callers to take *before* writing a key: looking up
+    // the spelling that is not held answers with the one that is, instead of an empty list the caller can
+    // only guess at.
+    const searched = await client!.callTool({
+      name: 'search_translation_keys',
+      arguments: { project_id: projectId, query: written },
+    });
+    expect(searched.isError, JSON.stringify(searched.content)).toBeFalsy();
+    const rows = payload<{ key: string; spellingNote?: string }[]>(searched);
+    expect(rows.map((row) => row.key)).toEqual([held]);
+    expect(rows[0]!.spellingNote).toContain('平台侧是真换行，你写的是「\\n」两个字符');
+
+    // A query with nothing like it in the project stays empty: the second look is for one specific
+    // mistake, not a fuzzy search that would make every miss look like a hit.
+    const nothing = await client!.callTool({
+      name: 'search_translation_keys',
+      arguments: { project_id: projectId, query: 'not\nimported\nanywhere' },
+    });
+    expect(payload<unknown[]>(nothing)).toEqual([]);
   }, 60_000);
 
   it('refuses a page with no keys to hang translations on, and says what to add', async () => {    const response = await call(`/projects/${projectId}/mockups`, {

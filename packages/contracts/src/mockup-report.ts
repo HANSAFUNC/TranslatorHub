@@ -21,6 +21,7 @@
 import { documentAssets, documentFrameFit, framesAreCopies, markupComponents } from './mockup-document';
 import { clipsInPage, mergeAllowances, NO_ALLOWANCE } from './mockup-clip';
 import { layoutIssues, readLayout, type LayoutIssue } from './mockup-layout';
+import { visibleKey, type KeySpellingNote } from './key-spelling';
 
 /**
  * What the caller asserts about the screen it is uploading.
@@ -54,6 +55,15 @@ export interface MockupFinding {
    * one guess at a time, and the names are already in hand.
    */
   keys?: string[];
+  /**
+   * The misses that are only a difference in how an escape is written — the platform holds the key, the
+   * caller spelled it another way.
+   *
+   * Carried as data beside the sentence that describes it, because a caller acting on this needs the
+   * exact characters the platform matched and not a paraphrase of them: the two spellings print the
+   * same in a terminal, which is what makes the mistake survive a reading of the key list.
+   */
+  nearMisses?: KeySpellingNote[];
 }
 
 /**
@@ -234,17 +244,28 @@ function countMatches(text: string, pattern: RegExp): number {
 }
 
 /** Markers pointing at keys the platform does not have are stored, not refused — so they are said, not fixed. */
-function missingKeyFinding(missingKeys: readonly string[]): MockupFinding | null {
+function missingKeyFinding(missingKeys: readonly string[], nearMisses: readonly KeySpellingNote[] = []): MockupFinding | null {
   if (!missingKeys.length) return null;
+  const spelled = nearMisses.length
+    ? ' 其中 ' +
+      `${nearMisses.length} 条平台里有只差转义写法的同一条 key：\n` +
+      nearMisses
+        .map((note) => `  · 平台侧 \`${visibleKey(note.existing)}\` —— ${note.difference}（你写的是 \`${visibleKey(note.reported)}\`）`)
+        .join('\n') +
+      '\n平台比的是 key 的字面内容，不解释转义——data-key 要照平台侧一字不差地写。' +
+      '拿不准就先 `search_translation_keys` 看一眼：平台侧是真换行就写真换行，是字面的 `\\`+`n` 就写字面。'
+    : '';
   return {
     code: 'MISSING_KEYS',
     severity: 'info',
     count: missingKeys.length,
     keys: [...missingKeys],
+    ...(nearMisses.length ? { nearMisses: [...nearMisses] } : {}),
     title: `${missingKeys.length} 个标记指向平台还没有的 Key`,
     advice:
       '标记会存下来，导入语言文件后自动对上；要让它们一开始就对，用 import_translations 把 key 导进来，' +
-      '或在 HTML 里给元素加 data-key="checkout.pay" 明确写上是哪条 key。',
+      '或在 HTML 里给元素加 data-key="checkout.pay" 明确写上是哪条 key。' +
+      spelled,
   };
 }
 
@@ -354,6 +375,12 @@ export function analyzeSketch(input: {
   /** The end this screen was filed under, and the ends the project has keys for. See `platformEndsFinding`. */
   platform?: string;
   projectEnds?: readonly string[];
+  /**
+   * Keys the platform holds that the caller's missing keys differ from only in how an escape is
+   * written. See `key-spelling.ts` — the platform never rewrites a key, so the report says what it
+   * holds instead.
+   */
+  nearMisses?: readonly KeySpellingNote[];
 }): MockupReport {
   const { svg } = input;
   const findings: MockupFinding[] = [];
@@ -405,7 +432,7 @@ export function analyzeSketch(input: {
   const identical = identicalFrameFinding(copies);
   if (frames.length > 1 && identical) findings.push(identical);
 
-  const missing = missingKeyFinding(missingKeys);
+  const missing = missingKeyFinding(missingKeys, input.nearMisses);
   if (missing) findings.push(missing);
   const noComponents = componentFinding(components);
   if (noComponents) findings.push(noComponents);
@@ -449,11 +476,17 @@ export function analyzeRasterImage(input: {
   height?: number | null;
   markers: readonly ReportMarker[];
   legend?: readonly { name: string }[];
+  /**
+   * Keys the platform holds that the caller's missing keys differ from only in how an escape is
+   * written. See `key-spelling.ts` — the platform never rewrites a key, so the report says what it
+   * holds instead.
+   */
+  nearMisses?: readonly KeySpellingNote[];
 }): MockupReport {
   const findings: MockupFinding[] = [];
   const missingKeys = [...new Set(input.markers.filter((marker) => marker.missing).map((marker) => marker.key))];
 
-  const missing = missingKeyFinding(missingKeys);
+  const missing = missingKeyFinding(missingKeys, input.nearMisses);
   if (missing) findings.push(missing);
 
   const size = input.width && input.height ? `${input.width}×${input.height}` : '尺寸未知';
@@ -511,6 +544,12 @@ export function analyzeDocument(input: {
   /** The end this page was filed under, and the ends the project has keys for. See `platformEndsFinding`. */
   platform?: string;
   projectEnds?: readonly string[];
+  /**
+   * Keys the platform holds that the caller's missing keys differ from only in how an escape is
+   * written. See `key-spelling.ts` — the platform never rewrites a key, so the report says what it
+   * holds instead.
+   */
+  nearMisses?: readonly KeySpellingNote[];
 }): MockupReport {
   const findings: MockupFinding[] = [];
   // One reading of each page, shared by everything below: the clip analysis, the two layout checks,
@@ -779,7 +818,7 @@ export function analyzeDocument(input: {
   const identical = identicalFrameFinding(framesAreCopies({ frames: [...input.document.frames] }));
   if (frames > 1 && identical) findings.push(identical);
 
-  const missing = missingKeyFinding(missingKeys);
+  const missing = missingKeyFinding(missingKeys, input.nearMisses);
   if (missing) findings.push(missing);
   const noComponents = componentFinding(components);
   if (noComponents) findings.push(noComponents);
