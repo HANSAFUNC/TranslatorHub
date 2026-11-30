@@ -19,3 +19,15 @@ import { Role, roleMeets } from '@localehub/contracts/roles';
 export function canDeleteProject(role: string | null | undefined): boolean {
   return roleMeets(role, Role.PROJECT_MANAGER);
 }
+
+/**
+ * Whether this role may delete a screen mockup.
+ *
+ * `DELETE /projects/:projectId/mockups/:mockupId` asserts DEVELOPER, which is one rank below the
+ * project manager who may delete the project itself — a screen is the map, not the text, and a developer
+ * is the person who uploaded it in the first place. Compared through the same `roleMeets` the API uses,
+ * so the button and the endpoint cannot disagree.
+ */
+export function canDeleteMockup(role: string | null | undefined): boolean {
+  return roleMeets(role, Role.DEVELOPER);
+}

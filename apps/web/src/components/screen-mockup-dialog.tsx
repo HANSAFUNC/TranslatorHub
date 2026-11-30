@@ -1,20 +1,23 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, ImageIcon, Monitor, Pencil, Sparkles } from 'lucide-react';
+import { ExternalLink, ImageIcon, Monitor, Pencil, Sparkles, Trash2 } from 'lucide-react';
 
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorAlert } from '@/components/error-alert';
 import { StatusBadge } from '@/components/status-badge';
 import { useAsync, timeAgo } from '@/components/use-async';
-import { API_BASE, fetchObjectUrl, get, post, type MockupDetail, type MockupMarker, type MockupSummary } from '@/lib/api';
+import { API_BASE, del, fetchObjectUrl, get, post, type MockupDetail, type MockupMarker, type MockupSummary } from '@/lib/api';
+import { canDeleteMockup } from '@/lib/project-access';
 import { localeDisplayName } from '@localehub/contracts/locale';
 import { cn } from '@/lib/utils';
 
@@ -125,6 +128,7 @@ export function ScreenMockupDialog({
   focusKey,
   focusNamespace,
   onOpenInEditor,
+  role,
 }: {
   projectId: string;
   open: boolean;
@@ -140,11 +144,19 @@ export function ScreenMockupDialog({
   focusNamespace?: string | null;
   /** "Open in the editor": closes the dialog and lands on that entry. */
   onOpenInEditor: (entry: { entryId: string; value: string }) => void;
+  /** The caller's role on this project, so a delete button is offered to the people the API allows it. */
+  role?: string | null;
 }) {
   const [mockupId, setMockupId] = useState<string | null>(null);
   const [locale, setLocale] = useState<string | null>(defaultLocale);
   const [selected, setSelected] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLElement>());
+  // Deleting a screen: which one the confirmation is about (null means closed), whether it is in
+  // flight, and the error a refused delete came back with. A screen is deletable only by somebody the
+  // API would allow — `role` is the same effective role every other button here is gated on.
+  const [deleteTarget, setDeleteTarget] = useState<MockupSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
 
   const targetLocales = useMemo(() => locales.filter((entry) => entry.code !== sourceLocale), [locales, sourceLocale]);
 
@@ -166,7 +178,7 @@ export function ScreenMockupDialog({
 
   // `containsKey` answers "which screen is the entry I have selected on?" — the dialog should open on
   // that one rather than on whichever sketch was uploaded last.
-  const { data: mockups, error: listError, loading: listLoading } = useAsync(
+  const { data: mockups, error: listError, loading: listLoading, reload: reloadMockups } = useAsync(
     () =>
       open
         ? get<MockupSummary[]>(
@@ -201,6 +213,32 @@ export function ScreenMockupDialog({
         : Promise.resolve(null),
     [projectId, open, mockupId, locale],
   );
+
+  /**
+   * Delete the screen the confirmation is about.
+   *
+   * The API is the boundary (DEVELOPER on the project, `sync.push` for a token) and it audits the call;
+   * this button exists because the endpoint did and the UI did not, which left removing a wrongly
+   * uploaded screen to curl. After it succeeds the list is fetched again and the dialog moves to
+   * whatever screen is left — the effect above picks the next one, and the detail hook follows.
+   */
+  const removeMockup = useCallback(async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await del<{ deleted: boolean }>(`/projects/${projectId}/mockups/${deleteTarget.id}`);
+      setDeleteTarget(null);
+      setMockupId(null);
+      setSelected(null);
+      await reloadMockups();
+    } catch (error) {
+      // Kept open on purpose: a refused delete has to say why while the button is still on screen.
+      setDeleteError(error);
+    } finally {
+      setDeleting(false);
+    }
+  }, [deleteTarget, projectId, reloadMockups]);
 
   /** A replica has no picture of ours to fetch: the page travels to the frame below. */
   const isReplica = detail?.mockup.kind === 'document';
@@ -475,6 +513,7 @@ export function ScreenMockupDialog({
   }, [activeKey]);
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* The width is stated twice on purpose: `DialogContent` ships `sm:max-w-lg`, so a plain
           `max-w-[94vw]` would lose to it above 640px and pin the dialog to 32rem — the opposite of
@@ -503,6 +542,21 @@ export function ScreenMockupDialog({
             </DialogDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {detail && canDeleteMockup(role) ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-delete-mockup
+                onClick={() => {
+                  setDeleteError(null);
+                  setDeleteTarget(detail.mockup);
+                }}
+                title="删除这张 UI 页面（标记一并删除，不影响 Key 与译文）"
+              >
+                <Trash2 />
+                删除
+              </Button>
+            ) : null}
             {mockups && mockups.length > 1 ? (
               <Select value={mockupId ?? undefined} onValueChange={(value) => { setMockupId(value); setSelected(null); }}>
                 <SelectTrigger size="sm" className="w-[180px]">
@@ -825,6 +879,41 @@ UI 页面：${marker.text}` : ''}`;
         )}
       </DialogContent>
     </Dialog>
+
+    {/* Deleting a screen, with the consequence written out: the numbers on this page are pinned to the
+        markers, and the markers go with it. Keys and translations are untouched — a screen is the map,
+        not the text. `AlertDialog` portals above the screen dialog, so it reads as one step on top. */}
+    <AlertDialog
+      open={deleteTarget !== null}
+      onOpenChange={(next) => {
+        if (!next) {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>删除「{deleteTarget?.name}」这张 UI 页面？</AlertDialogTitle>
+          <AlertDialogDescription>
+            {deleteTarget ? `${deleteTarget.platform} · ${deleteTarget.locale} · ${deleteTarget.markerCount} 个标记` : ''}
+            。这个操作无法撤销：这张页面和它上面的所有标记会一起删除，Key 和译文不受影响。
+            页面本身是由调用端上传的，要再回来只能重新上传一次。
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <ErrorAlert error={deleteError} />
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+          {/* A plain Button, like the project list's delete: `AlertDialogAction` closes on click, which
+              would take a refused delete's message with it. */}
+          <Button variant="destructive" disabled={deleting} onClick={() => void removeMockup()}>
+            {deleting ? <Spinner /> : <Trash2 />}
+            删除这张页面
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }
 

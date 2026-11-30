@@ -36,6 +36,8 @@ const PAGE_SIZES = [50, 100, 200] as const;
 interface ProjectLocales {
   locales: { code: string; name: string }[];
   sourceLocale: string;
+  /** The caller's effective role on this project — what the delete buttons are gated on. */
+  role: string;
 }
 
 interface EntryPage {
@@ -583,6 +585,8 @@ export default function TranslationsPage() {
           openEntry(entry.entryId, entry.value);
           setMockupOpen(false);
         }}
+        // The same effective role the API checks before it deletes: a DEVELOPER on this project.
+        role={project?.role}
       />
     </>
   );
