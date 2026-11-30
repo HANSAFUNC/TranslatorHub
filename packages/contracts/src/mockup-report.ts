@@ -20,7 +20,7 @@
 
 import { documentAssets, documentFrameFit, framesAreCopies, markupComponents } from './mockup-document';
 import { clipsInPage, mergeAllowances, NO_ALLOWANCE } from './mockup-clip';
-import { layoutIssues, readLayout, type LayoutIssue } from './mockup-layout';
+import { frameFill, layoutIssues, readLayout, type LayoutIssue } from './mockup-layout';
 import { visibleKey, type KeySpellingNote } from './key-spelling';
 
 /**
@@ -101,6 +101,10 @@ export const FINDING_CODES = [
   // `data-key`, so a line drawn without one is invisible — not in the marker list, not in the editor,
   // not in any translation, while the page still looks finished.
   'TEXT_WITHOUT_KEY',
+  // How much of the frame the page draws at all. Reported as a measurement (`info`): a phone-number
+  // screen is two lines and a lot of white, and the platform cannot tell that from a page whose list
+  // never came along. What it can do is count, name the shape, and take `data-sparse="1"` as an answer.
+  'FRAME_UNDERFILLED',
   // The frame. A replica is rendered into one fixed phone size per platform, so a page laid out for a
   // different canvas arrives clipped — or, past a whole screen's worth, arrives blank.
   'FRAME_OVERFLOW',
@@ -730,6 +734,13 @@ export function analyzeDocument(input: {
   const layout: LayoutIssue[] = [];
   for (const elements of pages) layout.push(...layoutIssues(elements, input.frame));
 
+  // How full the frames are, as a percentage — the number behind `FRAME_UNDERFILLED`, kept in the stats
+  // as well so a reader of the report can see it without parsing the finding. The thinnest frame is the
+  // one worth knowing about on a board of several: one fragment among four states is still a fragment.
+  const filled = input.frame
+    ? Math.min(...pages.map((elements) => Math.round(frameFill(elements, input.frame!).filled * 100)))
+    : null;
+
   const contrast = layout.find((issue) => issue.code === 'LOW_CONTRAST');
   if (contrast) {
     findings.push({
@@ -803,6 +814,30 @@ export function analyzeDocument(input: {
     });
   }
 
+  // How much of the frame the page drew. The field round: a third of one project's 238 Android replicas
+  // drew a 44px system bar and nothing else — the caller's generator wrote 「（列表，见工程 layout）」 in
+  // place of the list — and every check above passed, because a question about the parts that *are*
+  // there cannot notice the parts that are not. Information, not a verdict: a thin screen is often
+  // correct, so this says what it counted and leaves the judgement to the reader.
+  const underfilled = layout.find((issue) => issue.code === 'FRAME_UNDERFILLED');
+  if (underfilled) {
+    findings.push({
+      code: 'FRAME_UNDERFILLED',
+      severity: 'info',
+      count: underfilled.count,
+      title: `这一页只画了画框的一小块（${underfilled.samples[0]}），编辑器里看到的就是这一小块`,
+      advice:
+        '这一屏的画框是平台按端定死的，页面里画了多少，译者就只看到多少。' +
+        '常见的原因是这一屏只画了系统栏/标题栏，或者只画了一个弹窗，底下的内容没有跟着上来——' +
+        '整页复刻要的是这一屏**完整的样子**（弹窗类页面连背后的内容一起画，或按 §10⑥ 把状态拆成多帧）。' +
+        '如果这一屏本来就长这样（纯提示页、启动页、只有一个输入框的页面），' +
+        '在页面根元素上写 `data-sparse="1"` 说一声，这条就不再出现。' +
+        '数字是平台按页面自己写的盒子算的：只统计有文字/有图/有底色的元素，整屏那层纯色底不算，' +
+        '所以「画了多少」按的是内容，不是背景。',
+      keys: underfilled.samples.slice(0, 3),
+    });
+  }
+
   if (assets.scripts > 0) {
     findings.push({
       code: 'SCRIPTS_NOT_RUN',
@@ -854,6 +889,7 @@ export function analyzeDocument(input: {
             frameRatio: fit.ratio,
             measuredBoxes: fit.measured,
             unmeasuredBoxes: fit.unmeasured,
+            filled,
           }
         : {}),
     },

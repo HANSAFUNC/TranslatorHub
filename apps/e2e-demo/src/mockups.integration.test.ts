@@ -110,7 +110,7 @@ interface UploadResult {
   };
   components: { index: number; name: string; count: number }[];
   report: {
-    findings: { code: string; title: string; advice: string; nearMisses?: unknown[] }[];
+    findings: { code: string; severity: 'warning' | 'info'; title: string; advice: string; nearMisses?: unknown[]; keys?: string[] }[];
     clean: boolean;
     stats?: Record<string, number>;
   };
@@ -750,6 +750,41 @@ describe('screen mockups', () => {
     // And without the flag the list stays the cheap shape it was: a list of screens, not a report.
     const plain = await call<{ unmatchedKeys?: number }[]>(`/projects/${projectId}/mockups`, { token: session.token });
     expect(plain.body.data!.every((entry) => entry.unmatchedKeys === undefined)).toBe(true);
+  }, 60_000);
+
+  it('says how much of the frame a page drew, and takes the caller’s word when it is meant to be thin', async () => {
+    // The field round: 238 Android replicas, a third of them drawing a 44px system bar and nothing else —
+    // the caller's generator had written 「（列表，见工程 layout）」 where the list should be — and every
+    // check passed, because a question about the parts that *are* there cannot notice the parts that are
+    // not. So the report says what it counted.
+    const fragment = (extra: string): string =>
+      '<!doctype html><html><body>' +
+      `<div class="screen" ${extra} style="position:absolute;left:0px;top:0px;width:390px;height:844px;background:#ffffff">` +
+      '<div style="position:absolute;left:0px;top:24px;width:390px;height:44px;background:#edf0f5"></div>' +
+      '<span data-key="checkout.title" style="position:absolute;left:150px;top:36px;width:90px;height:20px;color:#333333">Checkout</span>' +
+      '</div></body></html>';
+    const upload = (name: string, document: string) =>
+      call<UploadResult>(`/projects/${projectId}/mockups`, {
+        method: 'POST',
+        token: session.token,
+        body: { name, platform: 'ios', locale: 'en-US', document, replace: true },
+      });
+
+    const drawn = await upload('underfilled-fragment', fragment(''));
+    expect(drawn.status, JSON.stringify(drawn.body.error)).toBe(201);
+    const finding = drawn.body.data!.report.findings.find((entry) => entry.code === 'FRAME_UNDERFILLED')!;
+    expect(finding.title).toContain('画框的一小块');
+    // The numbers are the page's own boxes: content area, content box, frame.
+    expect(finding.keys?.[0]).toContain('画框 390×844');
+    expect(drawn.body.data!.report.stats?.filled ?? 100).toBeLessThan(30);
+    // Information, not a verdict: a thin screen is often correct, so this may not stop a delivery gate.
+    // (`clean` is false for this fixture for an unrelated reason — the page carries no picture and the
+    // caller declared none — so what is asserted is the severity that keeps it out of the gate.)
+    expect(finding.severity).toBe('info');
+
+    const declared = await upload('underfilled-declared', fragment('data-sparse="1"'));
+    expect(declared.status, JSON.stringify(declared.body.error)).toBe(201);
+    expect(declared.body.data!.report.findings.map((entry) => entry.code)).not.toContain('FRAME_UNDERFILLED');
   }, 60_000);
 
   it('does not report contrast for text drawn on an inlined cut-out', async () => {

@@ -562,6 +562,21 @@ export function ScreenMockupDialog({
               </div>
             ))}
           </div>
+        ) : detail?.mockup.report ? (
+          // A page the platform read and had nothing to say about still has to say *that*. The panel used
+          // to disappear when there were no findings, which reads exactly like a page nothing ever
+          // looked at — and the field round was 「画面看着不对，平台一句话都没有」. The numbers are the
+          // report's own: how many markers it matched, how much of the frame carries content.
+          <div className="bg-muted/40 text-muted-foreground mx-4 mt-2 rounded-md border px-3 py-2 text-xs">
+            平台读了这一页：没发现问题
+            {detail.mockup.report.stats ? (
+              <>
+                （{detail.mockup.report.stats.markers ?? 0} 个标记
+                {typeof detail.mockup.report.stats.filled === 'number' ? `·画框里 ${detail.mockup.report.stats.filled}% 有内容` : ''}
+                {detail.mockup.report.stats.missingKeys ? `·${detail.mockup.report.stats.missingKeys} 个标记指向平台没有的 Key` : ''}）
+              </>
+            ) : null}
+          </div>
         ) : null}
 
         {!listLoading && mockups && mockups.length === 0 ? (
@@ -980,7 +995,18 @@ function MarkerRow({
           </div>
 
           <div className="mt-1 flex flex-col gap-0.5 text-sm">
-            {marker.source ? <div className="text-muted-foreground truncate">{marker.source}</div> : null}
+            {marker.source ? (
+              // 原文：key 自己的源文案，key 没有源版本时取项目源语言那一条（`resolveScreenMarkers`）。
+              <div className="text-muted-foreground truncate" title={sourceLocale ? `原文（${sourceLocale}）` : '原文'}>
+                {marker.source}
+              </div>
+            ) : missingKey ? null : (
+              // The row has to say this out loud: an absent line reads as "not loaded yet", and a key
+              // with no source text anywhere is a fact about the project that somebody has to fix.
+              <div className="text-muted-foreground/70 text-xs italic" title={sourceLocale ? `源语言 ${sourceLocale} 里也没有原文` : undefined}>
+                原文缺失（这条 key 没有源文案）
+              </div>
+            )}
             <div className={cn('break-words', untranslated ? 'text-muted-foreground italic' : 'font-medium')}>
               {marker.entry?.value || (missingKey ? '—' : '未翻译')}
             </div>

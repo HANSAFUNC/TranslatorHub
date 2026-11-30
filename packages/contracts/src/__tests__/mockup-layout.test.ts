@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { layoutIssues, parseColour, readLayout } from '../mockup-layout';
+import { frameFill, layoutIssues, parseColour, readLayout } from '../mockup-layout';
 
 /**
- * The replica path's two geometric checks, tested where they live.
+ * The replica path's geometric checks, tested where they live.
  *
- * Both read a page the way a browser nests it — not the way the marker reader does — because the
- * questions are about what a browser paints: which box is on top of which, and what colour is behind
- * the text. The page below is deliberately written the way the guide tells callers to write one:
+ * All of them read a page the way a browser nests it — not the way the marker reader does — because the
+ * questions are about what a browser paints: which box is on top of which, what colour is behind the
+ * text, and how much of the frame the page drew at all. The page below is deliberately written the way the guide tells callers to write one:
  * every element absolutely positioned with four px numbers.
  */
 function page(body: string, style = ''): string {
@@ -18,13 +18,14 @@ function box(left: number, top: number, width: number, height: number, extra = '
 }
 
 /**
- * The two geometric checks' verdict, without the third one.
+ * The contrast and overlap verdict, without the checks the fixture is not about.
  *
- * Every fixture below is a bare page: text with no `data-key`, which is exactly what `TEXT_WITHOUT_KEY`
- * is for and not what these tests are about. The new check has its own describe block at the bottom.
+ * Most fixtures below are bare pages: text with no `data-key`, and a few boxes in a mostly empty frame —
+ * which is exactly what `TEXT_WITHOUT_KEY` and `FRAME_UNDERFILLED` are for, and not what those tests are
+ * asking about. Each of the two has its own describe block at the bottom.
  */
 const geometric = (issues: readonly { code: string }[]) =>
-  issues.filter((issue) => issue.code !== 'TEXT_WITHOUT_KEY');
+  issues.filter((issue) => issue.code !== 'TEXT_WITHOUT_KEY' && issue.code !== 'FRAME_UNDERFILLED');
 
 describe('readLayout', () => {
   it('resolves an inline box, a colour and the text of an element', () => {
@@ -511,5 +512,81 @@ describe('text that belongs to no key', () => {
     const issue = issues.find((entry) => entry.code === 'TEXT_WITHOUT_KEY')!;
     expect(issue.count).toBe(2);
     expect(issue.samples).toEqual(['「结业考试」']);
+  });
+});
+
+/**
+ * How much of the screen a page actually draws.
+ *
+ * The field round: 238 Android screens arrived as full-page replicas and about a third of them drew a
+ * 44px system bar and nothing else — the agent's generator wrote 「（列表，见工程 layout）」 where the
+ * content should be. The checks all passed, because nothing in this reader ever asked whether the page
+ * had drawn a screen at all: text colour, overlap and keys are questions about the parts that *are*
+ * there. So this is the question that was missing, and the tests below are the two shapes it has to
+ * tell apart — a page that draws a fragment, and a page that is legitimately thin (a phone-number
+ * entry screen is two lines and a lot of white, and flagging it would be the checker inventing a rule).
+ */
+describe('how much of the frame the page filled', () => {
+  const FRAME = { width: 412, height: 915 };
+  const fill = (body: string) => frameFill(readLayout(page(body)), FRAME);
+  const under = (body: string) => layoutIssues(readLayout(page(body)), FRAME).find((issue) => issue.code === 'FRAME_UNDERFILLED');
+
+  it('measures a page that drew only its system bar', () => {
+    const measured = fill(`<div style="${box(0, 24, 412, 44, 'background:#fff;')}"></div>`);
+    expect(measured.painted).toBe(1);
+    expect(measured.filled).toBeLessThan(0.1);
+    expect(measured.content).toEqual({ left: 0, top: 24, width: 412, height: 44 });
+  });
+
+  it('does not count the backdrop the frame itself paints as something drawn', () => {
+    // Every one of these pages opens with `.screen{width:412px;height:915px;background:#ffffff}`. If the
+    // backdrop counted, every page would measure 100% and the check would never fire — which is exactly
+    // how a full-page replica of a system bar measured "complete" for a month.
+    const bare = fill(`<div style="${box(0, 0, 412, 915, 'background:#ffffff;')}"></div>`);
+    expect(bare.painted).toBe(0);
+    expect(bare.filled).toBe(0);
+    expect(bare.content).toBeNull();
+
+    // The same backdrop with a title bar on it: the bar is the drawing.
+    const withBar = fill(
+      `<div style="${box(0, 0, 412, 915, 'background:#ffffff;')}">` +
+        `<div style="${box(0, 24, 412, 44, 'background:#edf0f5;')}"></div></div>`,
+    );
+    expect(withBar.painted).toBe(1);
+    expect(withBar.content).toEqual({ left: 0, top: 24, width: 412, height: 44 });
+  });
+
+  it('reports a fragment, naming the numbers', () => {
+    const issue = under(`<div style="${box(0, 24, 412, 44, 'background:#edf0f5;')}"></div>`)!;
+    expect(issue.count).toBe(1);
+    expect(issue.samples[0]).toContain('412×44');
+    expect(issue.samples[0]).toContain('412×915');
+  });
+
+  it('says nothing about a page that fills its frame', () => {
+    expect(under(`<div style="${box(0, 0, 412, 500, 'background:#ffffff;')}"></div>`)).toBeUndefined();
+  });
+
+  it('measures the thin screen that is correct, because measuring is not accusing', () => {
+    // A phone-number entry screen: an app bar, a label, an input, and white — 8%, and right. The platform
+    // has no way to tell this from a fragment whose list did not come along: the difference is a fact
+    // about the app, not about the markup. So the number is reported and the *verdict* is left out —
+    // what the number is worth is a question for the report, which files it as `info`.
+    const thin =
+      `<div style="${box(0, 24, 412, 44, 'background:#fff;')}"></div>` +
+      `<div style="${box(0, 88, 34, 36, 'color:#333;')}" data-key="phone.area">区号</div>` +
+      `<div style="${box(88, 78, 300, 56, 'color:#333;')}" data-key="phone.number">请填写您的电话</div>`;
+    const issue = under(thin)!;
+    expect(issue.samples[0]).toContain('画框 412×915');
+    expect(issue.count).toBe(3);
+  });
+
+  it('lets the caller say the page is a fragment on purpose', () => {
+    const declared = `<div data-sparse="1"><div style="${box(0, 24, 412, 44, 'background:#edf0f5;')}"></div></div>`;
+    expect(under(declared)).toBeUndefined();
+    // On an ancestor, like `data-not-copy`: the mark is about the page, and a caller writing it once
+    // should not have to repeat it on the element the platform happened to count.
+    const inherited = `<div data-sparse="1"><div><div style="${box(0, 24, 412, 44, 'background:#edf0f5;')}"></div></div></div>`;
+    expect(under(inherited)).toBeUndefined();
   });
 });

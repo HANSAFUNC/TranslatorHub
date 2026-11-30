@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LocaleHubError, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION } from '@localehub/contracts';
 
-import { assertMockupDimensions, decodeMockupImage, resolveMockupInput } from '../mockups';
+import { assertMockupDimensions, decodeMockupImage, resolveMockupInput, resolveScreenMarkers } from '../mockups';
 
 /**
  * Fixtures built from the formats' own specifications rather than checked in.
@@ -351,5 +351,74 @@ describe('resolveMockupInput from html', () => {
 
   it('refuses a source with nothing to draw, in the caller’s terms', () => {
     expect(() => drawn({ html: 'export const x = 1;' })).toThrow(/没有找到任何界面元素/);
+  });
+});
+
+/**
+ * 「原文」是哪一个。
+ *
+ * The field round asked for the source text beside a marker to be taken *by the project's source
+ * language*. The two places it can live agree wherever both exist (measured across one real project:
+ * 3934 keys, zero differences), so the visible half of the answer is the other case — a key that carries
+ * no source version of its own, which is how a key imported from a file that was not the project's
+ * source locale arrives. There the text is still in the project, as the entry in the source language,
+ * and 「原文」 has to mean that.
+ *
+ * The sync path writes a source version for every source-locale import, so the state below cannot be
+ * produced through the API — it is reached with a hand-built transaction, which is the point: the
+ * preference order is what is being pinned, not the plumbing.
+ */
+describe('the source text a marker reports', () => {
+  const key = { id: 'k1', key: 'app_memory_text32', platform: 'android', namespace: { name: '' } };
+
+  const tx = (options: { sourceVersions: { value: string }[]; entries: Record<string, string | undefined> }) =>
+    ({
+      translationKey: { findMany: async () => [{ ...key, sourceVersions: options.sourceVersions }] },
+      translationEntry: {
+        findMany: async (query: { where: { localeCode: string | null } }) => {
+          const value = options.entries[query.where.localeCode ?? ''];
+          return value === undefined ? [] : [{ keyId: key.id, id: 'e1', value, status: 'APPROVED', revision: 1, updatedAt: new Date(0) }];
+        },
+      },
+    }) as never;
+
+  const marker = {
+    id: 'm1',
+    key: key.key,
+    namespace: '',
+    x: 0,
+    y: 0,
+    width: null,
+    height: null,
+    text: null,
+    frame: null,
+    component: null,
+    note: null,
+  };
+
+  it('prefers the key’s own source text', async () => {
+    const [resolved] = await resolveScreenMarkers(
+      tx({ sourceVersions: [{ value: '未绑定微信' }], entries: { 'zh-Hans': '别的写法' } }),
+      { projectId: 'p1', platform: 'android', markers: [marker], locale: 'en-US', sourceLocale: 'zh-Hans' },
+    );
+    expect(resolved!.source).toBe('未绑定微信');
+  });
+
+  it('falls back to the entry in the project’s source language', async () => {
+    const [resolved] = await resolveScreenMarkers(
+      tx({ sourceVersions: [], entries: { 'zh-Hans': '使用该功能需要绑定微信号' } }),
+      { projectId: 'p1', platform: 'android', markers: [marker], locale: 'en-US', sourceLocale: 'zh-Hans' },
+    );
+    expect(resolved!.source).toBe('使用该功能需要绑定微信号');
+  });
+
+  it('says nothing when the project has no text for the key in either place', async () => {
+    const [resolved] = await resolveScreenMarkers(
+      tx({ sourceVersions: [], entries: { 'en-US': 'Bind WeChat to use this' } }),
+      { projectId: 'p1', platform: 'android', markers: [marker], locale: 'en-US', sourceLocale: 'zh-Hans' },
+    );
+    expect(resolved!.source).toBeNull();
+    // The translation it *does* have is still reported: the row is not blank, only its source is.
+    expect(resolved!.entry?.value).toBe('Bind WeChat to use this');
   });
 });

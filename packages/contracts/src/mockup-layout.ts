@@ -181,7 +181,7 @@ export interface LayoutElement {
 }
 
 export interface LayoutIssue {
-  code: 'LOW_CONTRAST' | 'TEXT_OVERLAP' | 'TEXT_WITHOUT_KEY';
+  code: 'LOW_CONTRAST' | 'TEXT_OVERLAP' | 'TEXT_WITHOUT_KEY' | 'FRAME_UNDERFILLED';
   count: number;
   /** LOW_CONTRAST only: the worst contrast ratio found (1 is invisible). */
   worst?: number;
@@ -1125,6 +1125,114 @@ function unkeyedCopyIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
   return [{ code: 'TEXT_WITHOUT_KEY', count: found.length, samples: samples.slice(0, 3) }];
 }
 
+/**
+ * What a page drew, as a picture of the frame rather than a list of elements.
+ *
+ * `filled` is how much of the frame has anything on it, measured on a coarse grid so a page with a
+ * thousand elements costs the same as one with ten. Two things are deliberately not counted:
+ *
+ * - the frame's own backdrop — the `.screen{width:412px;height:915px;background:#ffffff}` every replica
+ *   opens with. Counting it would make every page 100% and the measurement would say nothing at all.
+ * - elements that paint nothing of their own (no text, no picture, no colour): a positioning wrapper is
+ *   not content, and a page of wrappers is an empty page.
+ *
+ * A page whose content is a fragment — the field case: 238 Android replicas, a third of them drawing a
+ * 44px system bar and nothing else — measures a few per cent, with an element count and a content box
+ * to match. A page that is legitimately thin (a phone-number field is two lines and a lot of white)
+ * measures the same and *is* thin, which is why the number is reported and the verdict is not: what it
+ * is worth is a question for the report.
+ */
+export interface FrameFill {
+  /** Elements that paint something of their own. */
+  painted: number;
+  /** How much of the frame they cover, 0…1. */
+  filled: number;
+  /** The box everything painted fits inside, or null when the page paints nothing. */
+  content: LayoutBox | null;
+}
+
+export function frameFill(
+  elements: readonly LayoutElement[],
+  frame: { width: number; height: number },
+  cells = 24,
+): FrameFill {
+  const grid = new Uint8Array(cells * cells);
+  let painted = 0;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  for (const element of elements) {
+    if (element.hidden || !element.frameBox) continue;
+    const box = element.frameBox;
+    const text = element.text.trim();
+    const picture = PICTURE_TAGS.has(element.tag) || element.backgroundPicture;
+    const backdrop = box.width >= frame.width * 0.95 && box.height >= frame.height * 0.95 && !text && !picture;
+    if (backdrop) continue;
+    if (!text && !picture && !element.background) continue;
+    painted += 1;
+    minX = Math.min(minX, box.left);
+    minY = Math.min(minY, box.top);
+    maxX = Math.max(maxX, box.left + box.width);
+    maxY = Math.max(maxY, box.top + box.height);
+    const x0 = Math.max(0, Math.floor((box.left / frame.width) * cells));
+    const x1 = Math.min(cells - 1, Math.ceil(((box.left + box.width) / frame.width) * cells) - 1);
+    const y0 = Math.max(0, Math.floor((box.top / frame.height) * cells));
+    const y1 = Math.min(cells - 1, Math.ceil(((box.top + box.height) / frame.height) * cells) - 1);
+    for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) grid[y * cells + x] = 1;
+  }
+
+  let covered = 0;
+  for (const cell of grid) covered += cell;
+  return {
+    painted,
+    filled: covered / (cells * cells),
+    content: painted ? { left: minX, top: minY, width: maxX - minX, height: maxY - minY } : null,
+  };
+}
+
+/** Below this much of the frame painted, a page is worth a word. See `FRAME_UNDERFILLED`. */
+const UNDERFILLED_LIMIT = 0.3;
+
+/** `data-sparse="1"` on the element or anywhere above it: this screen is thin on purpose. */
+const SPARSE_ATTRIBUTE = 'data-sparse';
+
+function declaresSparse(elements: readonly LayoutElement[]): boolean {
+  return elements.some((element) => {
+    const value = element.attributes[SPARSE_ATTRIBUTE];
+    return value !== undefined && value !== '0' && value !== 'false';
+  });
+}
+
+/**
+ * The page drew a fraction of the screen it claims to be.
+ *
+ * Reported as a measurement, not as a defect: a phone-number screen really is two lines in a lot of
+ * white, and the platform cannot tell that from a fragment whose list never came along — the difference
+ * is a fact about the app, not about the markup. What it *can* do is say what it counted, name the
+ * shape (a content box a fraction of the frame), and offer the way out for a screen that is meant to be
+ * thin. Every number here is read from the page's own boxes; nothing is inferred from pixels.
+ */
+function underfilledIssue(
+  elements: readonly LayoutElement[],
+  frame: { width: number; height: number },
+): LayoutIssue | null {
+  const fill = frameFill(elements, frame);
+  if (fill.filled >= UNDERFILLED_LIMIT || !fill.content) return null;
+  if (declaresSparse(elements)) return null;
+  const percent = Math.max(1, Math.round(fill.filled * 100));
+  const box = fill.content;
+  return {
+    code: 'FRAME_UNDERFILLED',
+    count: fill.painted,
+    samples: [
+      `${percent}% 有内容（外框 ${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.width)}×${Math.round(box.height)}，` +
+        `画框 ${frame.width}×${frame.height}）`,
+    ],
+  };
+}
+
 export function layoutIssues(
   elements: readonly LayoutElement[],
   frame?: { width: number; height: number },
@@ -1134,5 +1242,11 @@ export function layoutIssues(
   // upload runs inside a transaction that expires after five seconds, and the report is recomputed on
   // every read of the screen. Nothing is reported for such a page rather than something invented.
   if (elements.length > MAX_LAYOUT_ELEMENTS) return [];
-  return [...contrastIssues(elements), ...overlapIssues(elements, frame), ...unkeyedCopyIssues(elements)];
+  const underfilled = frame ? underfilledIssue(elements, frame) : null;
+  return [
+    ...contrastIssues(elements),
+    ...overlapIssues(elements, frame),
+    ...unkeyedCopyIssues(elements),
+    ...(underfilled ? [underfilled] : []),
+  ];
 }

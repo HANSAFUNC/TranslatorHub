@@ -356,6 +356,28 @@ describe('every finding is reachable and explained', () => {
       platform: 'ios',
       projectEnds: ['web'],
     },
+    FRAME_UNDERFILLED: {
+      // The Android fragment: the system bar was drawn and the screen behind it was replaced by a note
+      // saying where the list lives. Every other check passes on a page like this — there is no contrast
+      // to read, no copy to overlap, no key missing — which is why the page measured as `clean: true`
+      // while a reader saw an empty screen.
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body><div class="screen" style="position:absolute;left:0px;top:0px;width:412px;height:915px;background:#ffffff">' +
+              '<div style="position:absolute;left:0px;top:24px;width:412px;height:44px;background:#edf0f5"></div>' +
+              '<span data-key="course.title" style="position:absolute;left:166px;top:36px;width:80px;height:20px;color:#333333">我的课程</span>' +
+              '</div></body></html>',
+          },
+        ],
+      },
+      markers: [{ key: 'course.title', text: '我的课程', component: 'card' }],
+      legend: [{ name: 'card' }],
+      frame: { width: 412, height: 915 },
+    },
     TEXT_WITHOUT_KEY: {
       svg: '',
       document: {

@@ -77,6 +77,11 @@ export class MockupsService {
   async get(actor: ActorContext, projectId: string, mockupId: string, locale: string | null) {
     assertRole(actor, projectId, Role.READONLY);
     return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
+      // The project's own source language, for the one thing it is needed for: a key that carries no
+      // source version of its own still has its text as the entry in this locale, and 「原文」 is that
+      // text. Read here rather than derived from the call, because the source language is a property of
+      // the project and the caller is looking at one screen.
+      const project = await tx.project.findUnique({ where: { id: projectId }, select: { sourceLocale: true } });
       const mockup = await tx.screenMockup.findFirst({
         where: { id: mockupId, projectId },
         // `image` is absent on purpose: the bytes travel on their own endpoint, so a JSON response
@@ -127,6 +132,7 @@ export class MockupsService {
         markers: mockup.markers,
         // Omitted means "source text only": the caller may be showing the sketch against the original.
         locale,
+        sourceLocale: project?.sourceLocale ?? null,
       });
 
       const document = mockup.document as unknown as MockupDocument | null;

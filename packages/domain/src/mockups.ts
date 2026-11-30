@@ -1189,7 +1189,7 @@ export async function resolveScreenMarkers(
     frame: string | null;
     component: string | null;
     note: string | null;
-  }[]; locale: string | null },
+  }[]; locale: string | null; sourceLocale?: string | null },
 ): Promise<ResolvedMarker[]> {
   const ordered = [...params.markers].sort((a, b) => a.y - b.y || a.x - b.x);
   if (!ordered.length) return [];
@@ -1242,6 +1242,25 @@ export async function resolveScreenMarkers(
       })
     : [];
   const entryByKeyId = new Map(entries.map((row) => [row.keyId, row]));
+  // The same rows for the project's own source language, and only for the one field they are needed for:
+  // a key that carries no source version still has its source text somewhere — as the entry in the
+  // source language — and a marker sitting on that key deserves to say what it says, in the language the
+  // project calls its own. Nothing is invented here: it is the same text the editor would show for
+  // `sourceLocale`, which is where the guide tells callers the source lives.
+  const sourceLocale =
+    params.sourceLocale && isValidLocaleTag(params.sourceLocale) ? canonicalizeLocaleTag(params.sourceLocale) : params.sourceLocale;
+  const sourceEntries =
+    sourceLocale && sourceLocale !== locale
+      ? await tx.translationEntry.findMany({
+          where: {
+            projectId: params.projectId,
+            localeCode: sourceLocale,
+            keyId: { in: keys.map((row) => row.id) },
+          },
+          select: { keyId: true, value: true },
+        })
+      : entries;
+  const sourceByKeyId = new Map(sourceEntries.map((row) => [row.keyId, row.value]));
 
   return ordered.map((marker) => {
     const identity = `${marker.namespace}\u0000${marker.key}`;
@@ -1262,7 +1281,10 @@ export async function resolveScreenMarkers(
       component: marker.component,
       note: marker.note,
       platform: (row?.platform as string | undefined) ?? null,
-      source: row?.sourceVersions[0]?.value ?? null,
+      // The key's own source text, and when a key was created without one (58 of one project's 3992 keys
+      // are), the text that language holds — which is what a reader means by 「原文」 and what the editor
+      // showed as an empty column before.
+      source: row ? (row.sourceVersions[0]?.value ?? sourceByKeyId.get(row.id) ?? null) : null,
       entry: entry
         ? {
             entryId: entry.id,
