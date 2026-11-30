@@ -1,11 +1,21 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, ImageIcon, Monitor, Pencil, Sparkles, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ExternalLink, ImageIcon, Monitor, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -19,6 +29,7 @@ import { useAsync, timeAgo } from '@/components/use-async';
 import { API_BASE, del, fetchObjectUrl, get, post, type MockupDetail, type MockupMarker, type MockupSummary } from '@/lib/api';
 import { canDeleteMockup } from '@/lib/project-access';
 import { localeDisplayName } from '@localehub/contracts/locale';
+import { CUSTOM_STYLE_PREFIX, MIN_TRANSLATION_OPTIONS, TRANSLATION_STYLES } from '@localehub/contracts/translation-style';
 import { cn } from '@/lib/utils';
 
 import { SketchCanvas } from './sketch-canvas';
@@ -115,6 +126,13 @@ const BADGE_GAP = 2;
  */
 function markerKey(marker: { key: string; namespace: string; frame?: string | null }): string {
   return `${marker.namespace}\u001f${marker.key}\u001f${marker.frame ?? ''}`;
+}
+
+/** What the AI call needs to know about one string: its entry when it has one, else its key. */
+interface AiTarget {
+  entryId: string | null;
+  key: string;
+  namespace: string;
 }
 
 export function ScreenMockupDialog({
@@ -257,21 +275,64 @@ export function ScreenMockupDialog({
    * written there are the same draft: same endpoint, same revision check, same review workflow.
    */
   /**
-   * Ask the platform's AI for a draft of one string, in the locale being reviewed.
+   * Ask the platform's AI for several drafts of one string, in the locale being reviewed.
    *
-   * The same endpoint the MCP tool and the editor would use (`POST /ai/translate`), so a draft produced
-   * here is indistinguishable from one produced anywhere else: same provider, same glossary, same
-   * DRAFT status, and it can never approve itself.
+   * `writeDrafts: false` on purpose: the reader is choosing, and three candidates written straight into
+   * the entry would leave the two that were not chosen nowhere. The chosen one goes through the ordinary
+   * draft call below, so the entry it lands in is indistinguishable from one the reader typed — same
+   * endpoint, same revision check, same DRAFT status — and the model never approves anything.
+   *
+   * The style travels with the request as the same vocabulary the API documents (`concise` / `playful`
+   * / `formal` / `custom:…`), so "简短" here and "简短" from an agent are the same instruction.
    */
   const draftWithAi = useCallback(
-    async (entryId: string, targetLocale: string): Promise<string | null> => {
-      const result = await post<{ results: { value: string }[] }>(`/projects/${projectId}/ai/translate`, {
-        entryIds: [entryId],
+    async (
+      target: AiTarget,
+      targetLocale: string,
+      style: string,
+    ): Promise<{ options: string[]; styleLabel: string } | null> => {
+      const result = await post<{
+        styleLabel: string;
+        results: { value: string; options?: string[]; error?: string }[];
+      }>(`/projects/${projectId}/ai/translate`, {
+        // An entry when the string already has one, a key when it does not: a screen is mostly keys
+        // nobody has translated yet, and those were the ones the button used to refuse to open on.
+        ...(target.entryId ? { entryIds: [target.entryId] } : { keys: [{ key: target.key, namespace: target.namespace }] }),
         targetLocales: [targetLocale],
-        writeDrafts: true,
+        writeDrafts: false,
+        style,
+        options: MIN_TRANSLATION_OPTIONS,
       });
+      const row = result.results?.[0];
+      if (!row) return null;
+      if (row.error && !row.options?.length) throw new Error(row.error);
+      const options = (row.options?.length ? row.options : [row.value]).filter(Boolean);
+      return options.length ? { options, styleLabel: result.styleLabel } : null;
+    },
+    [projectId],
+  );
+
+  /**
+   * Write the candidate the reader chose.
+   *
+   * Two roads, one outcome: an entry that already exists is written through the editor's own draft call
+   * (so the row's value, link and status all update the way a typed draft does), and a key with no entry
+   * yet goes back to the AI endpoint in *adopt* mode — the value is the reader's, the model is not asked
+   * again, and the entry is created as a DRAFT.
+   */
+  const adoptAiOption = useCallback(
+    async (target: AiTarget, targetLocale: string, text: string): Promise<void> => {
+      if (target.entryId) {
+        await post(`/projects/${projectId}/translations/${target.entryId}/draft`, { value: text });
+      } else {
+        await post(`/projects/${projectId}/ai/translate`, {
+          keys: [{ key: target.key, namespace: target.namespace }],
+          targetLocales: [targetLocale],
+          writeDrafts: true,
+          chosen: text,
+        });
+      }
       await reloadDetail();
-      return result.results?.[0]?.value ?? null;
     },
     [projectId, reloadDetail],
   );
@@ -864,6 +925,7 @@ UI 页面：${marker.text}` : ''}`;
                         onOpenInEditor={onOpenInEditor}
                         onSave={saveMarkerValue}
                         onAiDraft={draftWithAi}
+                        onAdopt={adoptAiOption}
                         locale={locale ?? ''}
                         register={(node) => {
                           if (node) rowRefs.current.set(markerKey(marker), node);
@@ -930,6 +992,7 @@ function MarkerRow({
   onOpenInEditor,
   onSave,
   onAiDraft,
+  onAdopt,
   locale,
   register,
 }: {
@@ -948,8 +1011,13 @@ function MarkerRow({
   onOpenInEditor: (entry: { entryId: string; value: string }) => void;
   /** Write this entry's draft. The editor's own call, so the two cannot disagree. */
   onSave: (entryId: string, value: string) => Promise<void>;
-  /** Ask the platform's AI for a draft, written as DRAFT. Resolves to the text it produced. */
-  onAiDraft: (entryId: string, locale: string) => Promise<string | null>;
+  /**
+   * Ask the platform's AI for candidates, in a chosen register. Nothing is written: the row shows them
+   * and the one the reader picks goes through `onAdopt`.
+   */
+  onAiDraft: (target: AiTarget, locale: string, style: string) => Promise<{ options: string[]; styleLabel: string } | null>;
+  /** Write the candidate the reader chose — as a draft, whether or not the string had an entry. */
+  onAdopt: (target: AiTarget, locale: string, text: string) => Promise<void>;
   /** The locale under review: the one an AI draft would be written into. */
   locale: string;
   register: (node: HTMLElement | null) => void;
@@ -965,6 +1033,12 @@ function MarkerRow({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [aiRunning, setAiRunning] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  /** The candidates the last call returned, and the register they were asked for. */
+  const [aiOptions, setAiOptions] = useState<{ options: string[]; styleLabel: string } | null>(null);
+  /** What the menu is currently set to — a named id, or `custom:…` typed below. */
+  const [aiStyle, setAiStyle] = useState<string>('default');
+  const [customStyle, setCustomStyle] = useState('');
+  const [customOpen, setCustomOpen] = useState(false);
   const cancelEdit = (): void => {
     setEditing(false);
     setSaveError(null);
@@ -976,17 +1050,38 @@ function MarkerRow({
    * into the row, the same as a manual save's does. What it writes is a DRAFT — AI never approves
    * itself — so the row's badge changing to DRAFT is the honest sign that it ran.
    */
-  const runAi = async (): Promise<void> => {
-    if (!marker.entry) return;
+  // A string with an entry goes by its entry; one without goes by its key — which is most of a screen,
+  // and the reason the button used to be unreachable for exactly the strings that need it.
+  const aiTarget: AiTarget = { entryId: marker.entry?.entryId ?? null, key: marker.key, namespace: marker.namespace };
+  const canAi = marker.platform !== null;
+
+  const runAi = async (style: string): Promise<void> => {
     setAiRunning(true);
     setAiError(null);
+    setAiOptions(null);
+    setAiStyle(style);
     try {
-      const result = await onAiDraft(marker.entry.entryId, locale);
+      const result = await onAiDraft(aiTarget, locale, style);
       if (!result) setAiError('AI 没有返回译文（这条 Key 可能还没有原文）');
+      else setAiOptions(result);
     } catch (error) {
       setAiError(error instanceof Error ? error.message : String(error));
     } finally {
       setAiRunning(false);
+    }
+  };
+
+  /** Adopt one candidate: a draft either way — through the entry when there is one, by key when not. */
+  const adoptOption = async (value: string): Promise<void> => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onAdopt(aiTarget, locale, value);
+      setAiOptions(null);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -1137,21 +1232,93 @@ function MarkerRow({
             </div>
           ) : (
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              {marker.entry ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-marker-ai={markerKey(marker)}
-                  disabled={aiRunning}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void runAi();
-                  }}
-                >
-                  <Sparkles data-icon="inline-start" />
-                  {aiRunning ? '生成中…' : 'AI 翻译'}
-                </Button>
+              {canAi ? (
+                // A menu rather than a button: the register is the first thing a reader wants to choose
+                // (「简短」 for a button, 「幽默」 for onboarding copy), and choosing it is the whole
+                // request. One click on the trigger offers the styles, a second starts the call.
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-marker-ai={markerKey(marker)}
+                      disabled={aiRunning}
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <Sparkles data-icon="inline-start" />
+                      {aiRunning ? '生成中…' : 'AI 翻译'}
+                      <ChevronDown data-icon="inline-end" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-60" onClick={(event) => event.stopPropagation()}>
+                    <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+                      语气（每次给 {MIN_TRANSLATION_OPTIONS} 条候选）
+                    </DropdownMenuLabel>
+                    {TRANSLATION_STYLES.map((option) => (
+                      <DropdownMenuItem
+                        key={option.id}
+                        data-ai-style={option.id}
+                        onSelect={() => void runAi(option.id)}
+                      >
+                        <div className="flex flex-col">
+                          <span className="flex items-center gap-2">
+                            {option.label}
+                            {aiStyle === option.id && aiOptions ? <Check className="size-3" /> : null}
+                          </span>
+                          <span className="text-muted-foreground text-xs">{option.hint}</span>
+                        </div>
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel
+                      className="flex items-center justify-between text-muted-foreground text-xs font-normal"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        setCustomOpen((open) => !open);
+                      }}
+                    >
+                      <span className="flex items-center gap-1">
+                        <Pencil className="size-3" /> 自定义
+                      </span>
+                      <span>{customOpen ? '收起' : '展开'}</span>
+                    </DropdownMenuLabel>
+                    {/* A field inside a menu is unusual; it is here because the alternative is a dialog
+                        on top of a dialog for one sentence, and because the api accepts `custom:…` as
+                        one value — what is typed here is exactly what a caller would send. */}
+                    {customOpen ? (
+                      <div
+                        className="flex flex-col gap-2 px-2 pb-2"
+                        onClick={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => event.stopPropagation()}
+                      >
+                        <Label htmlFor={`ai-custom-${markerKey(marker)}`} className="sr-only">
+                          自定义语气
+                        </Label>
+                        <Input
+                          id={`ai-custom-${markerKey(marker)}`}
+                          value={customStyle}
+                          onChange={(event) => setCustomStyle(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' && customStyle.trim()) void runAi(`${CUSTOM_STYLE_PREFIX}${customStyle.trim()}`);
+                          }}
+                          maxLength={200}
+                          placeholder="例如：偏口语，像客服说话"
+                          className="h-8 text-sm"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          data-ai-style-custom
+                          disabled={!customStyle.trim() || aiRunning}
+                          onClick={() => void runAi(`${CUSTOM_STYLE_PREFIX}${customStyle.trim()}`)}
+                        >
+                          用这个语气生成
+                        </Button>
+                      </div>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               ) : null}
               {aiError ? <span className="text-destructive text-xs">{aiError}</span> : null}
               {marker.entry ? (
@@ -1192,6 +1359,64 @@ function MarkerRow({
               {marker.note ? <span className="text-muted-foreground truncate text-xs">{marker.note}</span> : null}
             </div>
           )}
+
+          {/* The candidates, once the model has answered. Choosing one writes it as an ordinary draft
+              (the same call the 编辑 box uses), so adopting a candidate is a save, not a second AI
+              action — and the three are shown side by side because what the reader is choosing between
+              *is* the difference in register. */}
+          {aiOptions && !editing ? (
+            <div className="bg-muted/40 mt-2 flex flex-col gap-1 rounded-md border px-2 py-2" data-ai-options={markerKey(marker)}>
+              <span className="text-muted-foreground text-xs">
+                {aiOptions.styleLabel} · {aiOptions.options.length} 条候选（采用哪条就写哪条，仍是草稿）
+              </span>
+              {aiOptions.options.map((option, index) => (
+                <div key={`${index}:${option}`} className="flex items-start justify-between gap-2">
+                  <span className="text-sm break-words">{option}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    data-ai-adopt={index}
+                    disabled={saving}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void adoptOption(option);
+                    }}
+                  >
+                    采用
+                  </Button>
+                </div>
+              ))}
+              {saveError ? <span className="text-destructive text-xs">{saveError}</span> : null}
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={aiRunning}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void runAi(aiStyle);
+                  }}
+                >
+                  <RefreshCw data-icon="inline-start" size={12} />
+                  换一批
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setAiOptions(null);
+                  }}
+                >
+                  收起
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </li>

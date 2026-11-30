@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS } from './translation-style';
 import { McpScope } from './roles';
 import { localeTagSchema, platformSchema } from './schemas';
 import { MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_REQUEST_BYTES, markerSchema } from './mockup';
@@ -306,13 +307,42 @@ export const remoteToolSchemas = {
     locale: localeTagSchema.optional(),
     limit: z.number().int().positive().max(50).default(10),
   }),
-  translate_entries: z.object({
-    project_id: z.string(),
-    entry_ids: z.array(z.string()).min(1).max(200),
-    target_locales: z.array(localeTagSchema).min(1),
+  translate_entries: z
+    .object({
+      project_id: z.string(),
+      entry_ids: z.array(z.string()).min(1).max(200).optional(),
+      /** Keys to translate, for strings with no entry in the target locale yet. Entry created on write. */
+      keys: z
+        .array(z.object({ key: z.string().min(1), namespace: z.string().max(200).optional() }))
+        .min(1)
+        .max(200)
+        .optional()
+        .describe('要翻译的 Key（还没有条目的字符串）。传了 entry_ids 就不必传它'),
+      target_locales: z.array(localeTagSchema).min(1),
     provider: z.literal('pi').optional().describe('只有 pi 一个 provider；留着这个字段是为了让旧调用方收到明确的拒绝，而不是被静默换成别的模型'),
     write_drafts: z.boolean().default(true),
-  }),
+    style: z
+      .string()
+      .max(260)
+      .optional()
+      .describe(
+        '译文的语气：concise（简短）/ playful（幽默）/ formal（正式）/ default（默认），' +
+          '或 custom:<说明> 自定义（例如 custom:偏口语、像客服说话）。不认识的写法会被拒绝并列出可用的值',
+      ),
+    options: z
+      .number()
+      .int()
+      .min(MIN_TRANSLATION_OPTIONS)
+      .max(MAX_TRANSLATION_OPTIONS)
+      .default(MIN_TRANSLATION_OPTIONS)
+        .describe(`返回几条候选译文：${MIN_TRANSLATION_OPTIONS}–${MAX_TRANSLATION_OPTIONS}，默认 ${MIN_TRANSLATION_OPTIONS}。第 1 条按 write_drafts 写成草稿，其余在 results[].options 里`),
+      /** Write exactly this value instead of generating again — the candidate the caller chose. */
+      chosen: z.string().max(10_000).optional().describe('你选中的那一条候选：传了就按它写草稿，不再调模型'),
+    })
+    .refine((body) => Boolean(body.entry_ids?.length || body.keys?.length), {
+      message: '传 entry_ids 或 keys，至少一个',
+      path: ['entry_ids'],
+    }),
   review_translation_entries: z.object({
     project_id: z.string().describe('项目 id'),
     entry_ids: z.array(z.string()).min(1).max(500).describe('条目 id（search_translation_keys 可取）'),

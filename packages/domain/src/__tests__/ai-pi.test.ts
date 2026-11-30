@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createProvider, piSdkSpecifier, PiProvider } from '../ai';
+import { resolveTranslationStyle } from '@localehub/contracts';
 
 /**
  * The pi provider, without a model behind it.
@@ -16,18 +17,24 @@ interface Captured {
   options?: Record<string, unknown>;
   promptOptions?: Record<string, unknown>;
   disposed?: boolean;
+  /** Every prompt the provider sent, in order — how a test sees that a second call happened. */
+  prompts?: string[];
 }
 
-function fakeSdk(captured: Captured) {
+function fakeSdk(captured: Captured, answers: string[] = ['  Start learning  ']) {
+  // One answer per `prompt` call, so a test can pin "it asked again because the first answer was short".
+  captured.prompts = [];
+  let index = 0;
   return {
     createAgentSession: async (options: Record<string, unknown>) => {
       captured.options = options;
       return {
         session: {
-          prompt: async (_text: string, promptOptions?: Record<string, unknown>) => {
+          prompt: async (text: string, promptOptions?: Record<string, unknown>) => {
             captured.promptOptions = promptOptions;
+            captured.prompts!.push(text);
           },
-          getLastAssistantText: () => '  Start learning  ',
+          getLastAssistantText: () => answers[Math.min(index++, answers.length - 1)] ?? '',
           dispose: () => {
             captured.disposed = true;
           },
@@ -126,5 +133,106 @@ describe('where the SDK is loaded from', () => {
 
   it('ignores a blank value', () => {
     expect(piSdkSpecifier({ PI_SDK_PATH: '   ' })).toBe('@earendil-works/pi-coding-agent');
+  });
+});
+
+/**
+ * Several candidates from one question.
+ *
+ * The field round: a translator asked for one value gets the model's first idea, which is usually the
+ * most literal one — so the platform asks for three in one call, and the parsing has to survive the two
+ * ways a model answers: the JSON array it was asked for, and prose with a list in it. A candidate that
+ * loses a placeholder is dropped (that is a crash, not a register), and a short answer buys exactly one
+ * follow-up that names what was already offered — never a third call.
+ */
+describe('translation candidates', () => {
+  const style = (id: string) => {
+    const resolved = resolveTranslationStyle(id);
+    if (!resolved) throw new Error(id);
+    return resolved;
+  };
+
+  it('parses the JSON array in one call, and keeps the order', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => fakeSdk(captured, ['["Go learn", "Start learning", "Begin now"]']),
+    });
+    const result = await provider.translateOptions({
+      text: '去学习',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'en-US',
+      count: 3,
+      style: style('concise'),
+    });
+    expect(result.options).toEqual(['Go learn', 'Start learning', 'Begin now']);
+    expect(captured.prompts).toHaveLength(1);
+    // The style is in the prompt, or "简短" would be a word in a menu and nothing more.
+    expect(captured.prompts![0]).toContain('as short as');
+  });
+
+  it('asks once more when the answer came back short, naming what was already offered', async () => {
+    const captured: Captured = {};
+    // One SDK instance for both rounds: `load` is called per model call, and a fresh fake per call
+    // would replay the first answer — the mistake this test exists to catch in the provider, made in
+    // the fake.
+    const sdk = fakeSdk(captured, ['["Go learn"]', '["Start learning", "Begin now"]']);
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => sdk,
+    });
+    const result = await provider.translateOptions({
+      text: '去学习',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'en-US',
+      count: 3,
+      style: style('default'),
+    });
+    expect(result.options).toEqual(['Go learn', 'Start learning', 'Begin now']);
+    expect(captured.prompts).toHaveLength(2);
+    expect(captured.prompts![1]).toContain('Already offered');
+    expect(captured.prompts![1]).toContain('Go learn');
+  });
+
+  it('drops a candidate that loses a placeholder, and the follow-up fills the gap', async () => {
+    const captured: Captured = {};
+    const sdk = fakeSdk(captured, [
+      '["%d items in your cart", "Your cart has several items"]',
+      '["Your cart has %d things"]',
+    ]);
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => sdk,
+    });
+    const result = await provider.translateOptions({
+      text: '购物车里有 %d 件商品',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'en-US',
+      count: 2,
+      style: style('default'),
+    });
+    expect(result.options).toEqual(['%d items in your cart', 'Your cart has %d things']);
+  });
+
+  it('falls back to one value when the model will not produce a list', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => fakeSdk(captured, ['去学习', 'Go learn']),
+    });
+    const result = await provider.translateOptions({
+      text: '去学习',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'en-US',
+      count: 3,
+      style: style('default'),
+    });
+    // One candidate is still a translation; an error would have hidden the value the model did write.
+    expect(result.options.length).toBeGreaterThanOrEqual(1);
+    expect(result.provider).toBe('pi');
   });
 });

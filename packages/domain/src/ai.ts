@@ -1,7 +1,20 @@
 
 import { pathToFileURL } from 'node:url';
 import { assertRole, type ActorContext } from '@localehub/permissions';
-import { ErrorCode, LocaleHubError, Role } from '@localehub/contracts';
+import {
+  ErrorCode,
+  LocaleHubError,
+  MAX_TRANSLATION_OPTIONS,
+  MIN_TRANSLATION_OPTIONS,
+  Role,
+  comparePlaceholders,
+  parseTranslationOptions,
+  resolveTranslationStyle,
+  translationOptionsPrompt,
+  translationStyleIds,
+  translationTopUpPrompt,
+  type ResolvedTranslationStyle,
+} from '@localehub/contracts';
 import { emitProjectEvent } from './events';
 import { resolveGlossary, termTarget } from './glossary';
 import { upsertTranslation } from './translation-core';
@@ -25,6 +38,22 @@ export interface AiProvider {
      */
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
   }): Promise<{ text: string; provider: string; confidence: number }>;
+  /**
+   * Several ways to say the same thing, in one call.
+   *
+   * One call rather than N: the point of offering three candidates is to see the *range*, and three
+   * round trips to an agent runtime cost three times as much for a worse spread — each call would see
+   * only its own idea. `translate` stays for the single-value path (the MCP tool's older shape, and the
+   * fallback when a model refuses to give a list).
+   */
+  translateOptions(input: {
+    text: string;
+    sourceLocale: string;
+    targetLocale: string;
+    count: number;
+    style: ResolvedTranslationStyle;
+    glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
+  }): Promise<{ options: string[]; provider: string }>;
   review(input: { source: string; target: string; targetLocale: string }): Promise<{ issues: { code: string; message: string; severity: 'ERROR' | 'WARNING' | 'INFO' }[]; provider: string }>;
 }
 
@@ -206,6 +235,54 @@ export class PiProvider implements AiProvider {
     return { text, provider: this.id, confidence: 0.75 };
   }
 
+  /**
+   * Several candidates, in one round trip — and a second one only when the first came back short.
+   *
+   * Two things a model does make one call insufficient: it answers in prose instead of the JSON array it
+   * was asked for, and it repeats itself. `parseTranslationOptions` handles the first and drops repeats
+   * and any candidate that lost a placeholder; whatever survives is compared against the number wanted,
+   * and only a shortfall buys a second call that names what was already offered. Never more than two
+   * calls: a third would be spending a request on a model that has already said what it has.
+   */
+  async translateOptions(input: {
+    text: string;
+    sourceLocale: string;
+    targetLocale: string;
+    count: number;
+    style: ResolvedTranslationStyle;
+    glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
+  }): Promise<{ options: string[]; provider: string }> {
+    const glossary = formatGlossary(input.glossary ?? []);
+    const ask = { ...input, glossary };
+    const first = translationOptionsPrompt(ask);
+    const raw = await this.complete(first.system, first.user);
+    // Ask for one more than wanted: a dropped variant (a lost placeholder, a repeat) must not leave the
+    // caller with fewer than they asked for to choose between.
+    let options = parseTranslationOptions(raw, Math.min(input.count + 1, MAX_TRANSLATION_OPTIONS), input.text);
+    if (options.length < input.count) {
+      const topUp = translationTopUpPrompt({ ...ask, already: options });
+      const more = await this.complete(topUp.system, topUp.user);
+      const merged = [...options];
+      for (const candidate of parseTranslationOptions(more, MAX_TRANSLATION_OPTIONS, input.text)) {
+        if (!merged.includes(candidate)) merged.push(candidate);
+        if (merged.length >= input.count) break;
+      }
+      options = merged;
+    }
+    if (!options.length) {
+      // A model that will not produce a list can still produce one value; a caller with one candidate is
+      // better served than by an error that hides the translation it did manage to write.
+      const single = await this.translate({
+        text: input.text,
+        sourceLocale: input.sourceLocale,
+        targetLocale: input.targetLocale,
+        glossary: input.glossary,
+      });
+      if (single.text) options = [single.text];
+    }
+    return { options: options.slice(0, Math.min(input.count, MAX_TRANSLATION_OPTIONS)), provider: this.id };
+  }
+
   async review(input: { source: string; target: string; targetLocale: string }) {
     const raw = await this.complete(
       'You review software translations. Reply with JSON: {"issues":[{"code":"...","message":"...","severity":"ERROR|WARNING|INFO"}]}.',
@@ -270,109 +347,346 @@ export class AiService {
     private readonly tenant = new TenantPrisma(prisma),
   ) {}
 
+  /**
+   * Draft translations, and — when asked — several candidates to choose between.
+   *
+   * What gets *written* is always one value: a translation entry holds one string, and writing three
+   * would need a place to keep the two that were not chosen, which is a feature (`suggestions`), not a
+   * field. So `options` is the answer to the request and `value` is its first candidate, written as a
+   * DRAFT; a caller that wants a different candidate calls the ordinary draft endpoint with it. The
+   * candidates come back in `options` for the UI to show and for the MCP caller to relay.
+   */
+  /**
+   * Draft translations for entries, or for keys that have no entry in the target locale yet.
+   *
+   * The key form is not a convenience: the strings a translator wants AI help with are, by definition,
+   * the ones with no entry in that locale — and the editor's AI button was unreachable for exactly
+   * those. A key is resolved to its source text here, and the entry is created when a draft is written.
+   *
+   * Three modes, one endpoint:
+   *
+   *   - **preview** (`writeDrafts: false`): candidates only, nothing written — what the screen dialog
+   *     shows, and what lets a person choose before anything lands in the project.
+   *   - **draft** (`writeDrafts: true`): the model writes, and its first candidate is saved as a DRAFT.
+   *   - **adopt** (`writeDrafts: true` + `chosen`): the caller picked one of the candidates, so the value
+   *     is written as given and the model is not called again — it already answered, and asking twice
+   *     costs a second request for a text the person has just read and chosen.
+   */
   async draftTranslations(
     actor: ActorContext,
     projectId: string,
-    input: { entryIds: string[]; targetLocales: string[]; provider?: string; writeDrafts: boolean },
+    input: {
+      /** Entries to translate, when the caller has them (the editor always does). */
+      entryIds?: string[];
+      /** Keys to translate. `namespace` defaults to '' — the same identity a marker carries. */
+      keys?: { key: string; namespace?: string | null }[];
+      targetLocales: string[];
+      provider?: string;
+      writeDrafts: boolean;
+      /**
+       * How the translation should read: a named style (`concise` / `playful` / `formal`), `custom:…`,
+       * or nothing for the plain register. Unknown values are refused with the list rather than
+       * silently falling back — a caller that asked for 幽默 and got 默认 would have no way to tell.
+       */
+      style?: string | null;
+      /** How many candidates to return; defaults to the minimum (3). Capped at `MAX_TRANSLATION_OPTIONS`. */
+      options?: number;
+      /** One of the candidates the caller chose: written instead of generating again. */
+      chosen?: string;
+    },
   ) {
     assertRole(actor, projectId, Role.PRODUCT_MANAGER);
+    if (!input.entryIds?.length && !input.keys?.length) {
+      throw new LocaleHubError(
+        ErrorCode.VALIDATION_ERROR,
+        'Name what to translate: `entryIds` (entries you have) or `keys` (strings with no entry yet).',
+        400,
+      );
+    }
     const provider = createProvider(input.provider);
-    return this.tenant.withOrganization(actor.organizationId, async (tx) => {
+    const style = resolveTranslationStyle(input.style);
+    if (!style) {
+      throw new LocaleHubError(
+        ErrorCode.VALIDATION_ERROR,
+        `Unknown translation style "${input.style}". Accepted: ${translationStyleIds().join(', ')}.`,
+        400,
+        { accepted: translationStyleIds() },
+      );
+    }
+    const requested = Math.round(input.options ?? MIN_TRANSLATION_OPTIONS);
+    if (!Number.isFinite(requested) || requested < MIN_TRANSLATION_OPTIONS || requested > MAX_TRANSLATION_OPTIONS) {
+      throw new LocaleHubError(
+        ErrorCode.VALIDATION_ERROR,
+        `Ask for between ${MIN_TRANSLATION_OPTIONS} and ${MAX_TRANSLATION_OPTIONS} options; got ${input.options}.`,
+        400,
+        { min: MIN_TRANSLATION_OPTIONS, max: MAX_TRANSLATION_OPTIONS },
+      );
+    }
+
+    /** One (key, locale) pair to translate, and the entry it has there — if any. */
+    interface Target {
+      entryId: string | null;
+      keyId: string;
+      key: string;
+      namespace: string;
+      locale: string;
+      source: string;
+      sourceVersionId: string | null;
+    }
+
+    // Read, model, write — three separate transactions, and the middle one is deliberately outside any.
+    //
+    // The first version did all three inside one `withOrganization` and it broke the moment a model
+    // answered: the tenant transaction has a five-second budget, a single candidate call takes six to
+    // twelve (an agent runtime, not a completion), and the write at the end then failed with "A commit
+    // cannot be executed on an expired transaction" — after the model had already been paid for.
+    const context = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
       const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { sourceLocale: true } });
-      const entries = await tx.translationEntry.findMany({
-        where: { id: { in: input.entryIds }, projectId },
-        include: { key: { include: { sourceVersions: { orderBy: { version: 'desc' }, take: 1 } } } },
-      });
+      const targets: Target[] = [];
+
+      if (input.entryIds?.length) {
+        const entries = await tx.translationEntry.findMany({
+          where: { id: { in: input.entryIds }, projectId },
+          include: {
+            key: {
+              include: {
+                namespace: { select: { name: true } },
+                sourceVersions: { orderBy: { version: 'desc' }, take: 1 },
+              },
+            },
+          },
+        });
+        for (const entry of entries) {
+          for (const locale of input.targetLocales) {
+            targets.push({
+              entryId: entry.id,
+              keyId: entry.keyId,
+              key: entry.key.key,
+              namespace: entry.key.namespace.name,
+              locale,
+              source: entry.key.sourceVersions[0]?.value ?? '',
+              sourceVersionId: entry.key.sourceVersions[0]?.id ?? null,
+            });
+          }
+        }
+      }
+
+      if (input.keys?.length) {
+        const wanted = new Set(input.keys.map((entry) => `${entry.namespace ?? ''}\u0000${entry.key}`));
+        const rows = await tx.translationKey.findMany({
+          where: { projectId, archivedAt: null, key: { in: input.keys.map((entry) => entry.key) } },
+          include: {
+            namespace: { select: { name: true } },
+            sourceVersions: { orderBy: { version: 'desc' }, take: 1 },
+          },
+        });
+        const matching = rows.filter((row) => wanted.has(`${row.namespace.name}\u0000${row.key}`));
+        const existing = matching.length
+          ? await tx.translationEntry.findMany({
+              where: { projectId, keyId: { in: matching.map((row) => row.id) }, localeCode: { in: input.targetLocales } },
+              select: { id: true, keyId: true, localeCode: true },
+            })
+          : [];
+        for (const row of matching) {
+          for (const locale of input.targetLocales) {
+            targets.push({
+              // A key the project does not have, or one nobody has translated yet, both arrive with no
+              // entry — and both are translatable. The entry is created when the draft is written.
+              entryId: existing.find((entry) => entry.keyId === row.id && entry.localeCode === locale)?.id ?? null,
+              keyId: row.id,
+              key: row.key,
+              namespace: row.namespace.name,
+              locale,
+              source: row.sourceVersions[0]?.value ?? '',
+              sourceVersionId: row.sourceVersions[0]?.id ?? null,
+            });
+          }
+        }
+      }
+
       // Through the resolver, so a project term overrides the organisation's rather than being offered
       // alongside it — a model given both readings of one word picks whichever it prefers.
       const glossary = await resolveGlossary(tx, { organizationId: actor.organizationId, projectId });
-      const results: { entryId: string; key: string; locale: string; value: string; provider: string; written: boolean }[] = [];
+      return { sourceLocale: project.sourceLocale, targets, glossary };
+    });
 
-      for (const entry of entries) {
-        const source = entry.key.sourceVersions[0]?.value ?? '';
-        if (!source) continue;
-        for (const locale of input.targetLocales) {
-          const glossaryPairs = glossary
-            .map((term) => ({ term, translation: termTarget(term, locale) }))
-            .filter((pair): pair is { term: (typeof glossary)[number]; translation: string } => pair.translation !== null)
-            .map((pair) => ({
-              term: pair.term.term,
-              translation: pair.translation,
-              caseSensitive: pair.term.caseSensitive,
-              forbidden: pair.term.forbiddenTargets?.[locale] ?? [],
-            }));
-          const { text } = await provider.translate({
-            text: source,
-            sourceLocale: project.sourceLocale,
-            targetLocale: locale,
-            glossary: glossaryPairs,
+    const results: {
+      entryId: string | null;
+      key: string;
+      locale: string;
+      /** The first candidate — and, when drafts are written, the value that was written. */
+      value: string;
+      /** Every candidate the model offered, in the order it offered them. Always at least `value`. */
+      options: string[];
+      provider: string;
+      style: string;
+      written: boolean;
+      /** Why this one produced nothing, when it did. One refused string must not sink the request. */
+      error?: string;
+    }[] = [];
+
+    const chosen = input.chosen?.trim();
+    for (const target of context.targets) {
+      if (!target.source) {
+        results.push({
+          entryId: target.entryId,
+          key: target.key,
+          locale: target.locale,
+          value: '',
+          options: [],
+          provider: provider.id,
+          style: style.id,
+          written: false,
+          error: '这条 Key 没有源文案，AI 无从翻译（先导入原文，或用 update_translation_draft 手写）',
+        });
+        continue;
+      }
+
+      let options: string[];
+      if (chosen) {
+        // Adopting a candidate: the value is the caller's, so the only thing to check is the one rule a
+        // translation cannot break — the placeholders it must keep.
+        const mismatch = comparePlaceholders(target.source, chosen);
+        if (mismatch.missing.length) {
+          results.push({
+            entryId: target.entryId,
+            key: target.key,
+            locale: target.locale,
+            value: '',
+            options: [],
+            provider: provider.id,
+            style: style.id,
+            written: false,
+            error: `选中的这条丢了占位符：${mismatch.missing.join(', ')}——原样写进去会运行时报错，换一条或手改`,
           });
-          let written = false;
-          if (input.writeDrafts) {
-            const localeRow = await tx.locale.upsert({
-              where: { projectId_code: { projectId, code: locale } },
-              create: { organizationId: actor.organizationId, projectId, code: locale, name: locale },
-              update: {},
-            });
-            await upsertTranslation(tx, {
-              organizationId: actor.organizationId,
-              projectId,
-              keyId: entry.keyId,
-              localeId: localeRow.id,
-              localeCode: locale,
-              value: text,
-              // AI output is a DRAFT; approval is a human decision (spec §0.3).
-              status: 'DRAFT',
-              basedOnSourceVersionId: entry.key.sourceVersions[0]?.id ?? null,
-              authorId: actor.userId,
-              authorType: 'ai',
-              comment: `AI draft from provider ${provider.id}`,
-            });
-            await emitProjectEvent(tx, {
-              organizationId: actor.organizationId,
-              projectId,
-              eventType: 'TRANSLATION_UPDATED',
-              resourceType: 'translation_entry',
-              resourceId: entry.id,
-              payload: { entryId: entry.id, key: entry.key.key, locale, platform: entry.key.platform, status: 'DRAFT', aiProvider: provider.id },
-              actorId: actor.userId,
-              actorType: 'user',
-            });
-            written = true;
-          }
-          results.push({ entryId: entry.id, key: entry.key.key, locale, value: text, provider: provider.id, written });
+          continue;
+        }
+        options = [chosen];
+      } else {
+        try {
+          // Always the options path, even for a caller that wants one: it is the same model call the
+          // multi-candidate case makes, so a single-value result is simply the first of what came back
+          // rather than a differently-prompted answer that might read differently.
+          ({ options } = await provider.translateOptions({
+            text: target.source,
+            sourceLocale: context.sourceLocale,
+            targetLocale: target.locale,
+            count: requested,
+            style,
+            glossary: context.glossary
+              .map((term) => ({ term, translation: termTarget(term, target.locale) }))
+              .filter((pair): pair is { term: (typeof context.glossary)[number]; translation: string } => pair.translation !== null)
+              .map((pair) => ({
+                term: pair.term.term,
+                translation: pair.translation,
+                caseSensitive: pair.term.caseSensitive,
+                forbidden: pair.term.forbiddenTargets?.[target.locale] ?? [],
+              })),
+          }));
+        } catch (error) {
+          results.push({
+            entryId: target.entryId,
+            key: target.key,
+            locale: target.locale,
+            value: '',
+            options: [],
+            provider: provider.id,
+            style: style.id,
+            written: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          continue;
         }
       }
-      return { provider: provider.id, results };
-    });
+
+      const text = options[0] ?? '';
+      let entryId = target.entryId;
+      let written = false;
+      if (input.writeDrafts && text) {
+        entryId = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
+          const localeRow = await tx.locale.upsert({
+            where: { projectId_code: { projectId, code: target.locale } },
+            create: { organizationId: actor.organizationId, projectId, code: target.locale, name: target.locale },
+            update: {},
+          });
+          const saved = await upsertTranslation(tx, {
+            organizationId: actor.organizationId,
+            projectId,
+            keyId: target.keyId,
+            localeId: localeRow.id,
+            localeCode: target.locale,
+            value: text,
+            // AI output is a DRAFT; approval is a human decision (spec §0.3).
+            status: 'DRAFT',
+            basedOnSourceVersionId: target.sourceVersionId,
+            authorId: actor.userId,
+            authorType: 'ai',
+            comment: `AI draft from provider ${provider.id}`,
+          });
+          await emitProjectEvent(tx, {
+            organizationId: actor.organizationId,
+            projectId,
+            eventType: 'TRANSLATION_UPDATED',
+            resourceType: 'translation_entry',
+            resourceId: saved.entryId,
+            payload: { entryId: saved.entryId, key: target.key, locale: target.locale, status: 'DRAFT', aiProvider: provider.id },
+            actorId: actor.userId,
+            actorType: 'user',
+          });
+          return saved.entryId;
+        });
+        written = true;
+      }
+
+      results.push({
+        entryId,
+        key: target.key,
+        locale: target.locale,
+        value: text,
+        options,
+        provider: provider.id,
+        style: style.id,
+        written,
+      });
+    }
+
+    return {
+      provider: provider.id,
+      style: style.id,
+      styleLabel: style.label,
+      optionsRequested: requested,
+      results,
+    };
   }
 
   async reviewSuggestions(actor: ActorContext, projectId: string, entryIds: string[]) {
     assertRole(actor, projectId, Role.REVIEWER);
     const provider = createProvider();
-    return this.tenant.withOrganization(actor.organizationId, async (tx) => {
-      const entries = await tx.translationEntry.findMany({
+    // The rows out, the reviews outside, same reason as `draftTranslations`: a model call outlives the
+    // five-second tenant transaction, and the review here used to be one call per entry *inside* it.
+    const entries = await this.tenant.withOrganization(actor.organizationId, (tx) =>
+      tx.translationEntry.findMany({
         where: { id: { in: entryIds }, projectId },
         include: { key: { include: { sourceVersions: { orderBy: { version: 'desc' }, take: 1 } } } },
+      }),
+    );
+    const out: { entryId: string; key: string; locale: string; issues: unknown[]; provider: string; advisory: true }[] = [];
+    for (const entry of entries) {
+      const review = await provider.review({
+        source: entry.key.sourceVersions[0]?.value ?? '',
+        target: entry.value,
+        targetLocale: entry.localeCode,
       });
-      const out: { entryId: string; key: string; locale: string; issues: unknown[]; provider: string; advisory: true }[] = [];
-      for (const entry of entries) {
-        const review = await provider.review({
-          source: entry.key.sourceVersions[0]?.value ?? '',
-          target: entry.value,
-          targetLocale: entry.localeCode,
-        });
-        out.push({
-          entryId: entry.id,
-          key: entry.key.key,
-          locale: entry.localeCode,
-          issues: review.issues,
-          provider: review.provider,
-          // AI review is advisory only and never changes status by itself.
-          advisory: true,
-        });
-      }
-      return out;
-    });
+      out.push({
+        entryId: entry.id,
+        key: entry.key.key,
+        locale: entry.localeCode,
+        issues: review.issues,
+        provider: review.provider,
+        // AI review is advisory only and never changes status by itself.
+        advisory: true,
+      });
+    }
+    return out;
   }
 }

@@ -9,6 +9,7 @@ import { AuditService } from '../../common/audit.service';
 import { zodBody } from '../../common/zod.pipe';
 import { TranslationsService } from '../translations/translations.service';
 import { AiService, extractTermCandidates, resolveGlossary } from '@localehub/domain';
+import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS } from '@localehub/contracts';
 
 /**
  * Glossary, translation memory, AI drafting and the platform-wide overview endpoints used by
@@ -41,9 +42,20 @@ const glossaryImportSchema = z.object({
 
 const tmSearchSchema = z.object({ query: z.string().min(1), locale: z.string().optional(), limit: z.coerce.number().int().positive().max(50).optional() });
 
-const aiTranslateSchema = z.object({
-  entryIds: z.array(z.string()).min(1).max(200),
-  targetLocales: z.array(z.string()).min(1),
+const aiTranslateSchema = z
+  .object({
+    /** Entries the caller has (the editor always does). */
+    entryIds: z.array(z.string()).min(1).max(200).optional(),
+    /**
+     * Keys to translate, for the strings that have **no entry in the target locale yet** — which is most
+     * of what a translator wants AI help with. The entry is created when a draft is written.
+     */
+    keys: z
+      .array(z.object({ key: z.string().min(1), namespace: z.string().max(200).optional() }))
+      .min(1)
+      .max(200)
+      .optional(),
+    targetLocales: z.array(z.string()).min(1),
   /**
    * `pi` is the only provider, and this field says so out loud rather than being dropped from the
    * schema: a caller that still sends `anthropic` gets told the value is not one this platform has,
@@ -51,7 +63,23 @@ const aiTranslateSchema = z.object({
    */
   provider: z.literal('pi').optional(),
   writeDrafts: z.boolean().default(true),
-});
+  /**
+   * How the translation should read. A named style, or `custom:<说明>` for an instruction the list does
+   * not have; the accepted ids are in `translationStyleIds()`, and anything else is refused with them.
+   */
+  style: z.string().max(260).optional(),
+    /** How many candidates to return: at least 3, at most 5, 3 by default. */
+    options: z.number().int().min(MIN_TRANSLATION_OPTIONS).max(MAX_TRANSLATION_OPTIONS).default(MIN_TRANSLATION_OPTIONS),
+    /**
+     * One of the candidates the caller chose. With `writeDrafts`, that value is written and the model is
+     * not called again — the reader already picked from what it produced.
+     */
+    chosen: z.string().max(10_000).optional(),
+  })
+  .refine((body) => Boolean(body.entryIds?.length || body.keys?.length), {
+    message: '传 entryIds（已有的条目）或 keys（还没有条目的字符串），至少一个',
+    path: ['entryIds'],
+  });
 
 @Controller()
 export class ContentController {
@@ -347,9 +375,13 @@ export class ContentController {
   /* ------------------------------------------------------------------- AI */
 
   /**
-   * AI drafting. The provider is a pluggable adapter; the default "heuristic" provider needs
-   * no network and is what the demo uses. AI output is *always* written as DRAFT and can never
-   * approve itself (spec §0.1 "AI 审核结果不能绕过人工审核").
+   * AI drafting with a choice of register and several candidates.
+   *
+   * `style` says how it should read (简短 / 幽默 / 正式 / `custom:…`), `options` how many candidates to
+   * return (3–5, never fewer than 3 — choosing between candidates is the point). The first candidate is
+   * written as the DRAFT; the rest come back in `options` for the caller to pick and save. AI output is
+   * *always* written as DRAFT and can never approve itself (spec §0.1
+   * "AI 审核结果不能绕过人工审核").
    */
   @Post('projects/:projectId/ai/translate')
   @RequireRole(Role.PRODUCT_MANAGER)

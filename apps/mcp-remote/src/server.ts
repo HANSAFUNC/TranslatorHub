@@ -915,20 +915,30 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
 
   define(
     'translate_entries',
-    '调用 AI 生成草稿译文（永远写为 DRAFT，不能自动通过审核）',
+    '调用 AI 生成草稿译文（永远写为 DRAFT，不能自动通过审核）。可选语气：style = concise 简短 / playful 幽默 / ' +
+      'formal 正式 / default 默认 / custom:<说明>；每次至少返回 3 条候选（options 3–5），第 1 条写成草稿，' +
+      '其余在 results[].options 里供人挑——挑好后用 update_translation_draft 写入你选的那一条',
     async (input: {
       project_id: string;
-      entry_ids: string[];
+      entry_ids?: string[];
+      keys?: { key: string; namespace?: string }[];
       target_locales: string[];
       provider?: string;
       write_drafts: boolean;
+      style?: string;
+      options?: number;
+      chosen?: string;
     }) => {
       assertRole(actor, input.project_id, Role.PRODUCT_MANAGER);
       const result = await ai.draftTranslations(actor, input.project_id, {
         entryIds: input.entry_ids,
+        keys: input.keys,
         targetLocales: input.target_locales,
         provider: input.provider,
         writeDrafts: input.write_drafts,
+        style: input.style,
+        options: input.options,
+        chosen: input.chosen,
       });
       // `write_drafts` decides whether anything was written; a read-only generation should not
       // leave a trail that reads as a change.
@@ -937,7 +947,13 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           action: 'translation.ai_translate',
           resourceType: 'translation_entry',
           projectId: input.project_id,
-          metadata: { entries: input.entry_ids.length, locales: input.target_locales, provider: input.provider ?? 'default' },
+          metadata: {
+            entries: input.entry_ids?.length ?? input.keys?.length ?? 0,
+            locales: input.target_locales,
+            provider: input.provider ?? 'default',
+            style: input.style ?? 'default',
+            options: input.options ?? 3,
+          },
         });
       }
       return result;

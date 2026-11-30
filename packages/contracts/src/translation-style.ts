@@ -1,0 +1,224 @@
+/**
+ * How a translation should read, and how many of them to offer.
+ *
+ * A translator asked for one value gets the model's first idea, which is usually the most literal one.
+ * The field round asked for the two things that follow from that: a **choice of register** — the same
+ * button is 「立即绑定」 on a system dialog and 「这就绑上」 in a chatty app — and **several candidates**
+ * so the first idea is not the only one. Both live here rather than in the prompt, because the list has
+ * to be the same everywhere it is offered: the web dialog, the REST endpoint and the MCP tool.
+ *
+ * The styles are a fixed vocabulary on purpose. A free-text style is supported (`custom:…`) because no
+ * list survives contact with a real product, but a named style is what makes "简短" mean the same thing
+ * in every session — and an unknown name is refused with the list rather than quietly ignored.
+ */
+import { placeholderSignature } from './placeholders';
+
+export const TRANSLATION_STYLES = [
+  {
+    id: 'default',
+    label: '默认',
+    hint: '按原文的语气和长度',
+    prompt: '',
+  },
+  {
+    id: 'concise',
+    label: '简短',
+    hint: '能用两个字就不写三个，但不丢信息',
+    prompt:
+      'Keep every option as short as the target language allows: the fewest words that keep the meaning. ' +
+      'Never drop a placeholder, a number, or a clause that changes what a button or a dialog does.',
+  },
+  {
+    id: 'playful',
+    label: '幽默',
+    hint: '轻松、有梗，但不轻浮',
+    prompt:
+      'Warm and a little playful — the way a friendly product talks to a person. No sarcasm, no joke at the ' +
+      "user's expense, nothing that would read as unprofessional in an error or a system dialog.",
+  },
+  {
+    id: 'formal',
+    label: '正式',
+    hint: '书面、克制，像正式通知',
+    prompt: 'Formal and restrained: the written register a bank or an official notice would use.',
+  },
+] as const;
+
+export type TranslationStyleId = (typeof TRANSLATION_STYLES)[number]['id'];
+
+/** A style the caller typed themselves: `custom:偏口语、带一点催促感`. */
+export const CUSTOM_STYLE_PREFIX = 'custom:';
+
+/** How much free text a custom style may carry — enough for an instruction, not for a second prompt. */
+export const CUSTOM_STYLE_MAX = 200;
+
+/** Below this the caller cannot choose, which is the whole point of offering options. */
+export const MIN_TRANSLATION_OPTIONS = 3;
+export const MAX_TRANSLATION_OPTIONS = 5;
+
+export interface ResolvedTranslationStyle {
+  /** The id the caller sent — `concise`, or `custom:…` as given. */
+  id: string;
+  /** What the choice is called in a UI. */
+  label: string;
+  /** The sentence appended to the prompt, or '' for the default register. */
+  instruction: string;
+}
+
+/**
+ * Validate a style request, or say it is not one this platform has.
+ *
+ * `null` means "not a style I know" rather than an exception, because the *list* is what makes the
+ * refusal useful and only the caller holds it: the API answers with the accepted ids, the MCP tool
+ * names them in its description.
+ */
+export function resolveTranslationStyle(requested: string | null | undefined): ResolvedTranslationStyle | null {
+  if (requested === undefined || requested === null || requested.trim() === '') {
+    const fallback = TRANSLATION_STYLES[0]!;
+    return { id: fallback.id, label: fallback.label, instruction: fallback.prompt };
+  }
+  const value = requested.trim();
+  const named = TRANSLATION_STYLES.find((style) => style.id === value);
+  if (named) return { id: named.id, label: named.label, instruction: named.prompt };
+  if (!value.startsWith(CUSTOM_STYLE_PREFIX)) return null;
+  // One line, trimmed, capped: the text is pasted into a prompt, so a paragraph of instructions is
+  // both a different request and a way to talk to the model from inside a form field.
+  const custom = value.slice(CUSTOM_STYLE_PREFIX.length).replace(/\s+/g, ' ').trim().slice(0, CUSTOM_STYLE_MAX);
+  if (!custom) return null;
+  return { id: value, label: '自定义', instruction: custom };
+}
+
+/** The ids a caller may send, for a refusal that can be acted on. */
+export function translationStyleIds(): string[] {
+  return [...TRANSLATION_STYLES.map((style) => style.id), `${CUSTOM_STYLE_PREFIX}<说明>`];
+}
+
+/** Strip what a model wraps an answer in when it is being helpful: fences, bullets, numbering, quotes. */
+function cleanCandidate(line: string): string {
+  let text = line.trim();
+  text = text.replace(/^```[a-z]*\s*/i, '').replace(/```$/i, '').trim();
+  text = text.replace(/^(?:[-*•·]|\d+[.)、])\s+/, '').trim();
+  const quoted = /^(["'「『])([\s\S]*)(["'」』])$/.exec(text);
+  if (quoted) text = quoted[2]!.trim();
+  return text;
+}
+
+/**
+ * The candidate lines out of whatever the model answered.
+ *
+ * JSON first — an array of strings, or of objects carrying `text`/`translation` — because that is what
+ * the prompt asks for. The line-based path is the safety net for a model that answers in prose, and it
+ * drops a leading "下面是三个选项：" line, which is the one preamble shape that would otherwise be read
+ * as a candidate.
+ */
+function candidateLines(raw: string): string[] {
+  const text = raw.slice(0, 20_000);
+  const start = text.indexOf('[');
+  const end = text.lastIndexOf(']');
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(text.slice(start, end + 1)) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed
+          .map((item) => {
+            if (typeof item === 'string') return cleanCandidate(item);
+            if (item && typeof item === 'object') {
+              const record = item as Record<string, unknown>;
+              for (const field of ['text', 'translation', 'value', 'option']) {
+                if (typeof record[field] === 'string') return cleanCandidate(record[field] as string);
+              }
+            }
+            return '';
+          })
+          .filter(Boolean);
+      }
+    } catch {
+      // Not JSON after all — the lines below are still worth reading.
+    }
+  }
+  const lines = text
+    .split(/\r?\n/)
+    .map(cleanCandidate)
+    .filter((line) => /\p{L}/u.test(line));
+  // A first line that announces the list is a label, not a translation.
+  if (lines.length > 1 && /[:：]$/.test(lines[0]!)) lines.shift();
+  return lines;
+}
+
+/**
+ * The options a caller can choose from: cleaned, distinct, and only those that keep the source's
+ * placeholders.
+ *
+ * The placeholder filter is the same rule the review workflow enforces, applied earlier: a variant that
+ * loses `%s` is not a translation with a different register, it is a crash waiting for the person who
+ * picks it. Dropping it here is why the prompt asks for more than the minimum — `expected + 1` in the
+ * domain — so a dropped variant does not leave the caller with two.
+ */
+export function parseTranslationOptions(
+  raw: string,
+  expected: number,
+  source?: string | null,
+): string[] {
+  const limit = Math.max(1, Math.min(expected, MAX_TRANSLATION_OPTIONS));
+  const sourceSignature = source ? placeholderSignature(source) : null;
+  const seen = new Set<string>();
+  const options: string[] = [];
+  for (const line of candidateLines(raw)) {
+    const text = line.trim();
+    if (!text || seen.has(text)) continue;
+    if (sourceSignature !== null && placeholderSignature(text) !== sourceSignature) continue;
+    seen.add(text);
+    options.push(text);
+    if (options.length >= limit) break;
+  }
+  return options;
+}
+
+/**
+ * What the model is asked, once.
+ *
+ * One call for all of the options, not one per option: the point of offering three is to see the range
+ * in one place, and three round trips to an agent runtime cost three times as much for a worse spread
+ * (each call sees only its own idea).
+ */
+export function translationOptionsPrompt(input: {
+  text: string;
+  sourceLocale: string;
+  targetLocale: string;
+  count: number;
+  style: ResolvedTranslationStyle;
+  glossary: string;
+}): { system: string; user: string } {
+  const system =
+    'You are a professional software localisation engine. ' +
+    `Return exactly ${input.count} candidate translations as a JSON array of strings, and nothing else — ` +
+    'no prose, no numbering, no markdown fences. ' +
+    'Every candidate must preserve every placeholder and markup token exactly as it appears in the source ' +
+    '(%s, %1$s, {name}, {{name}}, <b>…</b>), and no candidate may repeat another. ' +
+    'Candidates should differ in wording, not in meaning.' +
+    (input.style.instruction ? ` Style: ${input.style.instruction}` : '');
+  const user =
+    `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n` +
+    (input.glossary ? `Glossary:\n${input.glossary}\n` : '') +
+    `\nThe string to translate:\n${input.text}`;
+  return { system, user };
+}
+
+/** The follow-up when the first answer came back short: name what was already given. */
+export function translationTopUpPrompt(input: {
+  text: string;
+  sourceLocale: string;
+  targetLocale: string;
+  count: number;
+  style: ResolvedTranslationStyle;
+  glossary: string;
+  already: readonly string[];
+}): { system: string; user: string } {
+  const { system, user } = translationOptionsPrompt(input);
+  return {
+    system,
+    user:
+      `${user}\n\nAlready offered (do not repeat):\n` +
+      input.already.map((option) => `- ${option}`).join('\n'),
+  };
+}

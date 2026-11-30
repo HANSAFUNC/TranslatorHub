@@ -2647,6 +2647,28 @@
                     "minItems": 1,
                     "maxItems": 200
                   },
+                  "keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "namespace": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "key"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 200
+                  },
                   "targetLocales": {
                     "type": "array",
                     "items": {
@@ -2661,10 +2683,23 @@
                   "writeDrafts": {
                     "type": "boolean",
                     "default": true
+                  },
+                  "style": {
+                    "type": "string",
+                    "maxLength": 260
+                  },
+                  "options": {
+                    "type": "integer",
+                    "minimum": 3,
+                    "maximum": 5,
+                    "default": 3
+                  },
+                  "chosen": {
+                    "type": "string",
+                    "maxLength": 10000
                   }
                 },
                 "required": [
-                  "entryIds",
                   "targetLocales"
                 ],
                 "additionalProperties": false,

@@ -47,6 +47,10 @@
     "./mockup-document": {
       "types": "./dist/mockup-document.d.ts",
       "default": "./dist/mockup-document.js"
+    },
+    "./translation-style": {
+      "types": "./dist/translation-style.d.ts",
+      "default": "./dist/translation-style.js"
     }
   }
 }
