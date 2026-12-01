@@ -167,7 +167,7 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 工具：`list_projects`、`get_project`、`list_project_locales`、`search_translation_keys`、
 `get_translation_entry`、`get_glossary`、`upsert_glossary_terms`、`extract_glossary_candidates`、
 `import_glossary_terms`、`search_translation_memory`、
-`translate_entries`、`review_translation_entries`、`get_qa_issues`、`update_translation_draft`、
+`translate_entries`（可带语气与 3 条以上候选）、`review_translation_entries`、`get_qa_issues`、`update_translation_draft`、
 `submit_review`、`get_project_sync_status`、`get_pending_platform_changes`、`validate_release`、
 `create_project`、`import_translations`、`mark_applied`、`upload_screen_mockup`、`get_screen_coverage`，
 以及收尾那三个：`report_session`、`get_agent_reports`、`update_agent_report`（见 §2.12）。
@@ -180,7 +180,7 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 客户端据此可以判断哪些调用会改动平台数据。
 
 有三个入口可以先看不写：`import_translations`（`confirm: true` 才落库）、`mark_applied`
-（`dry_run: true` 只看结果）与 `translate_entries`（`write_drafts: false` 只返回草稿）。其余写工具——
+（`dry_run: true` 只看结果）与 `translate_entries`（`write_drafts: false` 只返回候选、不写库）。其余写工具——
 `create_project`、`review_translation_entries`、`submit_review`、`update_translation_draft`、
 `upsert_glossary_terms`、`import_glossary_terms`、`upload_screen_mockup`、`report_session`、
 `update_agent_report`——一调即写，
@@ -188,7 +188,10 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 
 约束：
 
-- `translate_entries` 只写 **DRAFT**；
+- `translate_entries` 只写 **DRAFT**；输入是 `entry_ids` **或** `keys`（还没有条目的字符串），
+  `style` 选语气（`concise` 简短 / `playful` 幽默 / `formal` 正式 / `custom:<说明>`），
+  一次返回至少 3 条候选（`options` 3–5），第一条写成草稿；挑好后用 `chosen: "<候选>"` + `write_drafts: true`
+  按那条写回（不会再调模型），或照常用 `update_translation_draft`；
 - `review_translation_entries` 需要 `REVIEWER` 角色，且不能批准 `STALE` 译文；
 - 任何工具都不提供本地文件访问。
 
@@ -219,7 +222,7 @@ MCP 的写工具与 REST 写入**同一张 `audit_logs`**，所以「谁在什�
 | ---------------------------- | --------------------------- | ---------------------------------------------------- |
 | `create_project`             | `project.create`            | 项目名、源语言、语言列表                             |
 | `import_translations`        | `sync.push`                 | `via: import_translations`、条目数、文件清单、summary |
-| `translate_entries`          | `translation.ai_translate`  | 条目数、目标语言、provider（仅 `write_drafts` 时）    |
+| `translate_entries`          | `translation.ai_translate`  | 条目数、目标语言、provider、语气、候选数（仅 `write_drafts` 时） |
 | `review_translation_entries` | `translation.review`        | 决定、处理数、跳过数、备注                           |
 | `update_translation_draft`   | `translation.draft_update`  | key、locale、新版本 id（仅真正发生改动时）           |
 | `submit_review`              | `translation.submit_review` | 提交数、跳过数、备注                                 |
@@ -592,6 +595,11 @@ finding 就退出码非零——可以在提交前或 CI 里卡住「本地过�
 UI 页面的每一行有两个动作：**编辑**（就地改，保存走编辑器自己那条 `POST /translations/:entryId/draft`）和
 **AI 翻译**（走 `POST /projects/:id/ai/translate`，与 MCP 的 `translate_entries` 是同一个服务、同一个 provider、
 同一套术语库，写进去的永远是 **DRAFT**——AI 不能自己通过审核）。两者都不离开这个页面。
+
+AI 翻译从一个按钮变成了菜单：**先选语气**（默认 / 简短 / 幽默 / 正式 / 自定义一句话），再拿回**至少 3 条候选**，
+「采用」哪条就写哪条（采用走编辑器自己的草稿保存，所以和人手写的草稿同一条路径）。还没有译文的 Key 也能用——
+请求按 `keys` 发，写的时候才创建条目。批量补齐用编辑器列表头的「一键翻译缺失」：服务端只挑没有译文（或值为空）的，
+每次 3 条、界面循环并显示进度、可随时停止；已有译文的一律不动。
 
 **只有一个 provider：`pi`**——这台机器自己的那份安装，用它自己的供应商与凭据，不用再发一把 key。
 

@@ -109,12 +109,13 @@ public 路由不受影响，负载均衡仍可探测。
 
 | Method | Path                                                                                            | 最低角色   | 说明                                               |
 | ------ | ----------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------- |
-| GET    | `/projects/:projectId/translations?locale=&status=&platform=&namespace=&search=&cursor=&limit=` | READONLY   | cursor 分页，响应含 `total`                                        |
+| GET    | `/projects/:projectId/translations?locale=&status=&platform=&namespace=&search=&cursor=&limit=` | READONLY   | cursor 分页，响应含 `total`；**带 `locale` 时列表以 Key 为单位**（还没有译文的 Key 也在，`entryId: null`、`status: UNTRANSLATED`），并返回该语言缺多少条的 `missing`；不带 `locale` 时仍是全部条目 |
 | GET    | `/projects/:projectId/translations/:entryId`                                                    | READONLY   | 含源文版本、译文版本、QA 问题                      |
 | GET    | `/projects/:projectId/translations/:entryId/versions`                                           | READONLY   | 版本历史                                           |
 | GET    | `/projects/:projectId/translations/stale`                                                       | READONLY   | 过期译文                                           |
 | GET    | `/projects/:projectId/translations/by-key?key=&locale=`                                         | READONLY   | 按 Key+Locale 精确查询                             |
 | POST   | `/projects/:projectId/translations/:entryId/draft`                                              | TRANSLATOR | 保存草稿（新版本，支持 `expectedRevision` 乐观锁） |
+| POST   | `/projects/:projectId/translations/draft-by-key`                                                | TRANSLATOR | 按 Key 保存草稿：该语言还没有条目时**创建**它；判据、占位符校验、DRAFT 状态与按条目保存一致 |
 | POST   | `/projects/:projectId/translations/submit`                                                      | TRANSLATOR | 提交审核                                           |
 | POST   | `/projects/:projectId/translations/review`                                                      | REVIEWER   | `APPROVE` / `REJECT` / `REQUEST_CHANGES`           |
 | GET    | `/projects/:projectId/reviews/queue`                                                            | READONLY   | 审核队列                                           |
@@ -286,7 +287,8 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 | POST   | `/projects/:projectId/qa/run-async` | 投递 BullMQ 异步运行          |
 | GET    | `/projects/:projectId/qa/issues`    | 问题列表                      |
 | GET    | `/projects/:projectId/qa/report`    | 按规则/语言聚合报告           |
-| POST   | `/projects/:projectId/ai/translate` | AI 生成草稿（写入 DRAFT）     |
+| POST   | `/projects/:projectId/ai/translate` | AI 生成草稿：`entryIds` **或** `keys`（还没有条目的字符串）+ `style`（`default`/`concise`/`playful`/`formal`/`custom:<说明>`）+ `options`（3–5，默认 3）。`writeDrafts: false` 只返回候选 `results[].options`；`writeDrafts: true` 把第一条写成 DRAFT；再带 `chosen: "<候选>"` 则按它写、**不再调模型** |
+| POST   | `/projects/:projectId/ai/translate-missing` | 一键增量翻译：只翻这个语言里**没有条目或值为空**的 Key（选择在服务端做），每次最多 20 条，返回 `{ translated, failed, remaining }`；编辑器按批循环并显示进度 |
 | POST   | `/projects/:projectId/ai/review`    | AI 审核建议（只读，advisory） |
 
 ### 6.1 导入导出格式
