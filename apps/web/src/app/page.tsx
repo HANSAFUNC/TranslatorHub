@@ -121,7 +121,7 @@ export default function DashboardPage() {
         {/* A fixed height with its own scroll. Side by side these two cards used to grow to
             whatever their list held, so 20 projects next to 3 sessions left two rectangles of
             different heights; the same height every visit is what makes the page scannable. */}
-        <Card className="flex h-[26rem] flex-col">
+        <Card className="flex h-[38rem] flex-col">
           <CardHeader className="shrink-0">
             <CardTitle className="flex items-center gap-2 text-base">
               <Boxes className="size-4" />
@@ -149,17 +149,26 @@ export default function DashboardPage() {
                   </TableHeader>
                   <TableBody>
                     {projects.map((project) => (
-                      <TableRow key={project.id}>
-                        <TableCell className="font-medium">
-                          <Link href={`/projects/${project.id}`} className="hover:underline">
-                            {project.name}
-                          </Link>
-                          <div className="text-muted-foreground font-mono text-xs">{project.slug}</div>
+                      <TableRow key={project.id} className="h-11">
+                        {/* One line per row: the slug on its own line made every project row half
+                            again as tall, so ten projects filled the card that ten sessions would not
+                            — and the card's height is meant to be a number of rows, not a number of
+                            pixels that happens to fit one list and not the other. */}
+                        {/* `w-full max-w-0` is the table equivalent of `flex-1 min-w-0`: this column
+                            takes the leftover width and truncates, the numeric ones keep their size.
+                            `max-w-0` alone collapsed it to a few characters — the names were unreadable. */}
+                        <TableCell className="w-full max-w-0">
+                          <div className="flex min-w-0 items-baseline gap-2">
+                            <Link href={`/projects/${project.id}`} className="truncate font-medium hover:underline">
+                              {project.name}
+                            </Link>
+                            <span className="text-muted-foreground truncate font-mono text-xs">{project.slug}</span>
+                          </div>
                         </TableCell>
                         <TableCell className="font-mono text-xs">{project.sourceLocale}</TableCell>
                         <TableCell className="text-right tabular-nums">{project.counts.keys}</TableCell>
                         <TableCell className="text-right font-mono text-xs">{project.revision}</TableCell>
-                        <TableCell className="text-right">
+                        <TableCell className="py-1 text-right">
                           <Button variant="ghost" size="sm" asChild>
                             <Link href={`/projects/${project.id}/sync`}>
                               <GitBranch data-icon="inline-start" />
@@ -190,7 +199,7 @@ export default function DashboardPage() {
         {/* A fixed height with its own scroll. Side by side these two cards used to grow to
             whatever their list held, so 20 projects next to 3 sessions left two rectangles of
             different heights; the same height every visit is what makes the page scannable. */}
-        <Card className="flex h-[26rem] flex-col">
+        <Card className="flex h-[38rem] flex-col">
           <CardHeader className="shrink-0">
             <CardTitle className="flex items-center gap-2 text-base">
               <Activity className="size-4" />
@@ -213,7 +222,7 @@ export default function DashboardPage() {
                   </TableHeader>
                   <TableBody>
                     {sessions.map((session) => (
-                      <TableRow key={session.id}>
+                      <TableRow key={session.id} className="h-11">
                         <TableCell className="max-w-32 truncate">{session.projectName ?? '—'}</TableCell>
                         <TableCell className="text-muted-foreground text-xs">{session.direction}</TableCell>
                         <TableCell>
