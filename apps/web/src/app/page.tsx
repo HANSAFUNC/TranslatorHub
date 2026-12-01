@@ -5,6 +5,7 @@ import { Activity, Boxes, GitBranch, HeartPulse, KeyRound, Languages, TriangleAl
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/empty-state';
@@ -117,113 +118,123 @@ export default function DashboardPage() {
       </div>
 
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
+        {/* A fixed height with its own scroll. Side by side these two cards used to grow to
+            whatever their list held, so 20 projects next to 3 sessions left two rectangles of
+            different heights; the same height every visit is what makes the page scannable. */}
+        <Card className="flex h-[26rem] flex-col">
+          <CardHeader className="shrink-0">
             <CardTitle className="flex items-center gap-2 text-base">
               <Boxes className="size-4" />
               项目
             </CardTitle>
             <CardDescription>点击进入项目概览或直接打开同步页</CardDescription>
           </CardHeader>
-          <CardContent>
-            {projectsLoading ? (
-              <div className="flex flex-col gap-2">
-                <Skeleton className="h-9" />
-                <Skeleton className="h-9" />
-              </div>
-            ) : projects?.length ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>项目</TableHead>
-                    <TableHead>源语言</TableHead>
-                    <TableHead className="text-right">Key</TableHead>
-                    <TableHead className="text-right">revision</TableHead>
-                    <TableHead className="text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {projects.map((project) => (
-                    <TableRow key={project.id}>
-                      <TableCell className="font-medium">
-                        <Link href={`/projects/${project.id}`} className="hover:underline">
-                          {project.name}
-                        </Link>
-                        <div className="text-muted-foreground font-mono text-xs">{project.slug}</div>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{project.sourceLocale}</TableCell>
-                      <TableCell className="text-right tabular-nums">{project.counts.keys}</TableCell>
-                      <TableCell className="text-right font-mono text-xs">{project.revision}</TableCell>
-                      <TableCell className="text-right">
-                        <Button variant="ghost" size="sm" asChild>
-                          <Link href={`/projects/${project.id}/sync`}>
-                            <GitBranch data-icon="inline-start" />
-                            同步
-                          </Link>
-                        </Button>
-                      </TableCell>
+          <CardContent className="min-h-0 flex-1 overflow-hidden">
+            <ScrollArea className="h-full pr-3">
+              {projectsLoading ? (
+                <div className="flex flex-col gap-2">
+                  <Skeleton className="h-9" />
+                  <Skeleton className="h-9" />
+                </div>
+              ) : projects?.length ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>项目</TableHead>
+                      <TableHead>源语言</TableHead>
+                      <TableHead className="text-right">Key</TableHead>
+                      <TableHead className="text-right">revision</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            ) : (
-              <EmptyState
-                icon={<Boxes />}
-                title="还没有项目"
-                description="创建一个项目，然后在仓库里用 localehub scan 扫描并推送语言文件。"
-                action={
-                  <Button asChild>
-                    <Link href="/projects">创建项目</Link>
-                  </Button>
-                }
-              />
-            )}
+                  </TableHeader>
+                  <TableBody>
+                    {projects.map((project) => (
+                      <TableRow key={project.id}>
+                        <TableCell className="font-medium">
+                          <Link href={`/projects/${project.id}`} className="hover:underline">
+                            {project.name}
+                          </Link>
+                          <div className="text-muted-foreground font-mono text-xs">{project.slug}</div>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{project.sourceLocale}</TableCell>
+                        <TableCell className="text-right tabular-nums">{project.counts.keys}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{project.revision}</TableCell>
+                        <TableCell className="text-right">
+                          <Button variant="ghost" size="sm" asChild>
+                            <Link href={`/projects/${project.id}/sync`}>
+                              <GitBranch data-icon="inline-start" />
+                              同步
+                            </Link>
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              ) : (
+                <EmptyState
+                  icon={<Boxes />}
+                  title="还没有项目"
+                  description="创建一个项目，然后在仓库里用 localehub scan 扫描并推送语言文件。"
+                  action={
+                    <Button asChild>
+                      <Link href="/projects">创建项目</Link>
+                    </Button>
+                  }
+                />
+              )}
+            </ScrollArea>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
+        {/* A fixed height with its own scroll. Side by side these two cards used to grow to
+            whatever their list held, so 20 projects next to 3 sessions left two rectangles of
+            different heights; the same height every visit is what makes the page scannable. */}
+        <Card className="flex h-[26rem] flex-col">
+          <CardHeader className="shrink-0">
             <CardTitle className="flex items-center gap-2 text-base">
               <Activity className="size-4" />
               最近同步会话
             </CardTitle>
             <CardDescription>每次 scan / preview / push / apply 都会留下记录</CardDescription>
           </CardHeader>
-          <CardContent>
-            {sessions?.length ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>项目</TableHead>
-                    <TableHead>方向</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>结果</TableHead>
-                    <TableHead className="text-right">时间</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {sessions.map((session) => (
-                    <TableRow key={session.id}>
-                      <TableCell className="max-w-32 truncate">{session.projectName ?? '—'}</TableCell>
-                      <TableCell className="text-muted-foreground text-xs">{session.direction}</TableCell>
-                      <TableCell>
-                        <StatusBadge status={session.status} />
-                      </TableCell>
-                      <TableCell className="text-muted-foreground text-xs">{summaryLine(session.summary)}</TableCell>
-                      <TableCell className="text-muted-foreground text-right text-xs" title={formatDateTime(session.createdAt)}>
-                        {timeAgo(session.createdAt)}
-                      </TableCell>
+          <CardContent className="min-h-0 flex-1 overflow-hidden">
+            <ScrollArea className="h-full pr-3">
+              {sessions?.length ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>项目</TableHead>
+                      <TableHead>方向</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead>结果</TableHead>
+                      <TableHead className="text-right">时间</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            ) : (
-              <EmptyState
-                icon={<GitBranch />}
-                title="还没有同步记录"
-                description="在仓库里运行 localehub scan → sync preview → sync push，或让 Agent 用 Bash 调它们。"
-              />
-            )}
+                  </TableHeader>
+                  <TableBody>
+                    {sessions.map((session) => (
+                      <TableRow key={session.id}>
+                        <TableCell className="max-w-32 truncate">{session.projectName ?? '—'}</TableCell>
+                        <TableCell className="text-muted-foreground text-xs">{session.direction}</TableCell>
+                        <TableCell>
+                          <StatusBadge status={session.status} />
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-xs">{summaryLine(session.summary)}</TableCell>
+                        <TableCell className="text-muted-foreground text-right text-xs" title={formatDateTime(session.createdAt)}>
+                          {timeAgo(session.createdAt)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              ) : (
+                <EmptyState
+                  icon={<GitBranch />}
+                  title="还没有同步记录"
+                  description="在仓库里运行 localehub scan → sync preview → sync push，或让 Agent 用 Bash 调它们。"
+                />
+              )}
+            </ScrollArea>
           </CardContent>
         </Card>
       </div>
