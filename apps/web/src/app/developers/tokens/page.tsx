@@ -4,14 +4,12 @@ import { useState } from 'react';
 import { Copy, KeyRound, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -44,6 +42,13 @@ interface McpConfigResponse {
   snippets: McpClientSnippets;
 }
 
+/** How many tokens the page renders. The list is newest-first, and an organization accumulates one
+ *  per test run and per machine — the demo organization had 2,204, which is a 26,000px page. */
+const TOKEN_ROWS = 20;
+
+/** How many projects the scope list shows before offering the rest. See `showAllProjects`. */
+const PROJECT_ROWS = 20;
+
 const DEFAULT_SCOPES = [
   'project.read',
   'repository.scan',
@@ -75,6 +80,9 @@ export default function TokensPage() {
   const [issued, setIssued] = useState<{ token: string; tokenPrefix: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<unknown>(null);
+  // Sixty-four checkboxes is a directory, not a form; twenty is what the card shows before offering
+  // the rest. What is not shown is still selectable — one click away, not dropped.
+  const [showAllProjects, setShowAllProjects] = useState(false);
 
   async function create() {
     setBusy(true);
@@ -141,141 +149,167 @@ export default function TokensPage() {
         </Card>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
+      {/* 签发 is the thing you come here to do, so it gets the wider column and both cards are the
+          same fixed height with their own scroll — the page used to be 27,000px tall because every
+          token ever issued was rendered, and a 600-row table stretched the card it shared a row
+          with. */}
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+        <Card className="flex h-[40rem] flex-col">
+          <CardHeader className="shrink-0">
             <CardTitle className="flex items-center gap-2 text-base">
               <KeyRound className="size-4" />
               签发新 Token
             </CardTitle>
             <CardDescription>只有交互式登录会话可以签发 Token，MCP Token 不能签发新 Token</CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="token-name">名称</FieldLabel>
-                <Input id="token-name" value={name} onChange={(event) => setName(event.target.value)} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="expires">有效期（天）</FieldLabel>
-                <Input
-                  id="expires"
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={expiresInDays}
-                  onChange={(event) => setExpiresInDays(Number(event.target.value))}
-                />
-              </Field>
-            </FieldGroup>
-
-            <FieldSet>
-              <FieldLegend variant="label">项目范围</FieldLegend>
-              <FieldDescription>不选表示该 Token 覆盖你已可访问的全部项目</FieldDescription>
-              <FieldGroup className="gap-3">
-                {projects?.map((project) => (
-                  <Field key={project.id} orientation="horizontal">
-                    <Checkbox
-                      id={`project-${project.id}`}
-                      checked={projectIds.includes(project.id)}
-                      onCheckedChange={(checked) =>
-                        setProjectIds(checked ? [...projectIds, project.id] : projectIds.filter((id) => id !== project.id))
-                      }
-                    />
-                    <FieldLabel htmlFor={`project-${project.id}`} className="font-normal">
-                      {project.name}
-                    </FieldLabel>
+          <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
+            <ScrollArea className="-mr-3 min-h-0 flex-1 pr-3">
+              <div className="flex flex-col gap-4">
+                <FieldGroup className="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="token-name">名称</FieldLabel>
+                    <Input id="token-name" value={name} onChange={(event) => setName(event.target.value)} />
                   </Field>
-                ))}
-              </FieldGroup>
-            </FieldSet>
-
-            <Separator />
-
-            <FieldSet>
-              <FieldLegend variant="label">Scopes</FieldLegend>
-              <FieldDescription>
-                写回本地文件需要 <span className="font-mono text-xs">translation.apply</span>；发布需要{' '}
-                <span className="font-mono text-xs">release.publish</span>，两者都不会被{' '}
-                <span className="font-mono text-xs">sync.push</span> 隐式授予
-              </FieldDescription>
-              <ScrollArea className="mt-2 h-56 rounded-md border p-3">
-                <FieldGroup className="gap-3">
-                  {SCOPES.map((item) => (
-                    <Field key={item.scope} orientation="horizontal">
-                      <Checkbox
-                        id={`scope-${item.scope}`}
-                        checked={scopes.includes(item.scope)}
-                        onCheckedChange={(checked) =>
-                          setScopes(checked ? [...scopes, item.scope] : scopes.filter((scope) => scope !== item.scope))
-                        }
-                      />
-                      <FieldLabel htmlFor={`scope-${item.scope}`} className="flex-col items-start gap-0 font-normal">
-                        <span className="font-mono text-xs">{item.scope}</span>
-                        <span className="text-muted-foreground text-xs">{item.hint}</span>
-                      </FieldLabel>
-                    </Field>
-                  ))}
+                  <Field>
+                    <FieldLabel htmlFor="expires">有效期（天）</FieldLabel>
+                    <Input
+                      id="expires"
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={expiresInDays}
+                      onChange={(event) => setExpiresInDays(Number(event.target.value))}
+                    />
+                  </Field>
                 </FieldGroup>
-              </ScrollArea>
-            </FieldSet>
 
-            <div className="flex items-center gap-2">
+                {/* 项目范围 and Scopes side by side. Stacked, the security-relevant half sat below the
+                    fold of a 640px card — on the one card this page is about. */}
+                <div className="grid gap-4 md:grid-cols-2">
+                  <FieldSet>
+                    <FieldLegend variant="label">项目范围</FieldLegend>
+                    <FieldDescription>
+                      不选表示该 Token 覆盖你已可访问的全部项目
+                      {projects && projects.length > PROJECT_ROWS
+                        ? `（共 ${projects.length} 个，先显示 ${PROJECT_ROWS} 个）`
+                        : ''}
+                    </FieldDescription>
+                    <div className="mt-2 max-h-64 overflow-y-auto rounded-md border p-3">
+                      <FieldGroup className="gap-3">
+                        {(showAllProjects ? projects : projects?.slice(0, PROJECT_ROWS))?.map((project) => (
+                          <Field key={project.id} orientation="horizontal">
+                            <Checkbox
+                              id={`project-${project.id}`}
+                              checked={projectIds.includes(project.id)}
+                              onCheckedChange={(checked) =>
+                                setProjectIds(checked ? [...projectIds, project.id] : projectIds.filter((id) => id !== project.id))
+                              }
+                            />
+                            <FieldLabel htmlFor={`project-${project.id}`} className="font-normal">
+                              {project.name}
+                            </FieldLabel>
+                          </Field>
+                        ))}
+                      </FieldGroup>
+                    </div>
+                    {projects && projects.length > PROJECT_ROWS ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-show-all-projects
+                        className="mt-2 self-start"
+                        onClick={() => setShowAllProjects((open) => !open)}
+                      >
+                        {showAllProjects ? '收起' : `显示其余 ${projects.length - PROJECT_ROWS} 个（共 ${projects.length} 个）`}
+                      </Button>
+                    ) : null}
+                  </FieldSet>
+
+                  <FieldSet>
+                    <FieldLegend variant="label">Scopes</FieldLegend>
+                    <FieldDescription>
+                      写回本地文件需要 <span className="font-mono text-xs">translation.apply</span>；发布需要{' '}
+                      <span className="font-mono text-xs">release.publish</span>，两者都不会被{' '}
+                      <span className="font-mono text-xs">sync.push</span> 隐式授予
+                    </FieldDescription>
+                    <div className="mt-2 max-h-64 overflow-y-auto rounded-md border p-3">
+                      <FieldGroup className="gap-3">
+                        {SCOPES.map((item) => (
+                          <Field key={item.scope} orientation="horizontal">
+                            <Checkbox
+                              id={`scope-${item.scope}`}
+                              checked={scopes.includes(item.scope)}
+                              onCheckedChange={(checked) =>
+                                setScopes(checked ? [...scopes, item.scope] : scopes.filter((scope) => scope !== item.scope))
+                              }
+                            />
+                            <FieldLabel htmlFor={`scope-${item.scope}`} className="flex-col items-start gap-0 font-normal">
+                              <span className="font-mono text-xs">{item.scope}</span>
+                              <span className="text-muted-foreground text-xs">{item.hint}</span>
+                            </FieldLabel>
+                          </Field>
+                        ))}
+                      </FieldGroup>
+                    </div>
+                  </FieldSet>
+                </div>
+              </div>
+            </ScrollArea>
+
+            {/* The action stays visible while the form scrolls: a button that scrolls out of the
+                card is a button the reader has to hunt for. */}
+            <div className="flex shrink-0 flex-wrap items-center gap-3 border-t pt-3">
               <Button onClick={create} disabled={busy || !scopes.length}>
                 {busy ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" />}
                 签发
               </Button>
+              <span className="text-muted-foreground text-xs">
+                写回本地文件需要 <span className="font-mono">translation.apply</span>；发布需要 <span className="font-mono">release.publish</span>
+              </span>
             </div>
-
-            <p className="text-muted-foreground text-xs">
-              写回本地文件需要 <span className="font-mono">translation.apply</span>；发布需要{' '}
-              <span className="font-mono">release.publish</span>，两者都不会被 <span className="font-mono">sync.push</span>{' '}
-              隐式授予。
-            </p>
           </CardContent>
         </Card>
 
-        <div className="flex min-w-0 flex-col gap-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">已签发 Token</CardTitle>
-              <CardDescription>数据库只保存 SHA-256 哈希；撤销立即生效</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {loading ? (
-                <Skeleton className="h-32" />
-              ) : tokens?.length ? (
+        <Card className="flex h-[40rem] flex-col">
+          <CardHeader className="shrink-0">
+            <CardTitle className="text-base">已签发 Token</CardTitle>
+            <CardDescription>
+              数据库只保存 SHA-256 哈希；撤销立即生效
+              {tokens && tokens.length > TOKEN_ROWS ? ` · 显示最近 ${TOKEN_ROWS} 个（共 ${tokens.length} 个）` : ''}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {loading ? (
+              <Skeleton className="h-32" />
+            ) : tokens?.length ? (
+              <>
+              <ScrollArea className="-mr-3 min-h-0 flex-1 pr-3">
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>名称</TableHead>
                       <TableHead>前缀</TableHead>
-                      <TableHead>Scopes</TableHead>
-                      <TableHead>项目</TableHead>
                       <TableHead>状态</TableHead>
-                      <TableHead className="text-right">最近使用</TableHead>
                       <TableHead />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {tokens.map((token) => (
+                    {tokens.slice(0, TOKEN_ROWS).map((token) => (
                       <TableRow key={token.id}>
-                        <TableCell className="font-medium">{token.name}</TableCell>
-                        <TableCell className="font-mono text-xs">{token.tokenPrefix}…</TableCell>
-                        <TableCell>
-                          <div className="flex max-w-56 flex-wrap gap-1">
-                            {token.scopes.map((scope) => (
-                              <Badge key={scope} variant="muted" className="font-mono text-[10px]">
-                                {scope}
-                              </Badge>
-                            ))}
+                        {/* Everything that used to be its own column — scopes, projects, last use — is
+                            the second line here: seven columns do not fit a 482px card, and the one
+                            they pushed out of view was 撤销. */}
+                        <TableCell className="min-w-0 whitespace-normal">
+                          <div className="break-words font-medium">{token.name}</div>
+                          <div className="text-muted-foreground text-xs">
+                            {token.scopes.length} scopes · {token.projectIds.length} 个项目 · 最近使用 {timeAgo(token.lastUsedAt)}
                           </div>
                         </TableCell>
-                        <TableCell className="text-xs tabular-nums">{token.projectIds.length} 个</TableCell>
+                        <TableCell className="font-mono text-xs">{token.tokenPrefix}…</TableCell>
                         <TableCell>
                           <StatusBadge status={token.revokedAt ? 'REJECTED' : 'ACTIVE'} />
                         </TableCell>
-                        <TableCell className="text-muted-foreground text-right text-xs">{timeAgo(token.lastUsedAt)}</TableCell>
                         <TableCell className="text-right">
                           {token.revokedAt || !canRevoke ? null : (
                             <Button
@@ -302,16 +336,25 @@ export default function TokensPage() {
                     ))}
                   </TableBody>
                 </Table>
-              ) : (
-                <EmptyState icon={<KeyRound />} title="还没有 Token" description="签发一个 Token 让 Agent 能连接平台。" />
-              )}
-            </CardContent>
-          </Card>
+              </ScrollArea>
+              {tokens.length > TOKEN_ROWS ? (
+                <p className="text-muted-foreground shrink-0 pt-2 text-xs">
+                  只显示最近 {TOKEN_ROWS} 个；撤销一个，下一个补上来
+                </p>
+              ) : null}
+              </>
+            ) : (
+              <EmptyState icon={<KeyRound />} title="还没有 Token" description="签发一个 Token 让 Agent 能连接平台。" />
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
-          {/* The cards carry their own headings, so they sit directly in the column rather than
-              nested inside another card. */}
-          <McpClientConfig snippets={mcpConfig?.snippets} showTokenStep={false} error={mcpConfigError} />
-        </div>
+      {/* The cards carry their own headings, so they sit directly in the row rather than nested
+          inside another card. Full width below the two fixed-height cards: a client configuration is
+          read once and copied, not scanned for status. */}
+      <div className="mt-4">
+        <McpClientConfig snippets={mcpConfig?.snippets} showTokenStep={false} error={mcpConfigError} />
       </div>
     </>
   );
