@@ -155,15 +155,18 @@ export default function DashboardPage() {
                             — and the card's height is meant to be a number of rows, not a number of
                             pixels that happens to fit one list and not the other. */}
                         {/* `w-full max-w-0` is the table equivalent of `flex-1 min-w-0`: this column
-                            takes the leftover width and truncates, the numeric ones keep their size.
-                            `max-w-0` alone collapsed it to a few characters — the names were unreadable. */}
-                        <TableCell className="w-full max-w-0">
-                          <div className="flex min-w-0 items-baseline gap-2">
-                            <Link href={`/projects/${project.id}`} className="truncate font-medium hover:underline">
-                              {project.name}
-                            </Link>
-                            <span className="text-muted-foreground truncate font-mono text-xs">{project.slug}</span>
-                          </div>
+                            takes the leftover width and the numeric ones keep their size. The name is
+                            **never truncated** — a project name that ends in 「…」 is a name the reader
+                            cannot tell apart from its neighbour — so it wraps, and the row grows with
+                            it. The slug is the machine half and wraps the same way. */}
+                        {/* The slug moved off the dashboard: it is the machine half of the same
+                            name (`editor-mwehc1bs` under `Editor mwehc1bs`) and it cost every row a
+                            second line — which is what made 「10 行」 unreachable in a card sized for it.
+                            It is on the project page, where the name is not all that is shown. */}
+                        <TableCell className="w-full max-w-0 whitespace-normal">
+                          <Link href={`/projects/${project.id}`} className="font-medium break-words hover:underline">
+                            {project.name}
+                          </Link>
                         </TableCell>
                         <TableCell className="font-mono text-xs">{project.sourceLocale}</TableCell>
                         <TableCell className="text-right tabular-nums">{project.counts.keys}</TableCell>
@@ -223,7 +226,7 @@ export default function DashboardPage() {
                   <TableBody>
                     {sessions.map((session) => (
                       <TableRow key={session.id} className="h-11">
-                        <TableCell className="max-w-32 truncate">{session.projectName ?? '—'}</TableCell>
+                        <TableCell className="whitespace-normal break-words">{session.projectName ?? '—'}</TableCell>
                         <TableCell className="text-muted-foreground text-xs">{session.direction}</TableCell>
                         <TableCell>
                           <StatusBadge status={session.status} />
