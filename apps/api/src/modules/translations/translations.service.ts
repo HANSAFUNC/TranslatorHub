@@ -27,9 +27,21 @@ export interface ListEntriesFilters {
 export class TranslationsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /**
+   * The editor's list.
+   *
+   * With a locale chosen it lists **keys**, not entries — a key nobody has translated yet is exactly
+   * what a translator is looking for, and an entry-driven list made those rows invisible: the editor
+   * showed a project of 3,000 keys as 「没有匹配的条目」 until the first translation existed. Each row
+   * carries its entry when there is one (`entryId: null` when not), so 原文 and 译文 are both there and
+   * the missing ones can be translated in place.
+   *
+   * Without a locale it stays entry-driven, which is what "every translation in the project" means.
+   */
   async list(actor: ActorContext, projectId: string, filters: ListEntriesFilters) {
     assertRole(actor, projectId, Role.READONLY);
     const limit = Math.min(filters.limit ?? 50, 200);
+    if (filters.locale) return this.listByKey(actor, projectId, { ...filters, locale: filters.locale }, limit);
     const where: Prisma.TranslationEntryWhereInput = {
       projectId,
       ...(filters.locale ? { localeCode: filters.locale } : {}),
@@ -70,6 +82,81 @@ export class TranslationsService {
         items: page.map((entry) => this.toListItem(entry)),
         nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
         total,
+      };
+    });
+  }
+
+  private async listByKey(
+    actor: ActorContext,
+    projectId: string,
+    filters: ListEntriesFilters & { locale: string },
+    limit: number,
+  ) {
+    const keyWhere: Prisma.TranslationKeyWhereInput = {
+      projectId,
+      archivedAt: null,
+      ...(filters.platform ? { platform: filters.platform as never } : {}),
+      ...(filters.namespace ? { namespace: { name: filters.namespace } } : {}),
+      ...(filters.search ? { key: { contains: filters.search, mode: 'insensitive' as const } } : {}),
+      ...(filters.keyPrefix ? { key: { startsWith: filters.keyPrefix } } : {}),
+    };
+    // 「未翻译」 means the same thing here that the count means: no entry, or an entry holding nothing.
+    const untranslated = { entries: { none: { localeCode: filters.locale, value: { not: '' } } } } as const;
+    const withStatus: Prisma.TranslationKeyWhereInput =
+      filters.status === 'UNTRANSLATED'
+        ? { ...keyWhere, ...untranslated }
+        : filters.status && filters.status !== 'ALL'
+          ? { ...keyWhere, entries: { some: { localeCode: filters.locale, status: filters.status as never } } }
+          : keyWhere;
+
+    return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
+      const [rows, total, missing] = await Promise.all([
+        tx.translationKey.findMany({
+          where: withStatus,
+          include: {
+            namespace: { select: { name: true } },
+            sourceVersions: { orderBy: { version: 'desc' }, take: 1 },
+            entries: { where: { localeCode: filters.locale }, include: { versions: { orderBy: { version: 'desc' }, take: 1 } } },
+          },
+          orderBy: [{ key: 'asc' }, { id: 'asc' }],
+          take: limit + 1,
+          // The cursor is a **key** id now, because a key is the unit of the list. It used to be an
+          // entry id, which a key without an entry cannot have.
+          ...(filters.cursor ? { cursor: { id: filters.cursor }, skip: 1 } : {}),
+        }),
+        tx.translationKey.count({ where: withStatus }),
+        // Always against the *unfiltered* set: the button that translates what is missing is about the
+        // locale, not about whatever the reader has narrowed the list to.
+        tx.translationKey.count({ where: { ...keyWhere, ...untranslated } }),
+      ]);
+      const hasMore = rows.length > limit;
+      const page = hasMore ? rows.slice(0, limit) : rows;
+      return {
+        items: page.map((row) => {
+          const entry = row.entries[0];
+          const source = row.sourceVersions[0];
+          return {
+            keyId: row.id,
+            entryId: entry?.id ?? null,
+            key: row.key,
+            namespace: row.namespace.name,
+            platform: row.platform,
+            locale: filters.locale,
+            value: entry?.value ?? '',
+            contentHash: entry?.contentHash ?? '',
+            status: entry?.status ?? 'UNTRANSLATED',
+            revision: entry?.revision ?? 0,
+            description: row.description,
+            context: row.context,
+            source: source?.value ?? null,
+            sourceHash: source?.contentHash ?? null,
+            appliedToRepoAt: entry?.appliedToRepoAt?.toISOString() ?? null,
+            updatedAt: entry?.updatedAt?.toISOString() ?? null,
+          };
+        }),
+        nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
+        total,
+        missing,
       };
     });
   }
@@ -206,6 +293,75 @@ export class TranslationsService {
       });
 
       return { entryId, translationVersionId: result.translationVersionId, revision: entry.revision + 1, status: 'DRAFT' as const };
+    });
+  }
+
+  /**
+   * Save a draft for a key that has no entry in this locale yet.
+   *
+   * The editor's list shows untranslated keys, and a row without an entry had no way to be written:
+   * the draft endpoint is keyed by entry, and there is no entry. This resolves the key, creates the
+   * entry on write, and otherwise behaves exactly like `saveDraft` — same role, same locale scope,
+   * same placeholder assertion, same DRAFT status and event — so a value that came from this path is
+   * indistinguishable from one typed on a row that already had an entry.
+   */
+  async saveDraftByKey(
+    actor: ActorContext,
+    projectId: string,
+    input: { key: string; namespace?: string; locale: string; value: string; comment?: string },
+  ) {
+    assertRole(actor, projectId, Role.TRANSLATOR);
+    return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
+      const key = await tx.translationKey.findFirst({
+        where: {
+          projectId,
+          archivedAt: null,
+          key: input.key,
+          ...(input.namespace ? { namespace: { name: input.namespace } } : { namespace: { name: '' } }),
+        },
+        include: { sourceVersions: { orderBy: { version: 'desc' }, take: 1 } },
+      });
+      if (!key) {
+        throw new LocaleHubError(ErrorCode.NOT_FOUND, `Key ${input.key} not found in this project`, 404, {
+          key: input.key,
+          namespace: input.namespace ?? '',
+        });
+      }
+      const member = await tx.projectMember.findUnique({ where: { projectId_userId: { projectId, userId: actor.userId } } });
+      assertLocaleAllowed(member?.localeScope, input.locale);
+
+      const source = key.sourceVersions[0]?.value ?? '';
+      assertPlaceholdersPreserved(source, input.value, key.key, input.locale);
+
+      const localeRow = await tx.locale.upsert({
+        where: { projectId_code: { projectId, code: input.locale } },
+        create: { organizationId: actor.organizationId, projectId, code: input.locale, name: input.locale },
+        update: {},
+      });
+      const result = await upsertTranslation(tx, {
+        organizationId: actor.organizationId,
+        projectId,
+        keyId: key.id,
+        localeId: localeRow.id,
+        localeCode: input.locale,
+        value: input.value,
+        status: 'DRAFT',
+        basedOnSourceVersionId: key.sourceVersions[0]?.id ?? null,
+        authorId: actor.userId,
+        authorType: actor.actorType === 'mcp' ? 'mcp' : 'user',
+        comment: input.comment ?? null,
+      });
+      await emitProjectEvent(tx, {
+        organizationId: actor.organizationId,
+        projectId,
+        eventType: 'TRANSLATION_UPDATED',
+        resourceType: 'translation_entry',
+        resourceId: result.entryId,
+        payload: { entryId: result.entryId, key: key.key, locale: input.locale, platform: key.platform, status: 'DRAFT' },
+        actorId: actor.userId,
+        actorType: actor.actorType ?? 'user',
+      });
+      return { entryId: result.entryId, translationVersionId: result.translationVersionId, revision: result.version, status: 'DRAFT' as const };
     });
   }
 

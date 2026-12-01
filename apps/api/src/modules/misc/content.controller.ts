@@ -9,7 +9,7 @@ import { AuditService } from '../../common/audit.service';
 import { zodBody } from '../../common/zod.pipe';
 import { TranslationsService } from '../translations/translations.service';
 import { AiService, extractTermCandidates, resolveGlossary } from '@localehub/domain';
-import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS } from '@localehub/contracts';
+import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS, localeTagSchema } from '@localehub/contracts';
 
 /**
  * Glossary, translation memory, AI drafting and the platform-wide overview endpoints used by
@@ -393,6 +393,34 @@ export class ContentController {
     assertRole(actor, projectId, Role.PRODUCT_MANAGER);
     const service = new AiService(this.prisma);
     return service.draftTranslations(actor, projectId, body);
+  }
+
+  /**
+   * 「一键增量翻译」：translate only the keys with no usable translation in one locale.
+   *
+   * The selection is server-side on purpose (see `AiService.translateMissing`): a caller's list is
+   * stale the moment it is fetched, and a key translated in between must not be overwritten. Bounded
+   * per call — the editor loops and shows progress rather than holding one request open for minutes.
+   */
+  @Post('projects/:projectId/ai/translate-missing')
+  @RequireRole(Role.PRODUCT_MANAGER)
+  async aiTranslateMissing(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Body(
+      zodBody(
+        z.object({
+          locale: localeTagSchema,
+          style: z.string().max(260).optional(),
+          limit: z.number().int().min(1).max(20).default(3),
+        }),
+      ),
+    )
+    body: { locale: string; style?: string; limit: number },
+  ) {
+    assertRole(actor, projectId, Role.PRODUCT_MANAGER);
+    const service = new AiService(this.prisma);
+    return service.translateMissing(actor, projectId, body);
   }
 
   @Post('projects/:projectId/ai/review')

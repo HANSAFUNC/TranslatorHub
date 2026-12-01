@@ -659,6 +659,64 @@ export class AiService {
     };
   }
 
+  /**
+   * Translate what has no translation yet, and nothing else.
+   *
+   * The editor's 「一键增量翻译」: the selection is made **here**, not by the caller, because "有译文就
+   * 不翻译" is a rule about the project's current state — a caller that decided a minute ago would be
+   * working from a stale list, and a key that got translated in between must not be overwritten. A key
+   * counts as missing when it has no entry in the locale, or an entry whose value is empty; an entry
+   * that holds text — any status — is left alone.
+   *
+   * Bounded per call (`limit`), because one model call takes seconds and a batch is a request a
+   * browser is waiting on: the caller loops, shows progress, and can stop between batches.
+   */
+  async translateMissing(
+    actor: ActorContext,
+    projectId: string,
+    input: { locale: string; style?: string | null; limit?: number },
+  ) {
+    assertRole(actor, projectId, Role.PRODUCT_MANAGER);
+    const limit = Math.min(Math.max(Math.round(input.limit ?? 3), 1), 20);
+    const missing = (locale: string) => ({
+      projectId,
+      archivedAt: null,
+      // Prisma reads this as "no entry for the locale has a non-empty value": no entry at all and an
+      // entry holding '' are both missing, which is exactly what the editor shows as 未翻译.
+      entries: { none: { localeCode: locale, value: { not: '' } } },
+    } as const);
+
+    const keys = await this.tenant.withOrganization(actor.organizationId, (tx) =>
+      tx.translationKey.findMany({
+        where: missing(input.locale),
+        select: { key: true, namespace: { select: { name: true } } },
+        orderBy: [{ key: 'asc' }],
+        take: limit,
+      }),
+    );
+    if (!keys.length) return { translated: [], failed: [], remaining: 0 };
+
+    const result = await this.draftTranslations(actor, projectId, {
+      keys: keys.map((row) => ({ key: row.key, namespace: row.namespace.name })),
+      targetLocales: [input.locale],
+      writeDrafts: true,
+      style: input.style,
+      options: MIN_TRANSLATION_OPTIONS,
+    });
+
+    const translated = result.results
+      .filter((row) => row.written)
+      .map((row) => ({ key: row.key, locale: row.locale, value: row.value, options: row.options.length }));
+    const failed = result.results
+      .filter((row) => !row.written)
+      .map((row) => ({ key: row.key, locale: row.locale, error: row.error ?? '没有返回译文' }));
+
+    const remaining = await this.tenant.withOrganization(actor.organizationId, (tx) =>
+      tx.translationKey.count({ where: missing(input.locale) }),
+    );
+    return { translated, failed, remaining };
+  }
+
   async reviewSuggestions(actor: ActorContext, projectId: string, entryIds: string[]) {
     assertRole(actor, projectId, Role.REVIEWER);
     const provider = createProvider();

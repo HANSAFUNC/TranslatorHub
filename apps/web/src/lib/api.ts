@@ -143,13 +143,23 @@ export interface ProjectSummary {
 }
 
 export interface TranslationListItem {
-  entryId: string;
+  /** The key row this list is built from — the row's identity, present even before any translation. */
+  keyId?: string;
+  /**
+   * The entry in the selected locale, or `null` for a key nobody has translated yet.
+   *
+   * The editor lists keys, not entries: a string with no translation is exactly what a translator is
+   * looking for, and an entry-driven list made those rows invisible.
+   */
+  entryId: string | null;
   key: string;
   namespace: string;
   platform: string;
+  /** The selected locale for a key-listed row; the entry's own locale otherwise. */
   locale: string;
   value: string;
   contentHash: string;
+  /** `UNTRANSLATED` for a key with no entry (or an empty one) in the locale. */
   status: string;
   revision: number;
   description: string | null;
@@ -157,7 +167,7 @@ export interface TranslationListItem {
   source: string | null;
   sourceHash: string | null;
   appliedToRepoAt: string | null;
-  updatedAt: string;
+  updatedAt: string | null;
 }
 
 export interface TranslationDetail extends TranslationListItem {

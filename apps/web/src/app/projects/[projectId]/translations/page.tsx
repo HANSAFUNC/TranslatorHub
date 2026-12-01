@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { CheckCheck, ChevronLeft, ChevronRight, GitBranch, Languages, Search, Send, Undo2, Wand2 } from 'lucide-react';
+import { CheckCheck, ChevronLeft, ChevronRight, GitBranch, Languages, Search, Send, Sparkles, Square, Undo2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Badge } from '@/components/ui/badge';
@@ -26,9 +26,10 @@ import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
 import { get, post, type MockupSummary, type TranslationDetail, type TranslationListItem } from '@/lib/api';
 import { localeDisplayName } from '@localehub/contracts/locale';
+import { TRANSLATION_STYLES } from '@localehub/contracts/translation-style';
 import { cn } from '@/lib/utils';
 
-const STATUS_FILTERS = ['ALL', 'DRAFT', 'PENDING_REVIEW', 'APPROVED', 'STALE', 'REJECTED'] as const;
+const STATUS_FILTERS = ['ALL', 'UNTRANSLATED', 'DRAFT', 'PENDING_REVIEW', 'APPROVED', 'STALE', 'REJECTED'] as const;
 /** One shared empty list: a fresh `[]` on every render would churn the dialog's effect deps. */
 const NO_LOCALES: { code: string; name: string }[] = [];
 const PAGE_SIZES = [50, 100, 200] as const;
@@ -44,6 +45,8 @@ interface EntryPage {
   items: TranslationListItem[];
   nextCursor: string | null;
   total: number;
+  /** How many keys in this locale have no usable translation — what the one-click button is about. */
+  missing?: number;
 }
 
 /**
@@ -69,11 +72,21 @@ export default function TranslationsPage() {
   // offset to compute it from.
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
 
+  // The list's unit is a key now, so the selection is a key id (or an entry id on the no-locale path);
+  // the row itself is kept for the one case the detail endpoint cannot serve: a key with no entry yet,
+  // whose translation is written by key.
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedItem, setSelectedItem] = useState<TranslationListItem | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [mockupOpen, setMockupOpen] = useState(false);
+  // 一键增量翻译：语气、进度、停止。The loop lives here rather than in one long request because a
+  // model call takes seconds; each batch is bounded server-side and the reader can stop between them.
+  const [aiStyle, setAiStyle] = useState<string>('default');
+  const [aiRunning, setAiRunning] = useState(false);
+  const [aiProgress, setAiProgress] = useState<{ done: number; total: number } | null>(null);
+  const aiStop = useRef(false);
   const selectedRow = useRef<HTMLTableRowElement | null>(null);
 
   // Loaded here rather than next to the list because `query` below depends on it: the default
@@ -155,8 +168,86 @@ export default function TranslationsPage() {
     }
   }
 
+  /** A row's identity: the key it is, which exists whether or not a translation does. */
+  const rowId = (item: TranslationListItem): string => item.keyId ?? item.entryId ?? `${item.namespace}\u0000${item.key}`;
+
+  /**
+   * Translate what has no translation, batch by batch, until there is nothing left or the reader stops.
+   *
+   * The server decides what is missing (`POST /ai/translate-missing`) — 「有译文就不翻译」 has to be
+   * checked against the project as it is now, not against the list this page fetched a minute ago.
+   */
+  async function translateMissing() {
+    if (filters.locale === 'ALL' || aiRunning) return;
+    aiStop.current = false;
+    setAiRunning(true);
+    setActionError(null);
+    let done = 0;
+    let failed = 0;
+    setAiProgress({ done: 0, total: list?.missing ?? 0 });
+    try {
+      for (;;) {
+        const batch = await post<{ translated: unknown[]; failed: { key: string; error: string }[]; remaining: number }>(
+          `/projects/${projectId}/ai/translate-missing`,
+          { locale: filters.locale, style: aiStyle, limit: 3 },
+        );
+        done += batch.translated.length;
+        failed += batch.failed.length;
+        setAiProgress({ done, total: done + batch.remaining });
+        // Each batch refreshes the list, so the rows that just got a draft say so while it runs.
+        await reload();
+        if (aiStop.current || batch.remaining === 0) break;
+        // A batch that produced nothing but failures would loop forever on the same three keys.
+        if (!batch.translated.length && batch.failed.length) {
+          toast.error(`${batch.failed.length} 条没有翻成：${batch.failed[0]?.error ?? ''}`);
+          break;
+        }
+      }
+      if (done) toast.success(`翻译完成：${done} 条草稿${failed ? `，${failed} 条没翻成` : ''}`);
+    } catch (error) {
+      setActionError(error);
+    } finally {
+      setAiRunning(false);
+      setAiProgress(null);
+      await reload();
+    }
+  }
+
+  /** Save the first draft of a key that had no entry: resolved by key, not by entry. */
+  async function saveNewDraft() {
+    if (!selectedItem || filters.locale === 'ALL') return;
+    setBusy('draft-new');
+    setActionError(null);
+    try {
+      const created = await post<{ entryId: string }>(`/projects/${projectId}/translations/draft-by-key`, {
+        key: selectedItem.key,
+        namespace: selectedItem.namespace || undefined,
+        locale: filters.locale,
+        value: draft,
+      });
+      toast.success('草稿已保存（新版本已创建，历史版本保留）');
+      await reload();
+      setSelected(created.entryId);
+      setSelectedItem(null);
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   function select(entry: TranslationListItem) {
-    openEntry(entry.entryId, entry.value);
+    setSelected(rowId(entry));
+    setSelectedItem(entry);
+    if (entry.entryId) {
+      setDraft(entry.value);
+      setActionError(null);
+      return;
+    }
+    // No entry yet: the detail endpoint has nothing to fetch, so the pane is built from this row —
+    // its source text is right there, and saving writes the first draft for it by key.
+    setDraft('');
+    setActionError(null);
   }
 
   /**
@@ -168,6 +259,7 @@ export default function TranslationsPage() {
    */
   function openEntry(entryId: string, value: string) {
     setSelected(entryId);
+    setSelectedItem(null);
     setDraft(value);
     setActionError(null);
   }
@@ -190,7 +282,7 @@ export default function TranslationsPage() {
       if (!items.length || event.metaKey || event.ctrlKey || event.altKey) return;
       event.preventDefault();
 
-      const index = items.findIndex((item) => item.entryId === selected);
+      const index = items.findIndex((item) => rowId(item) === selected);
       if (event.key === 'ArrowUp') {
         select(items[Math.max(index - 1, 0)] ?? items[0]!);
         return;
@@ -283,10 +375,67 @@ export default function TranslationsPage() {
       <div className="flex flex-col gap-4 xl:h-[calc(100svh-17rem)] xl:min-h-96 xl:flex-row">
         <Card className={cn('flex min-h-0 flex-col overflow-hidden', detail ? 'xl:w-[46%] xl:shrink-0' : '')}>
           <CardHeader className="shrink-0">
-            <CardTitle className="text-base">条目</CardTitle>
-            <CardDescription>
-              {list ? (total ? `第 ${firstOnPage}–${lastOnPage} 条，共 ${total} 条` : '没有匹配的条目') : '加载中…'}
-            </CardDescription>
+            {/* The one click: translate every key without a translation, in the chosen register, three
+                at a time. It sits with the list because that is what it changes. */}
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <CardTitle className="text-base">条目</CardTitle>
+                <CardDescription>
+                  {list ? (total ? `第 ${firstOnPage}–${lastOnPage} 条，共 ${total} 条` : '没有匹配的条目') : '加载中…'}
+                  {filters.locale !== 'ALL' && typeof list?.missing === 'number'
+                    ? ` · 未翻译 ${list.missing} 条`
+                    : ''}
+                </CardDescription>
+              </div>
+              <div className="flex items-center gap-2" data-ai-missing>
+                {/* Shown even before a locale is picked, disabled: the reader has to see where the
+                    action is before they know it wants a language, or it simply is not there. */}
+                <Select value={aiStyle} onValueChange={setAiStyle} disabled={aiRunning || filters.locale === 'ALL'}>
+                    <SelectTrigger size="sm" className="w-[104px]" aria-label="AI 翻译语气">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {TRANSLATION_STYLES.map((style) => (
+                          <SelectItem key={style.id} value={style.id}>
+                            {style.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  {aiRunning ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-ai-stop
+                      onClick={() => {
+                        aiStop.current = true;
+                      }}
+                    >
+                      <Square data-icon="inline-start" />
+                      停止（{aiProgress?.done ?? 0}/{aiProgress?.total ?? 0}）
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      data-ai-translate-missing
+                      disabled={filters.locale === 'ALL' || !list?.missing}
+                      onClick={() => void translateMissing()}
+                      title={
+                        filters.locale === 'ALL'
+                          ? '先在上面选一个语言，再一键补齐它的缺失译文'
+                          : list?.missing
+                            ? `把还没有译文的 ${list.missing} 条按「${TRANSLATION_STYLES.find((style) => style.id === aiStyle)?.label ?? aiStyle}」译成草稿`
+                            : '这个语言没有缺的条目'
+                      }
+                    >
+                      <Sparkles data-icon="inline-start" />
+                      一键翻译缺失
+                    </Button>
+                  )}
+              </div>
+            </div>
           </CardHeader>
           <CardContent className="min-h-0 flex-1 px-0">
             {loading ? (
@@ -317,10 +466,10 @@ export default function TranslationsPage() {
                   <TableBody>
                     {items.map((entry) => (
                       <TableRow
-                        key={entry.entryId}
-                        ref={selected === entry.entryId ? selectedRow : undefined}
+                        key={rowId(entry)}
+                        ref={selected === rowId(entry) ? selectedRow : undefined}
                         onClick={() => select(entry)}
-                        className={cn('cursor-pointer', selected === entry.entryId && 'bg-accent/60')}
+                        className={cn('cursor-pointer', selected === rowId(entry) && 'bg-accent/60')}
                       >
                         <TableCell>
                           <div className="font-mono text-xs">{entry.key}</div>
@@ -331,7 +480,11 @@ export default function TranslationsPage() {
                           {entry.source ?? '—'}
                         </TableCell>
                         <TableCell className="max-w-56 truncate">
-                          {entry.value || <span className="text-muted-foreground">（空）</span>}
+                          {entry.status === 'UNTRANSLATED' ? (
+                            <span className="text-muted-foreground">未翻译</span>
+                          ) : (
+                            entry.value || <span className="text-muted-foreground">（空）</span>
+                          )}
                           {entry.appliedToRepoAt ? (
                             <Badge variant="muted" className="ml-2 align-middle text-[10px]">
                               已回写
@@ -386,7 +539,61 @@ export default function TranslationsPage() {
           </div>
         </Card>
 
-        {detail ? (
+        {!detail && selectedItem && !selectedItem.entryId ? (
+          /* A key with no entry in this locale: the detail endpoint has nothing to fetch, so the pane
+             is built from the row — its source is right there, and 保存 writes the first draft by key. */
+          <Card className="flex min-h-0 flex-1 flex-col" data-untranslated-pane>
+            <CardHeader className="shrink-0">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <CardTitle className="break-all font-mono text-base">{selectedItem.key}</CardTitle>
+                  <CardDescription className="font-mono text-xs">
+                    {selectedItem.platform} · {filters.locale} · {selectedItem.namespace || '(no namespace)'} · 还没有译文
+                  </CardDescription>
+                </div>
+                <StatusBadge status="UNTRANSLATED" />
+              </div>
+            </CardHeader>
+            <CardContent className="min-h-0 flex-1 overflow-hidden">
+              <ScrollArea className="h-full pr-3">
+                <div className="flex flex-col gap-4">
+                  <ErrorAlert error={actionError} onDismiss={() => setActionError(null)} />
+                  <FieldGroup className="grid gap-4 md:grid-cols-2">
+                    <Field>
+                      <FieldLabel>原文（{project?.sourceLocale}）</FieldLabel>
+                      <div className="bg-muted/50 max-h-64 min-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md border p-3 font-mono text-sm">
+                        {selectedItem.source ?? '—'}
+                      </div>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="draft-new">译文（{filters.locale}）</FieldLabel>
+                      <Textarea
+                        id="draft-new"
+                        className="max-h-64 min-h-24 font-mono"
+                        value={draft}
+                        onChange={(event) => setDraft(event.target.value)}
+                        placeholder="还没有译文，写一条或先用上面的「一键翻译缺失」"
+                      />
+                    </Field>
+                  </FieldGroup>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      data-save-new-draft
+                      onClick={() => void saveNewDraft()}
+                      disabled={busy !== null || !draft.trim()}
+                    >
+                      {busy === 'draft-new' ? <Spinner data-icon="inline-start" /> : <Wand2 />}
+                      保存草稿
+                    </Button>
+                    <span className="text-muted-foreground text-xs">
+                      保存会为这条 Key 创建 {filters.locale} 的条目（DRAFT，仍要人审）
+                    </span>
+                  </div>
+                </div>
+              </ScrollArea>
+            </CardContent>
+          </Card>
+        ) : detail ? (
           <Card className="flex min-h-0 flex-1 flex-col">
             <CardHeader className="shrink-0">
               <div className="flex flex-wrap items-start justify-between gap-2">

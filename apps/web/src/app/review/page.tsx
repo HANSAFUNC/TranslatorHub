@@ -130,7 +130,9 @@ export default function ReviewPage() {
                       <TableHead className="w-10">
                         <Checkbox
                           checked={allSelected}
-                          onCheckedChange={(checked) => setSelected(checked ? queue.map((entry) => entry.entryId) : [])}
+                          onCheckedChange={(checked) =>
+                            setSelected(checked ? queue.map((entry) => entry.entryId).filter((id): id is string => Boolean(id)) : [])
+                          }
                           aria-label="全选"
                         />
                       </TableHead>
@@ -148,10 +150,12 @@ export default function ReviewPage() {
                       <TableRow key={entry.entryId}>
                         <TableCell>
                           <Checkbox
-                            checked={selected.includes(entry.entryId)}
-                            onCheckedChange={(checked) =>
-                              setSelected(checked ? [...selected, entry.entryId] : selected.filter((id) => id !== entry.entryId))
-                            }
+                            checked={entry.entryId !== null && selected.includes(entry.entryId)}
+                            onCheckedChange={(checked) => {
+                              const id = entry.entryId;
+                              if (!id) return;
+                              setSelected(checked ? [...selected, id] : selected.filter((value) => value !== id));
+                            }}
                             aria-label={`选择 ${entry.key}`}
                           />
                         </TableCell>

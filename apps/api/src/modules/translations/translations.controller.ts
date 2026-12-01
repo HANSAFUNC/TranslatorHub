@@ -77,6 +77,27 @@ export class TranslationsController {
     return this.translations.saveDraft(actor, projectId, entryId, body);
   }
 
+  @Post('translations/draft-by-key')
+  @RequireRole(Role.TRANSLATOR)
+  async draftByKey(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Body(
+      zodBody(
+        z.object({
+          key: z.string().min(1).max(1000),
+          namespace: z.string().max(200).optional(),
+          locale: localeTagSchema,
+          value: z.string(),
+          comment: z.string().max(2000).optional(),
+        }),
+      ),
+    )
+    body: { key: string; namespace?: string; locale: string; value: string; comment?: string },
+  ) {
+    return this.translations.saveDraftByKey(actor, projectId, body);
+  }
+
   @Post('translations/submit')
   @RequireRole(Role.TRANSLATOR)
   async submit(

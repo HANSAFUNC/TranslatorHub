@@ -37,6 +37,8 @@ const TONE: Record<string, 'default' | 'secondary' | 'destructive' | 'outline' |
   ARCHIVE_CANDIDATE: 'warning',
   REMOTE_ARCHIVE_CANDIDATE: 'warning',
   ARCHIVE_CONVERGED: 'muted',
+  // the editor's list, for a key with no entry in the locale
+  UNTRANSLATED: 'muted',
   // qa severity
   ERROR: 'destructive',
   WARNING: 'warning',

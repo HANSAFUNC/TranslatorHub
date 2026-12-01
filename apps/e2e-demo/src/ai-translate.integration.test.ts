@@ -1,7 +1,9 @@
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { PrismaClient } from '@localehub/database';
-import { ensureApi, type ApiHandle } from './api-harness';
+import { ensureApi, ensureRemoteMcp, type ApiHandle } from './api-harness';
 
 /**
  * AI drafting: the contract around the model, not the model.
@@ -19,9 +21,12 @@ import { ensureApi, type ApiHandle } from './api-harness';
 
 const ROOT = resolve(__dirname, '../../..');
 const API_BASE = process.env.LOCALEHUB_API_URL ?? 'http://localhost:3001/api/v1';
+const MCP_PORT = Number(process.env.CHECK_MCP_PORT ?? 3103);
 const runId = Date.now().toString(36);
 
 let api: ApiHandle | null = null;
+let mcp: ApiHandle | null = null;
+let client: Client | null = null;
 let session = { email: '', password: '', token: '' };
 let projectId = '';
 
@@ -81,9 +86,44 @@ beforeAll(async () => {
     body: { name: `ai-project-${runId}`, sourceLocale: 'en-US', locales: ['ja-JP'] },
   });
   projectId = project.body.data!.id;
-}, 120_000);
+
+  // Two strings: one already translated into ja-JP (it must be left alone), one not (it is what the
+  // editor's list has to show and the one-click button has to translate).
+  const issued = await call<{ token: string }>('/mcp-tokens', {
+    method: 'POST',
+    token: session.token,
+    body: { name: `ai-suite-${runId}`, scopes: ['project.read', 'repository.scan', 'sync.preview', 'sync.push'], projectIds: [projectId], expiresInDays: 1 },
+  });
+  expect(issued.status, JSON.stringify(issued.body.error)).toBe(201);
+  mcp = await ensureRemoteMcp(MCP_PORT, { root: ROOT });
+  client = new Client({ name: 'ai-suite', version: '0.0.0' });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${MCP_PORT}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${issued.body.data!.token}` } },
+    }),
+  );
+  const imported = await client.callTool({
+    name: 'import_translations',
+    arguments: {
+      project_id: projectId,
+      confirm: true,
+      files: [
+        { path: 'web/en-US/common.json', locale: 'en-US', platform: 'web', entries: [
+          { key: 'cart.bind', value: 'Bind WeChat now' },
+          { key: 'cart.done', value: 'Already translated' },
+        ] },
+        { path: 'web/ja-JP/common.json', locale: 'ja-JP', platform: 'web', entries: [
+          { key: 'cart.done', value: '翻訳済み' },
+        ] },
+      ],
+    },
+  });
+  expect(imported.isError, JSON.stringify(imported.content)).toBeFalsy();
+}, 180_000);
 
 afterAll(async () => {
+  await client?.close();
+  await mcp?.stop();
   if (api) await api.stop();
 });
 
@@ -134,5 +174,107 @@ describe('AI drafting contract', () => {
     });
     expect(response.status, JSON.stringify(response.body.error)).toBe(201);
     expect(response.body.data!.results).toEqual([]);
+  }, 30_000);
+});
+
+/**
+ * The editor's list and the one-click button.
+ *
+ * Two things were invisible before this: a key with no translation in the locale did not appear at all
+ * (the list was built from entries), and there was no way to translate a whole locale's gaps without
+ * opening each row. What a live check can pin without a model is that the row is there with its source,
+ * that 「有译文就不翻译」 is decided by the project's current state, and that a first draft can be
+ * written for a key that had no entry — the generation itself is covered where a fake provider answers.
+ */
+describe('the editor: untranslated keys and the incremental button', () => {
+  interface Row {
+    keyId?: string;
+    entryId: string | null;
+    key: string;
+    status: string;
+    source: string | null;
+    value: string;
+  }
+  interface Page {
+    items: Row[];
+    missing?: number;
+    total: number;
+  }
+
+  it('lists a key with no translation, with its source text and 未翻译', async () => {
+    const page = await call<Page>(`/projects/${projectId}/translations?locale=ja-JP&limit=50`, { token: session.token });
+    expect(page.status).toBe(200);
+    const rows = page.body.data!.items;
+    const missing = rows.find((row) => row.key === 'cart.bind');
+    expect(missing).toBeTruthy();
+    expect(missing!.entryId).toBeNull();
+    expect(missing!.status).toBe('UNTRANSLATED');
+    expect(missing!.source).toBe('Bind WeChat now');
+    expect(missing!.value).toBe('');
+    // The translated one is there too, and it is an entry.
+    const done = rows.find((row) => row.key === 'cart.done');
+    expect(done?.entryId).not.toBeNull();
+    expect(done?.value).toBe('翻訳済み');
+    // The count the button reads: exactly one key has no usable translation.
+    expect(page.body.data!.missing).toBe(1);
+  }, 30_000);
+
+  it('filters to the untranslated ones', async () => {
+    const page = await call<Page>(`/projects/${projectId}/translations?locale=ja-JP&status=UNTRANSLATED&limit=50`, { token: session.token });
+    expect(page.status).toBe(200);
+    expect(page.body.data!.items.map((row) => row.key)).toEqual(['cart.bind']);
+  }, 30_000);
+
+  it('writes a first draft for a key that had no entry', async () => {
+    const created = await call<{ entryId: string; status: string }>(`/projects/${projectId}/translations/draft-by-key`, {
+      method: 'POST',
+      token: session.token,
+      body: { key: 'cart.bind', locale: 'ja-JP', value: '今すぐバインド' },
+    });
+    expect(created.status, JSON.stringify(created.body.error)).toBe(201);
+    expect(created.body.data!.entryId).toBeTruthy();
+
+    // The row it creates is the same row the list shows, now with an entry and a DRAFT status.
+    const page = await call<Page>(`/projects/${projectId}/translations?locale=ja-JP&limit=50`, { token: session.token });
+    const row = page.body.data!.items.find((item) => item.key === 'cart.bind')!;
+    expect(row.entryId).toBe(created.body.data!.entryId);
+    expect(row.value).toBe('今すぐバインド');
+    expect(row.status).toBe('DRAFT');
+    expect(page.body.data!.missing).toBe(0);
+  }, 30_000);
+
+  it('refuses a value that loses a placeholder, before anything is written', async () => {
+    // Same rule as the editor's save: a placeholder dropped on the way in is a crash at runtime.
+    const imported = await client!.callTool({
+      name: 'import_translations',
+      arguments: {
+        project_id: projectId,
+        confirm: true,
+        files: [{ path: 'web/en-US/extra.json', locale: 'en-US', platform: 'web', entries: [{ key: 'cart.count', value: 'There are %d items' }] }],
+      },
+    });
+    expect(imported.isError).toBeFalsy();
+    const refused = await call(`/projects/${projectId}/translations/draft-by-key`, {
+      method: 'POST',
+      token: session.token,
+      body: { key: 'cart.count', locale: 'ja-JP', value: 'いくつかあります' },
+    });
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(refused.body.error)).toContain('%d');
+  }, 60_000);
+
+  it('answers the empty case without calling a model', async () => {
+    // A project with no keys has nothing missing: the endpoint must say so and stop, not start a model.
+    const empty = await call<{ id: string }>('/projects', {
+      method: 'POST',
+      token: session.token,
+      body: { name: `ai-empty-${runId}`, sourceLocale: 'en-US', locales: ['ja-JP'] },
+    });
+    const response = await call<{ translated: unknown[]; failed: unknown[]; remaining: number }>(
+      `/projects/${empty.body.data!.id}/ai/translate-missing`,
+      { method: 'POST', token: session.token, body: { locale: 'ja-JP' } },
+    );
+    expect(response.status, JSON.stringify(response.body.error)).toBe(201);
+    expect(response.body.data).toEqual({ translated: [], failed: [], remaining: 0 });
   }, 30_000);
 });
