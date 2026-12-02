@@ -396,6 +396,7 @@ function assertPageFitsFrame(
         ratio: fit.ratio,
         measuredBoxes: fit.measured,
         unmeasuredBoxes: fit.unmeasured,
+        unmeasuredSamples: fit.unmeasuredSamples,
       },
     );
   }
@@ -641,6 +642,8 @@ export interface UpsertScreenMockupResult {
   markers: {
     total: number;
     matchedKeys: number;
+    /** Markers whose key resolved — the marker-level twin of `matchedKeys` (distinct keys). */
+    matchedMarkers: number;
     unmatched: UnmatchedMarker[];
     /** One entry per frame the upload drew, in the order it drew them. */
     frames: { title: string; markers: number }[];
@@ -695,6 +698,80 @@ export async function spellingNearMisses(
     }
   }
   return [...notes.values()];
+}
+
+/**
+ * Read a stored screen's report the way the platform reads it *now*.
+ *
+ * A page is re-read on every look rather than served from the copy stored with it: a stored report is a
+ * cached judgement, and a judgement that outlives the rules is worse than none — a screen that arrived as
+ * grey bars was served as `clean: true` for as long as nothing disagreed with it. A drawn sketch keeps the
+ * verdict stored beside it (its picture cannot change under it, and re-reading means decoding the bytes).
+ *
+ * Lives here rather than in the API because two surfaces read a screen back — the editor and the MCP's
+ * `get_screen_mockup` — and a read that answers differently depending on which door the caller came
+ * through is the kind of difference nobody discovers until it matters.
+ */
+export async function recomputeScreenReport(
+  tx: PrismaTypes.TransactionClient,
+  params: {
+    projectId: string;
+    mockupId: string;
+    markers: readonly {
+      key: string;
+      namespace: string;
+      frame: string | null;
+      component: string | null;
+      text: string | null;
+      platform: string | null;
+    }[];
+    legend: readonly { name: string }[];
+    kind: 'image' | 'document';
+  },
+): Promise<MockupReport> {
+  const reportMarkers = params.markers.map((marker) => ({
+    key: marker.key,
+    namespace: marker.namespace,
+    frame: marker.frame,
+    component: marker.component,
+    text: marker.text,
+    missing: marker.platform === null,
+  }));
+  const row = await tx.screenMockup.findFirst({
+    where: { id: params.mockupId, projectId: params.projectId },
+    select: { image: true, document: true, expectations: true, width: true, height: true, platform: true },
+  });
+  if (!row) throw new LocaleHubError(ErrorCode.NOT_FOUND, `Mockup ${params.mockupId} not found`, 404);
+  // A page is re-read on every look, so the spelling of a key that is not there has to be re-answered
+  // here too: an upload that said "platform holds this key with `\`+`n`" and a read that said only
+  // "missing" would be the same screen telling two stories, and the second one is the one a person sees.
+  const nearMisses = await spellingNearMisses(
+    tx,
+    params.projectId,
+    reportMarkers.filter((marker) => marker.missing),
+  );
+  // The declaration travels with the row, so a page re-read months later is still read under the claim
+  // its caller made — otherwise the finding it suppressed would come back on the next look.
+  const expectations = (row.expectations ?? undefined) as MockupExpectations | undefined;
+  if (params.kind === 'document') {
+    return analyzeDocument({
+      document: row.document as unknown as MockupDocument,
+      markers: reportMarkers,
+      legend: [...params.legend],
+      // The frame this page is rendered into, read from the row rather than assumed, so a page stored
+      // when the platform's viewport was a different size is judged against the frame it is shown in.
+      frame: row.width && row.height ? { width: row.width, height: row.height } : defaultViewport(row.platform ?? undefined),
+      ...(expectations ? { expectations } : {}),
+      nearMisses,
+    });
+  }
+  return analyzeSketch({
+    svg: Buffer.from(row.image ?? new Uint8Array()).toString('utf8'),
+    markers: reportMarkers,
+    legend: [...params.legend],
+    ...(expectations ? { expectations } : {}),
+    nearMisses,
+  });
 }
 
 /**
@@ -984,6 +1061,11 @@ export async function upsertScreenMockup(
   const matchedKeys = new Set(
     markers.filter((marker) => known.has(`${marker.namespace}\u0000${marker.key}`)).map((m) => `${m.namespace}\u0000${m.key}`),
   ).size;
+  // Two different questions, two different numbers. `matchedKeys` counts *distinct keys*, which is what
+  // a caller imports; `matchedMarkers` counts markers, which is what sits on the picture. One key shown
+  // four times is 4 markers and 1 key, and a report that printed `23 / 13` read as "10 markers did not
+  // match" when every marker had.
+  const matchedMarkers = markers.filter((marker) => known.has(`${marker.namespace}\u0000${marker.key}`)).length;
 
   return {
     mockupId,
@@ -1002,6 +1084,7 @@ export async function upsertScreenMockup(
     markers: {
       total: markers.length,
       matchedKeys,
+      matchedMarkers,
       unmatched,
       // Grouped the way the picture is drawn: one entry per state, in the order the frames appear.
       frames: summarizeFrames(markers),

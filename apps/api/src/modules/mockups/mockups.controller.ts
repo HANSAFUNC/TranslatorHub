@@ -114,6 +114,8 @@ const uploadSchema = z.object({
    * told the caller to ignore it — but an ignored finding still counts, so `clean` was unreachable.
    */
   expect_no_images: z.boolean().optional(),
+  /** 颜色与工程一致、低对比度就是产品设计（见 `MockupExpectations.contrastOk`）。 */
+  expect_no_contrast: z.boolean().optional(),
   replace: z.boolean().optional(),
 });
 

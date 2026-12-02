@@ -208,6 +208,20 @@ describe('text overlap', () => {
     expect(issue.samples[0]).toContain('结业考试');
   });
 
+  it('says nothing about words an opaque layer painted after them hides', () => {
+    // A modal sheet covers the page behind it; the words behind are not what the reader sees, so the
+    // two texts underneath are not an overlap on this page any more.
+    const behind =
+      `<span style="${box(10, 10, 100, 20, 'color:#111;')}">结业考试</span>` +
+      `<span style="${box(40, 14, 100, 20, 'color:#111;')}">课程进度</span>`;
+    const sheet = `<div style="${box(0, 0, 390, 844, 'background-color:#222222;')}"></div>`;
+    const covered = layoutIssues(readLayout(page(behind + sheet)));
+    expect(covered.map((issue) => issue.code)).not.toContain('TEXT_OVERLAP');
+    // Same two boxes with nothing over them: a real overlap.
+    const exposed = layoutIssues(readLayout(page(behind)));
+    expect(exposed.map((issue) => issue.code)).toContain('TEXT_OVERLAP');
+  });
+
   it('ignores a box that contains the other, and a box that merely touches it', () => {
     const nested = layoutIssues(
       readLayout(
@@ -588,5 +602,57 @@ describe('how much of the frame the page filled', () => {
     // should not have to repeat it on the element the platform happened to count.
     const inherited = `<div data-sparse="1"><div><div style="${box(0, 24, 412, 44, 'background:#edf0f5;')}"></div></div></div>`;
     expect(under(inherited)).toBeUndefined();
+  });
+});
+
+/**
+ * Two ways the reader used to mis-colour a page.
+ *
+ * Both came back from the field as "1:1 on something that is obviously not 1:1", and both were the
+ * reader's mistake, not the page's. `left:0;top:0` is legal CSS and every other page writes it; a
+ * background with an alpha is a grey panel, not a black one.
+ */
+describe('a page written the way CSS actually works', () => {
+  const FRAME = { width: 390, height: 844 };
+  const issues = (html: string) => layoutIssues(readLayout(page(html)), FRAME);
+
+  it('measures a box positioned with a unitless zero, which CSS allows', () => {
+    // The reported case: a full-screen base written `left:0;top:0`, with the button's own colours on
+    // it. The base had no box at all, so white text on an orange card was compared to the white canvas
+    // and printed as 1:1 — a finding about the checker, on a page that is correct.
+    const html =
+      `<div style="position:absolute;left:0;top:0;width:390px;height:844px;background:#ff7744">` +
+      `<span style="position:absolute;left:100px;top:400px;width:120px;height:24px;color:#ffffff">去学习</span></div>`;
+    const elements = readLayout(page(html));
+    const base = elements.find((element) => element.tag === 'div')!;
+    expect(base.box).toEqual({ left: 0, top: 0, width: 390, height: 844 });
+    const contrast = issues(`<div style="position:absolute;left:0;top:0;width:390px;height:844px;background:#ff7744"><span style="position:absolute;left:100px;top:400px;width:120px;height:24px;color:#ffffff">去学习</span></div>`).find(
+      (issue) => issue.code === 'LOW_CONTRAST',
+    )!;
+    // 2.63:1 — below the 3:1 floor, and *that* is the number the report must print.
+    expect(contrast.worst).toBeCloseTo(2.63, 1);
+  });
+
+  it('composites a translucent background onto what is behind it', () => {
+    const translucentBlack = (extra = '') =>
+      `<div style="position:absolute;left:0;top:0;width:390px;height:844px;background:#ffffff">` +
+      `<div style="position:absolute;left:0;top:0;width:390px;height:400px;background:rgba(0,0,0,0.5)${extra}"></div>` +
+      `<span style="position:absolute;left:20px;top:40px;width:200px;height:24px;color:#222222">字</span></div>`;
+    // Half-black over white is grey: #222 on grey is about 3.7:1 and readable, so nothing is reported.
+    expect(issues(translucentBlack()).find((issue) => issue.code === 'LOW_CONTRAST')).toBeUndefined();
+
+    // Change the text to light grey: on the same grey panel it is now genuinely invisible, and that
+    // finding is the compositing doing its job rather than the alpha being ignored either way.
+    const faint = translucentBlack().replace('color:#222222', 'color:#bbbbbb');
+    expect(issues(faint).find((issue) => issue.code === 'LOW_CONTRAST')).toBeTruthy();
+  });
+
+  it('still refuses to guess when a picture is behind the translucent layer', () => {
+    const html =
+      `<div style="position:absolute;left:0;top:0;width:390px;height:844px;background:#ffffff">` +
+      `<img src="data:image/png;base64,AA" style="position:absolute;left:0;top:0;width:390px;height:400px">` +
+      `<div style="position:absolute;left:0;top:0;width:390px;height:400px;background:rgba(0,0,0,0.2)"></div>` +
+      `<span style="position:absolute;left:20px;top:40px;width:200px;height:24px;color:#f0f0f0">字</span></div>`;
+    expect(issues(html).find((issue) => issue.code === 'LOW_CONTRAST')).toBeUndefined();
   });
 });

@@ -338,6 +338,39 @@ class（含 Tailwind）/ inline style / \`<style>\` 规则还原。用在没有�
 | \`.localehub/state.json\` | 不要（已 gitignore） | 一台机器的同步游标与历史，提交上去只会互相打架 |
 | \`.localehub/backups/\`、\`cache/\`、\`patches/\`、\`*.local.yaml\` | 不要（已 gitignore） | 本地回滚、缓存、本地覆盖 |
 
+**\`.localehub/config.yaml\` 的字段**（\`localehub init\` 会生成一份，手写时照这个结构）：
+
+\`\`\`yaml
+version: 1
+project:
+  id: <项目 uuid>            # create_project / list_projects 拿
+  name: 高研院                  # 可省，只给人看
+  sourceLocale: zh-Hans        # 与平台一致
+  platforms: [android, web]    # 可省
+localehub:
+  apiUrl: https://…/api/v1
+  tokenEnv: LOCALEHUB_TOKEN    # 只写环境变量名；令牌本身绝不进这个文件（平台会拒绝）
+workspace:
+  root: .                      # 仓库根（相对 config.yaml 往上两级）
+  allowRead: [.]               # 允许读；denyRead 优先
+  allowWrite: [android/app/src/main/res]   # 允许写（写回只在这些路径里）
+  denyWrite: [build, .gradle]  # 拒绝写（优先于 allowWrite）
+sync:                          # 全部有默认值，可省
+  defaultDirection: bidirectional
+  deletePolicy: archive        # archive | ignore | require_confirmation
+  applyPolicy: approved_only   # 只回写已审核的译文
+files:                         # 每条是一个「语言目录 × 端 × 格式」的映射
+  - id: android-zh
+    platform: android
+    format: android-xml        # json | yaml | po | xliff | ios-strings | ios-stringsdict | xcstrings | android-xml | arb | csv | xlsx
+    paths: ["res/values-zh-rCN/strings.xml"]
+    locale: zh-Hans            # 或 localeFromPath: true
+    source: true               # 这一份是原文
+    keyMode: flat              # nested | flat（默认 nested）
+    namespaceFromPath: false
+ignore: { keys: [], paths: [] }
+\`\`\`
+
 \`localehub mockup --page\` 会自己建目录并写这两个文件（先预览后 \`--confirm\` 上传；上传后再写一次，带上平台的校验和）。
 **只用 MCP、不跑 CLI 的 Agent 也应该这么做**：把你上传的那份描述（或平台返回的图）写进
 \`.localehub/mockups/\` 并一起提交——否则平台上的改动在仓库里查无实据。上传是会改共享系统的事，仓库里要看得见。
@@ -551,7 +584,7 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 | \`TEXT_OVERLAP\` | 两段**文字**画进了同一块位置，复刻出来两块字叠在一起 | 按工程里的 frame 核对这两个盒子的 \`left/top/width/height\`（§9 S6）：多半是坐标抄错、或宽度写小了；这里本来就是叠着的（角标、浮层），给压在**上面**那个元素写 \`z-index\`。比的是**文字**不是盒子（按 \`text-align\` 的边 + 字号估出来的字宽），所以「标题左对齐 + 值右对齐」这种同行排布不会报；一页里占满画框的多个整屏层之间也不比 |
 | \`TEXT_WITHOUT_KEY\` | 这一页上有看起来是文案、却**没有 key** 的文字——平台完全看不见它们（不在标记里、不在编辑器里、也不会进翻译），而页面看起来是完整的 | 给这些文字所在的元素写上工程里的真实 key（S7）；确实是数字/日期/\`3/5\`/\`—\` 这类不该翻译的，在那个元素上写 \`data-not-copy="1"\`（整棵子树都算）。报的是**候选**——判据是「看起来像文案」 |
 | \`CLIP_NOT_HONORED\` | 写了 \`data-clipped-by-parent\` 但平台没认：这一页按没标记读，越界的坐标照旧被拒 | 逐条对 §9「App 自己裁掉的图怎么写」里的六个条件；每条没生效的原因也写在 \`advice\` 里，一条一行 |
-| \`PLATFORM_HAS_NO_KEYS\` | 这一屏按某一个端传，而项目里那一端**一个 key 都没有**：编辑器里每条标记都会顶着「Key 在 x，不在 y」 | 看清楚这是不是你要的：这一页其实是 web 的页面（手机宽度的 Web 页面也算 web）就把 \`platform\` 传成 web；确实是另一端的应用，就用 \`import_translations\` 把那一端的 key 导进来。**不是错误**（可以先有屏幕、后有 key），只是提醒一次 |
+| \`PLATFORM_HAS_NO_KEYS\` | 这一屏按某一个端传，而项目里那一端**一个 key 都没有**：编辑器里每条标记都会顶着「Key 在 x，不在 y」 | 看清楚这是不是你要的：**上传前先调 \`get_project\`，它的 \`keyPlatforms\` 就是「key 实际挂在哪些端」**（项目配置的端不等于 key 所在的端）；这一页其实是 web 的页面（手机宽度的 Web 页面也算 web）就把 \`platform\` 传成 web；确实是另一端的应用，就用 \`import_translations\` 把那一端的 key 导进来。**不是错误**（可以先有屏幕、后有 key），只是提醒一次；它跟着这一屏的报告，按正确 platform 重传同名屏后自然消失 |
 
 只有这些：报告只说自己**看得见**的事，不会猜。自己传 \`image_base64\` + \`markers\` 时，平台手里只有那张图，
 没有图上元素的坐标，所以判断不了圈得准不准——片段与 \`ui\` 由平台排版时算，整页由浏览器渲染时实测，
@@ -567,6 +600,18 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 值得改输入再传一次（同名重传是整体替换，不留旧版本，所以直接改就行）。
 \`clean: true\` 或只剩 \`MISSING_KEYS\` 就可以继续下一步，不必为了好看反复重传（\`clean\` 的含义是**没有 warning**；
 info 那些是平台说一声——脚本不会跑、素材在网络上、这一端项目里还没有 key——不拦你）。
+
+**报告里的数字各自是什么单位。** \`markers.total\` 是**标记数**，\`markers.matchedMarkers\` 是其中对上了 key 的标记数
+（同一句话出现在 4 处就是 4 个标记、1 条 key）；\`markers.matchedKeys\` 是**不同的 key 数**——两个数不是一个量纲，
+别拿 \`total - matchedKeys\` 当「没对上的条数」，那个数是 \`markers.unmatched.length\`。整页复刻的
+\`image.byteSize\`/\`checksum\` 是**平台上那份产物**的（复刻时是 \`document\` 的 JSON 序列化——frames 数组连同 JSON 转义，
+不是盘上某个 \`.html\` 文件的字节，两者差一个固定的包装量）。要逐字节核对，用 \`get_screen_mockup\` 传
+\`include_document: true\` 取回存下来的 frames 再比。
+
+**看回已上传的屏：\`list_screen_mockups\` 与 \`get_screen_mockup\`。** 报告以前只在 upload 的返回值里出现一次，
+核对「平台上的那屏是不是最新版」只能同名重传（而那会替换掉它）。现在 \`list_screen_mockups\` 列出每屏的端/语言/类型/
+标记数/未对上数/上传时的 finding 代码；\`get_screen_mockup\` 按 name 或 id 读回**当前规则下重算的那份报告**，以及每条
+标记对上的 key 与原文/译文——与编辑器里看到的是同一份。
 
 ## 8. 整页复刻：什么时候用、素材怎么跟着走
 
@@ -777,12 +822,41 @@ const html = \`<img src="data:image/png;base64,\${readFileSync(src).toString('ba
 412×915（android）/ 390×844（ios）/ 1280×800（web）上，整页复刻传 \`width\`/\`height\` 改不了它（片段 / \`ui\` 的画布由
 \`ui.width\`/\`ui.height\` 决定），但在页面的 \`html\`/\`body\` 或 screen/frame 这类选择器上写死 \`width\`/\`height\`（px）
 就是声明，平台按声明渲染——前提是那个尺寸在平台认识的三个里（±24px）。核对是按绝对定位盒子的 \`left+width\` / \`top+height\` 做的：
-超出生效画框就**拒绝上传**（\`FRAME_OVERFLOW\`），声明的画布平台不认识同样拒绝（\`CANVAS_MISMATCH\`）。实测里最常见的两种形态——
+超出 2px 以上才**拒绝上传**（\`FRAME_OVERFLOW\`；1~2px 是 2× 图取整的常态，按贴合收下），声明的画布平台不认识同样拒绝（\`CANVAS_MISMATCH\`）。实测里最常见的两种形态——
 **整屏 2 倍**（安卓数值是 dp，截图是 2×/2.625×，按 1× 抄）和**右边界外 14~16px**（元素按更宽的画布摆的）。
 一个 29 屏的安卓工程里 19 屏越界（同期一个 iOS 工程 32 屏 0 屏），最远的一屏声明了 412×4250，还有一屏登录页
 内容排到 1371px、渲染出来**一片空白**——报告当时还写着 \`clean: true\`。
 
+**⑧ 盒子的尺寸要写死 px；\`0\` 可以不写单位。** \`left\`/\`top\`/\`width\`/\`height\` 四个数都要能在页面里读到——
+\`width\` 缺省或写成百分比，平台就量不到这个盒子（\`stats.measuredBoxes\` 会少于 \`positioned\`，而且这个盒子既不算
+「文字背后的底色」、也不算「画了多少」）。量不到的是哪几个，\`stats.unmeasuredSamples\` 会列出选择器与缺的数（最多 5 个）。
+无单位的 \`0\` 是合法 CSS，\`left:0;top:0\` 按 0 读。
+
+**⑨ 静态页里一个 key 都没有时**（文案全在代码里 setText），平台用 \`NO_KEYS\`（422）拒收：没有 key 就没有可挂的文字位置。
+把这一屏按「它显示的样子」做成静态复刻、给可见文字挂 key（推荐——译者要看的正是这些字）；确实静态化不了的，
+换一个有文案的状态传。平台不提供「零 key 也能传」的开关：那样的屏在编辑器里没有一行可点。
+
+**⑩ 原生句法先落成等价的 HTML 再传。** 平台只认 HTML/CSS：
+
+| 工程里 | 页面上怎么写 |
+| --- | --- |
+| Android nine-patch（\`*.9.png\`） | 按**拉伸后**的尺寸写普通 \`width\`/\`height\`，背景内联成 \`data:\`；\`.9\` 的黑色边线本身不要画 |
+| ConstraintLayout \`chainStyle\` | 按链的最终位置算成每个子元素的 \`left/top/width/height\`（就是 S4 的绝对定位） |
+| 主题引用 \`?attr/…\`、Material tint | 把**解析后的具体颜色**写进 \`color\`/\`background\`，不要写 \`?attr\` |
+| Canvas / drawText 自绘的文案 | 截图量框，写一个带 \`data-key\` 的文本元素，颜色取 \`Paint\` 里的值 |
+
+背景来自 nine-patch 或 \`<shape>\`（渐变、圆角描边）时，**\`LOW_CONTRAST\` 不作数**：那是图/形状，平台读不出颜色，
+按 S9 算「图」、不参与对比度。平铺纯色的形状，直接把那个颜色写成 \`background\` 更准确。
+
+**⑪ 「这页的颜色就是设计」也能声明。** 品牌橙底上的白字实测 2.63:1，低于 3:1 的门槛，但这正是 App 的取值——
+复刻的规矩是照抄颜色，交付的规矩是 \`clean\`。两者打架时，**颜色与工程完全一致**的那一页传
+\`expect_no_contrast: true\`，声明一次，\`LOW_CONTRAST\` 不再报（只影响这一条）。
+
 ## 11. 本地就能验：\`localehub mockup check\`
+
+**\`localehub\` 这个命令不在 npm 上。** 它是平台仓库里的 \`apps/cli\`（\`pnpm --filter @localehub/cli build\` 之后可用），
+\`which localehub\` / \`npx localehub\` 找不到它很正常。机器上没有这个命令时，跳过 CLI 这一步即可：按本指南
+直接写 HTML / 读源码，用 MCP 的 \`upload_screen_mockup\` 上传——报告是一套规则算的，不经过 CLI 也一样。
 
 \`localehub mockup check <file.html>\` 跑的是**平台同一套规则**（同一个分析器），不写文件、不上传，
 有问题就退出码非零：

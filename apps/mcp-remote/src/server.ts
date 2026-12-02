@@ -9,6 +9,9 @@ import {
   extractTermCandidates,
   importGlossaryTerms,
   listAgentReports,
+  listScreenMockups,
+  recomputeScreenReport,
+  resolveScreenMarkers,
   recordAudit,
   resolveMockupInput,
   resolveGlossary,
@@ -479,12 +482,32 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
     }),
   );
 
-  define('get_project', '读取项目详情：语言、平台、Key/译文计数、revision。导入前核对 state 用', async (input: { project_id: string }) => {
-    assertRole(actor, input.project_id, Role.READONLY);
-    return tenant.withOrganization(actor.organizationId, (tx) =>
-      tx.project.findUniqueOrThrow({ where: { id: input.project_id }, include: { locales: true, platforms: true } }),
-    );
-  });
+  define(
+    'get_project',
+    '读取项目详情：语言、平台、Key/译文计数、revision，以及 **key 实际挂在哪些端**（keyPlatforms）。' +
+      '上传 UI 页面之前先看它：platform 填错的代价是每条标记都顶着「Key 在 x，不在 y」',
+    async (input: { project_id: string }) => {
+      assertRole(actor, input.project_id, Role.READONLY);
+      return tenant.withOrganization(actor.organizationId, async (tx) => {
+        const project = await tx.project.findUniqueOrThrow({
+          where: { id: input.project_id },
+          include: { locales: true, platforms: true },
+        });
+        // The project's configured ends are not where the keys necessarily are: a project can list
+        // `ios` and `web` while every imported key sits on `web`. The caller's question before an
+        // upload is "which platform will my markers match on", and this is that answer.
+        const keyPlatforms = await tx.translationKey.groupBy({
+          by: ['platform'],
+          where: { projectId: input.project_id, archivedAt: null },
+          _count: { _all: true },
+        });
+        return {
+          ...project,
+          keyPlatforms: keyPlatforms.map((row) => ({ platform: row.platform, keys: row._count._all })),
+        };
+      });
+    },
+  );
 
   define('list_project_locales', '读取项目语言列表（含 sourceLocale）。导入前拿确切的 locale 代码，不要猜', async (input: { project_id: string }) => {
     assertRole(actor, input.project_id, Role.READONLY);
@@ -573,6 +596,138 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
               : undefined,
           );
         });
+      });
+    },
+  );
+
+  define(
+    'list_screen_mockups',
+    '列出项目里已经上传的 UI 页面：每屏的端、语言、类型（重画/整页复刻）、标记数、未对上的标记数、' +
+      '以及上传时的 finding 代码。传之前先看这里：同名同端是整体替换，换端会变成另一张屏。',
+    async (input: { project_id: string; platform?: string; limit?: number }) => {
+      assertRole(actor, input.project_id, Role.READONLY);
+      return tenant.withOrganization(actor.organizationId, async (tx) => {
+        const rows = await listScreenMockups(tx, input.project_id, {
+          ...(input.platform ? { platform: input.platform as never } : {}),
+          includeUnmatched: true,
+        });
+        const limit = Math.min(input.limit ?? 50, 200);
+        return rows.slice(0, limit).map((row) => ({
+          id: row.id,
+          name: row.name,
+          platform: row.platform,
+          locale: row.locale,
+          kind: row.kind,
+          width: row.width,
+          height: row.height,
+          markerCount: row.markerCount,
+          unmatchedKeys: row.unmatchedKeys ?? 0,
+          findings: row.findings ?? [],
+          updatedAt: row.updatedAt.toISOString(),
+        }));
+      });
+    },
+  );
+
+  define(
+    'get_screen_mockup',
+    '读回一屏：它的基本信息、**现在这份规则下的报告**、以及每条标记对上的 Key/原文/译文。' +
+      '报告以前只在 upload 的返回值里出现一次，核对「平台上的那屏是不是最新版」只能靠同名重传（而那会替换掉它）——' +
+      '现在这里是只读的 read-back。整页复刻的报告按当前规则重算，与编辑器里看到的同一份。',
+    async (input: { project_id: string; name?: string; mockup_id?: string; locale?: string; include_document?: boolean }) => {
+      assertRole(actor, input.project_id, Role.READONLY);
+      if (!input.name && !input.mockup_id) {
+        throw new LocaleHubError(ErrorCode.VALIDATION_ERROR, '传 name 或 mockup_id 之一（list_screen_mockups 可列出）', 400);
+      }
+      return tenant.withOrganization(actor.organizationId, async (tx) => {
+        const project = await tx.project.findUniqueOrThrow({ where: { id: input.project_id }, select: { sourceLocale: true } });
+        const row = await tx.screenMockup.findFirst({
+          where: {
+            projectId: input.project_id,
+            ...(input.mockup_id ? { id: input.mockup_id } : { name: input.name }),
+          },
+          select: {
+            id: true,
+            name: true,
+            platform: true,
+            locale: true,
+            width: true,
+            height: true,
+            mimeType: true,
+            byteSize: true,
+            contentHash: true,
+            legend: true,
+            document: true,
+            image: true,
+            createdAt: true,
+            updatedAt: true,
+            markers: {
+              select: { id: true, key: true, namespace: true, x: true, y: true, width: true, height: true, text: true, frame: true, component: true, note: true },
+            },
+          },
+        });
+        if (!row) {
+          throw new LocaleHubError(
+            ErrorCode.NOT_FOUND,
+            input.mockup_id ? `Mockup ${input.mockup_id} not found in this project` : `No screen named "${input.name}" in this project`,
+            404,
+          );
+        }
+        const document = row.document as unknown as { frames: { title: string; html: string }[] } | null;
+        const kind = document ? ('document' as const) : ('image' as const);
+        // Markers resolved the same way the editor resolves them, so `source`/`value`/`missing` here mean
+        // exactly what they mean there.
+        const markers = await resolveScreenMarkers(tx, {
+          projectId: input.project_id,
+          platform: row.platform as string,
+          markers: row.markers,
+          locale: input.locale ?? null,
+          sourceLocale: project.sourceLocale,
+        });
+        const report = await recomputeScreenReport(tx, {
+          projectId: input.project_id,
+          mockupId: row.id,
+          markers,
+          legend: (row.legend ?? []) as { name: string }[],
+          kind,
+        });
+        return {
+          mockup: {
+            id: row.id,
+            name: row.name,
+            platform: row.platform,
+            locale: row.locale,
+            kind,
+            width: row.width,
+            height: row.height,
+            mimeType: row.mimeType,
+            byteSize: row.byteSize,
+            contentHash: row.contentHash,
+            // The markup is only returned on request: it is megabytes of base64 assets, and the usual
+            // question is "is this the latest version", not "give me the page" — but a byte-for-byte
+            // check needs the stored copy, so `include_document` hands it back unchanged.
+            frames: document ? document.frames.map((frame) => frame.title) : [],
+            markerCount: row.markers.length,
+            createdAt: row.createdAt.toISOString(),
+            updatedAt: row.updatedAt.toISOString(),
+          },
+          report,
+          markers: markers.map((marker) => ({
+            key: marker.key,
+            namespace: marker.namespace,
+            frame: marker.frame,
+            component: marker.component,
+            text: marker.text,
+            platform: marker.platform,
+            missing: marker.platform === null,
+            source: marker.source,
+            value: marker.entry?.value ?? null,
+            status: marker.entry?.status ?? null,
+          })),
+          ...(input.include_document && document
+            ? { document: { frames: document.frames.map((frame) => ({ title: frame.title, html: frame.html })) } }
+            : {}),
+        };
       });
     },
   );
@@ -1317,6 +1472,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
       replace: boolean;
       /** The caller asserts the screen has no pictures at all. */
       expect_no_images?: boolean;
+      expect_no_contrast?: boolean;
     }) => {
       assertRole(actor, input.project_id, Role.DEVELOPER);
       assertProjectBound(actor, input.project_id);
@@ -1359,7 +1515,14 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           // means the domain function always receives the shape its type declares.
           markers: resolvedMarkers,
           legend,
-          ...(input.expect_no_images ? { expectations: { noImages: true } } : {}),
+          ...(input.expect_no_images || input.expect_no_contrast
+            ? {
+                expectations: {
+                  ...(input.expect_no_images ? { noImages: true } : {}),
+                  ...(input.expect_no_contrast ? { contrastOk: true } : {}),
+                },
+              }
+            : {}),
           replace: input.replace,
         }),
       );

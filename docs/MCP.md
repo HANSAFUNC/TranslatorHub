@@ -169,7 +169,8 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 `import_glossary_terms`、`search_translation_memory`、
 `translate_entries`（可带语气与 3 条以上候选）、`review_translation_entries`、`get_qa_issues`、`update_translation_draft`、
 `submit_review`、`get_project_sync_status`、`get_pending_platform_changes`、`validate_release`、
-`create_project`、`import_translations`、`mark_applied`、`upload_screen_mockup`、`get_screen_coverage`，
+`create_project`、`import_translations`、`mark_applied`、`upload_screen_mockup`、
+`list_screen_mockups`、`get_screen_mockup`（读回已上传的屏与它当前的报告）、`get_screen_coverage`，
 以及收尾那三个：`report_session`、`get_agent_reports`、`update_agent_report`（见 §2.12）。
 
 工具标注（MCP `annotations`）：`create_project`、`import_translations`、`translate_entries`、
@@ -381,6 +382,11 @@ CLI 的 `localehub scan` 输出（`expanded` 字段直接给中文说明）。�
 `checkout.pay_now` 到了译者手上是三个词，没有按钮。key 的身份里（项目 + platform + namespace + key）
 没有任何位置信息，所以「这句话在界面上出现在哪、多大、旁边是什么」从来不在平台里——翻译编辑器只能
 并排显示原文和译文，剩下的靠译者想象。
+
+读回：`list_screen_mockups` 列出每屏的端/语言/类型/标记数/未对上数/上传时的 finding 代码；`get_screen_mockup`
+按 name 或 id 读回**当前规则下重算的报告**与每条标记对上的 key、原文、译文——报告以前只在 upload 的返回值里出现一次，
+核对「平台上的那屏是不是最新版」只能同名重传（而那会替换掉它）。要拿回平台存着的那份 HTML 逐字节核对，传
+`include_document: true`（默认不返回：整页是几 MB 的内联素材）。
 
 `upload_screen_mockup` 补的就是这一半：一张UI 页面 + 每个 key 的文字在图上的位置。字段全长这样
 （下面这份是**自己画图**那条路，也就是最后才用的一种；首选是交源码，见本节末尾）：

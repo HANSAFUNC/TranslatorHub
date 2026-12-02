@@ -3459,6 +3459,66 @@ lint 0 / typecheck 17 / `docs/openapi.json` 重新生成（86 路径 105 操作�
 文档同步：`API.md`（列表语义、`draft-by-key`、AI 两个端点）、`MCP.md`（`translate_entries` 的
 `keys`/`style`/`options`/`chosen`、审计记录内容、AI 段落）、`docs/openapi.json` 由代码重新生成。
 
+### 1.99 Agent 反馈队列：36 条 OPEN 逐条过了一遍（34 fixed / 2 wontfix）
+
+反馈队列积了 36 条 OPEN。逐条读完后发现它们不是 36 个问题，而是几个共同根因在反复出现；
+按根因修，再拿反馈里点名的屏逐条复算验证。
+
+**① 无单位的 `0`——最大的一条。** `left:0;top:0` 是合法 CSS，旧读取器只认 `0px`，
+于是整只盒子「没写位置」：它既不算文字背后的底色（白字压橙底被算成白压白，报 1:1）、
+也不进 `measuredBoxes`（`positioned` 与 `measuredBoxes` 对不上）、也不进覆盖率（满屏被判欠填充）。
+高研院那 390 屏里 **16 屏、248 个盒子**属于这一类；反馈的「个人IP海报」系列几乎整屏都是这个写法。
+修法：`ZERO` 正则，`pxOrNull`/`offsetOr`/`declarationNumbers` 三处都按 0 读。
+复算「个人IP海报-本周未达标」：同一处文字 **1:1 → 2.63:1**；「待上传照片」（ios）measured **7/18 → 16/18**，「本周未达标」（ios）**6/7 → 7/7**。
+
+**② 半透明底与背景图。** `rgba(255,255,255,.3)` 这类底色原来被当成「读不出颜色」直接跳过，
+一层层落到白画布上，整屏刷成 1:1。现在按 source-over 逐个合成到第一层不透明色（或白底），
+`background-image`/`gradient` 按「图」整层跳过（平台读不出图里的颜色，这就是 S9 的「图」口径）。
+复算「结业考试-答题单选题」：上传时 LOW_CONTRAST，现在 **clean**。
+
+**③ `CLIPPED_BOX` 按盒子核实，不按声明。** 旧规则「固定高 + `overflow:hidden`」就报，
+可整页绝对定位本来就是固定高，于是「什么都没裁」也警告。现在只数**子元素盒子真的越过收口边（>1px）**
+的容器（`clippersThatCut`），`data-clipped-by-parent` 的豁免也按同一口径核实。反馈里两屏的
+CLIPPED_BOX 复算后消失。
+
+**③b `TEXT_OVERLAP` 看遮挡。** 弹层把背后的页面盖住时，被盖住的两段文字不再算「重叠」：
+按绘制顺序，在较早那段文字之后、且不是它自己祖先的不透明层（含图片）盖住重叠区，这一对就不计。
+中间层也算——模版缩略图夹在海报和缩略图上的「未解锁」之间时，海报那行字读者根本看不见。
+复算「分享历史-模版大图」（web/ios）：TEXT_OVERLAP 消失，只剩真实的 2.63:1 品牌色。
+
+**④ `LOW_CONTRAST` 的「这就是设计」出口。** `upload_screen_mockup` 新增
+`expect_no_contrast: true`（随屏保存，重读仍生效）。品牌橙 `#ff7744` 上的白字 2.63:1 低于 3:1 门槛，
+但颜色与工程一致时，声明一次即可交付；比值本身不再错误地印成 1:1。
+
+**⑤ 越界留 2px 取整余量。** 786×1704 的 2× 图铺到 390 宽得到 845.5，对 844 画框判越界——
+除了改素材无路可走。`FRAME_SLOP_PX = 2`，超过 2px 才拒；指南 §10 的 ⑦ 写明这条。
+
+**⑥ `FRAME_UNDERFILLED` 的数据校准。** 门槛 30%，整屏纯色底不计入「内容」；满画布容器漏量的根因
+（无单位 0）已修。复算「分享历史-空态」：filled **16% → 46%**，finding 消失；确实薄的屏写
+`data-sparse="1"`（info 级，不进 clean）。
+
+**⑦ 读回：`list_screen_mockups` / `get_screen_mockup`。** 报告以前只在 upload 的返回值里出现一次，
+核对「平台上的那屏是不是最新版」只能同名重传（会替换掉它）。现在列表给出每屏的端/语言/类型/
+标记数/未对上数/上传时 finding 代码；按 name 或 id 读回的报告按**当前规则重算**（与编辑器同一份），
+标记带 key/原文/译文。`include_document: true` 可连同存下的 `frames[].html` 取回——与 `contentHash`
+是同一份序列化，可逐字节核对。删除在 Web「项目 → 界面」（API 早有 `DELETE`）。
+
+**⑧ 报告口径与指南。** `get_project` 新增 `keyPlatforms`（key 实际挂在哪些端，上传前可一次选对 platform）；
+上传结果新增 `markers.matchedMarkers`（标记数口径，与 `matchedKeys` 区分）；`stats.unmeasuredSamples`
+点名量不到的盒子（选择器 + 缺哪个数）；指南 §7 补了报告单位口径，§10 新增 ⑧ 尺寸必须 px（0 可不带单位）、⑨ 零 key 静态页、
+⑩ 原生句法对照表、⑪ 设计色声明；`byteSize/checksum` 的口径更正为
+**document 的 JSON 序列化**（不是盘上 `.html` 的字节）；`localehub` 不在 npm 上（只在 `apps/cli`），
+没有 CLI 就按指南直接走 MCP——这些都在指南里写清了，`.localehub/config.yaml` 也补了完整字段结构。
+
+**反馈队列的处置**：34 条 `fixed`（每条 note 写明改了什么、在哪里）；2 条 `wontfix`
+（`f98fb668` 是调用方简报自身场景清单的问题；`d2e9e3c1` 的 `data-sparse` 是页面声明而非上传参数，
+且该 finding 是 info、不挡交付）。队列里不再有 `open`。
+
+**验证**：单元测试 **744**（42 文件，含新增 unmeasuredSamples 与遮挡用例）；集成测试 **216**（16 文件，
+在自带 API 的干净进程里跑，与 CI 一致；mockups 套件 39 条含新增 `get_screen_mockup` 读回用例）；
+`pnpm lint` 0、typecheck 17、`pnpm -r build` 通过；api/worker/mcp-remote 部署镜像 `68c3914a4f37`。
+复算用的是平台里存下来的那 16 份屏幕（反馈点名的 10 个屏名，按 web/ios 各自存在的都算上），不是构造样例。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

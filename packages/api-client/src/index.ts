@@ -231,6 +231,7 @@ export class ApiClient {
       document?: string;
       /** The caller asserts this screen has no pictures, so `NO_PICTURES` is not a defect here. */
       expect_no_images?: boolean;
+      expect_no_contrast?: boolean;
       namespace?: string;
       css?: string;
       theme?: { accent?: string; background?: string };

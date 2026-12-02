@@ -19,8 +19,8 @@
  */
 
 import { documentAssets, documentFrameFit, framesAreCopies, markupComponents } from './mockup-document';
-import { clipsInPage, mergeAllowances, NO_ALLOWANCE } from './mockup-clip';
-import { frameFill, layoutIssues, readLayout, type LayoutIssue } from './mockup-layout';
+import { allowanceCovers, clipsInPage, mergeAllowances, NO_ALLOWANCE } from './mockup-clip';
+import { clippersThatCut, frameFill, layoutIssues, readLayout, type LayoutElement, type LayoutIssue } from './mockup-layout';
 import { visibleKey, type KeySpellingNote } from './key-spelling';
 
 /**
@@ -38,6 +38,17 @@ import { visibleKey, type KeySpellingNote } from './key-spelling';
 export interface MockupExpectations {
   /** The screen has no pictures at all, so their absence is not a defect here. */
   noImages?: boolean;
+  /**
+   * The screen's colours are the product's own, so a low-contrast pair is a design decision and not a
+   * copying mistake.
+   *
+   * A white label on `#ff7744` is 2.63:1 — below the 3:1 floor, and exactly what the app ships. The
+   * report has no way to tell that from a colour that was mistyped, and the caller's own rule is to copy
+   * the app's colours exactly, so the two rules deadlock: fidelity says keep the colour, the delivery
+   * gate says `clean` needs no warnings. This is the declaration that says which one wins, once, the same
+   * way `noImages` does for pictures.
+   */
+  contrastOk?: boolean;
 }
 
 export interface MockupFinding {
@@ -180,6 +191,8 @@ export interface MockupReportStats {
   /** Boxes the checker could measure, and boxes whose position it could not (see `documentFrameFit`). */
   measuredBoxes?: number;
   unmeasuredBoxes?: number;
+  /** The first few unmeasurable boxes, named, so the caller does not have to diff the page to find them. */
+  unmeasuredSamples?: { selector: string; missing: string[] }[];
   /**
    * Frames that actually carry markers, alongside `frames` (the frames the platform was sent).
    *
@@ -708,20 +721,33 @@ export function analyzeDocument(input: {
   // The one kind of loss nothing downstream can undo. Every other finding describes something a reader
   // can still see in the picture; this one describes copy that was thrown away before the picture was
   // drawn — a screen arrived with a 844px box hiding its overflow and 1507px of content, and 27 of its 42
-  // marked strings were simply gone. Whether anything actually spilled needs a layout engine; that a box
-  // *can* spill is right here in the declarations, which is why this is a warning to go and look.
-  if (assets.clipped > 0) {
+  // marked strings were simply gone.
+  //
+  // Counted from **boxes**, not from declarations. A fixed-height box with `overflow:hidden` is only a
+  // loss if something is actually outside it, and on a page that is absolutely positioned (the guide's
+  // own rule) that is a question with an exact answer. Two field reports were boxes that declared the
+  // clip and cut nothing; the warning now stays quiet for those. A page whose boxes cannot be measured
+  // keeps the old, textual count — there the question genuinely needs a layout engine, and the advice
+  // says so.
+  const exemptClipper = (element: LayoutElement): boolean =>
+    element.inlineStyle !== '' && allowanceCovers(allowance.clippers, element.inlineStyle);
+  const measuredClipping = pages.reduce((sum, elements) => sum + clippersThatCut(elements, exemptClipper), 0);
+  const anyMeasured = pages.some((elements) => elements.some((element) => element.frameBox !== null));
+  const clipped = anyMeasured ? measuredClipping : assets.clipped;
+  if (clipped > 0) {
     findings.push({
       code: 'CLIPPED_BOX',
       severity: 'warning',
-      count: assets.clipped,
-      title: `${assets.clipped} 处盒子设了固定高度 + overflow:hidden：排到它外面的内容，图上不存在`,
+      count: clipped,
+      title: `${clipped} 处盒子设了固定高度 + overflow:hidden：排到它外面的内容，图上不存在`,
       advice:
         '这一条比别的重要，因为它丢掉的东西**后面找不回来**——复刻出来的图就是唯一的产物，被裁掉的文案在渲染之前就没了。' +
         '典型的样子：容器写了 `height:844px` + `overflow:hidden`，内容却排到 1500px，于是下半屏的控件和文案全部消失，' +
-        '而右侧列表里照样列着它们，看图的人只会觉得「漏了很多文案」。静态检查看不出到底溢出没有（那要排版引擎），' +
-        '所以请自己跑 `localehub mockup --page` 生成预览、或者直接把 HTML 在浏览器里打开看一眼：' +
-        '**内容多高，盒子就多高**（`height` 跟着内容，或写实际内容高度），不要用 `overflow:hidden` 收口；' +
+        '而右侧列表里照样列着它们，看图的人只会觉得「漏了很多文案」。' +
+        '**判据是盒子**：这一页里有一个 `overflow:hidden` 的盒子，它某个子元素的盒子越过了它的边——所以这里数的是「真的挡在外面」，' +
+        '不是「写了就会裁」。只有全部盒子都量不到时（宽度写成百分比、或者整页流式排版）才按声明计，那要排版引擎，请自己跑 ' +
+        '`localehub mockup --page` 生成预览、或把 HTML 在浏览器里打开看一眼。' +
+        '改法不变：**内容多高，盒子就多高**（`height` 跟着内容，或写实际内容高度），不要用 `overflow:hidden` 收口；' +
         '确实需要滚动的一屏，把下面的内容作为另一帧传。',
     });
   }
@@ -742,7 +768,9 @@ export function analyzeDocument(input: {
     : null;
 
   const contrast = layout.find((issue) => issue.code === 'LOW_CONTRAST');
-  if (contrast) {
+  // Declared as the product's own colours (see `MockupExpectations.contrastOk`): nothing to report,
+  // and nothing to silence for the rest of the page — the declaration is about this screen.
+  if (contrast && !input.expectations?.contrastOk) {
     findings.push({
       code: 'LOW_CONTRAST',
       severity: 'warning',
@@ -752,7 +780,9 @@ export function analyzeDocument(input: {
         '文字颜色（没写就是浏览器默认的黑）与最近一层背景色（没写就是画布的白色）的对比度低于 3:1，' +
         '这一处在复刻图上读不出来（白字白底是 1:1）。最常见的来源是工程里它压在一张图上，而那张图没跟着上来' +
         '（见 `NO_PICTURES` / `ASSETS_NOT_INLINED`）——把素材内联成 `data:` URI，或把 `color` 改成工程里的真实取值，' +
-        '再传一次。压在图上、图也在的位置不算对比度：平台看不出图里是什么颜色，不猜。',
+        '再传一次。压在图上、图也在的位置不算对比度：平台看不出图里是什么颜色，不猜。' +
+        '如果颜色与工程**完全一致**、这对比度就是产品本来的设计（例如品牌橙底上的白字），' +
+        '那就不是复刻缺陷——上传时传 `expect_no_contrast: true` 声明一次，这条不再出现，`clean` 也不会被它挡住。',
       keys: contrast.samples.slice(0, 3),
     });
   }
@@ -880,7 +910,7 @@ export function analyzeDocument(input: {
       shapes: assets.shapes,
       positioned: assets.positioned,
       flow: assets.flow,
-      clipped: assets.clipped,
+      clipped,
       ...(fit && input.frame
         ? {
             frameWidth: input.frame.width,
@@ -889,6 +919,7 @@ export function analyzeDocument(input: {
             frameRatio: fit.ratio,
             measuredBoxes: fit.measured,
             unmeasuredBoxes: fit.unmeasured,
+            unmeasuredSamples: fit.unmeasuredSamples,
             filled,
           }
         : {}),

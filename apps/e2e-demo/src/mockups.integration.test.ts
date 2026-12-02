@@ -629,6 +629,52 @@ describe('screen mockups', () => {
     expect(report.clean).toBe(true);
   }, 60_000);
 
+  it('lists uploaded screens and reads one back over MCP, markup only on request', async () => {
+    // The field report: a screen's report existed only in the upload's return value, so checking what
+    // the platform holds meant re-uploading over it — an irreversible replace.
+    const listed = await client!.callTool({
+      name: 'list_screen_mockups',
+      arguments: { project_id: projectId },
+    });
+    expect(listed.isError, JSON.stringify(listed.content)).toBeFalsy();
+    const screens = payload<{ name: string; kind: string; markerCount: number; findings: string[] }[]>(listed);
+    const replica = screens.find((row) => row.name === 'checkout-replica');
+    expect(replica?.kind).toBe('document');
+    expect(replica?.markerCount).toBe(2);
+    expect(replica?.findings).toContain('SCRIPTS_NOT_RUN');
+
+    const read = await client!.callTool({
+      name: 'get_screen_mockup',
+      arguments: { project_id: projectId, name: 'checkout-replica' },
+    });
+    expect(read.isError, JSON.stringify(read.content)).toBeFalsy();
+    const one = payload<{
+      mockup: { kind: string; contentHash: string; frames: string[] };
+      report: { clean: boolean; findings: { code: string }[] };
+      markers: { key: string; source: string | null }[];
+      document?: unknown;
+    }>(read);
+    expect(one.mockup.kind).toBe('document');
+    expect(one.mockup.frames).toEqual(['默认']);
+    expect(one.report.clean).toBe(true);
+    expect(one.report.findings.map((finding) => finding.code)).toContain('SCRIPTS_NOT_RUN');
+    expect(one.markers.map((marker) => marker.key).sort()).toEqual(['checkout.pay', 'checkout.title']);
+    expect(one.markers.find((marker) => marker.key === 'checkout.title')?.source).toBe('Checkout');
+    // Not returned unless asked for: the page is megabytes of inlined assets.
+    expect(one.document).toBeUndefined();
+
+    const withPage = await client!.callTool({
+      name: 'get_screen_mockup',
+      arguments: { project_id: projectId, name: 'checkout-replica', include_document: true },
+    });
+    expect(withPage.isError, JSON.stringify(withPage.content)).toBeFalsy();
+    const stored = payload<{ document?: { frames: { title: string; html: string }[] } }>(withPage);
+    expect(stored.document?.frames[0]?.title).toBe('默认');
+    // The stored copy is the caller's page, byte for byte (the checksum hashes this same serialization).
+    expect(stored.document?.frames[0]?.html).toContain('window.tracked');
+    expect(stored.document?.frames[0]?.html).toContain('data:image/svg+xml;base64,');
+  }, 60_000);
+
   it('reads a stored page back through today’s rules, not the ones it was uploaded under', async () => {
     // A screen went up as a wireframe — grey bars for text, hand-drawn paths for its pictures — and the
     // platform blessed it: "clean: true", nothing to say. Not because the page was good, but because the

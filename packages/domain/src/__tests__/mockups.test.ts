@@ -300,6 +300,17 @@ describe('the frame a replica is drawn in', () => {
     ).toThrow(/1280×800/);
   });
 
+  it('tolerates the pixel or two a 2× export rounds over the frame', () => {
+    // A full-bleed image built from a 2× export lands at 845.5 for an 844-tall screen now and then, and
+    // refusing that left the caller no move but editing the asset. Two pixels is rounding; the dp/px
+    // mix-up this check exists for is off by hundreds.
+    const rounded = page(box(0, 0, 390, 845.5));
+    expect(resolveMockupInput({ document: rounded, platform: 'ios' }).height).toBe(844);
+
+    // More than that is a layout number, not a rounding one.
+    expect(() => resolveMockupInput({ document: page(box(0, 0, 390, 846.5)), platform: 'ios' })).toThrow(/390×844/);
+  });
+
   it('does not follow a declared canvas that is twice the frame', () => {
     // The dp/px mix-up, and the reason the tolerance exists: believing this page would render a
     // 412-wide screen at 824.

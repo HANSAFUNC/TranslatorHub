@@ -79,6 +79,12 @@ export const REMOTE_MCP_TOOLS = [
   'mark_applied',
   'validate_release',
   'upload_screen_mockup',
+  // Reading screens back. The report and the markers used to exist only in the upload's response —
+  // checking what is on the platform meant uploading the same page again, which replaces it. These two
+  // are the read half: the list (what screens exist, what each one flagged) and one screen with its
+  // resolved markers.
+  'list_screen_mockups',
+  'get_screen_mockup',
   // The other half of "没有遗漏文案": a screen says which keys it shows, and this says which keys no
   // screen shows. Together they are the only reconciliation the platform can actually perform, and
   // without it nobody notices a whole screen that was never uploaded.
@@ -229,6 +235,21 @@ export const remoteToolSchemas = {
     platform: platformSchema.optional(),
     limit: z.number().int().positive().max(200).default(50),
     cursor: z.string().optional(),
+  }),
+  list_screen_mockups: z.object({
+    project_id: z.string(),
+    platform: platformSchema.optional().describe('只看这个端'),
+    limit: z.number().int().positive().max(200).default(50).describe('最多返回多少屏（默认 50）'),
+  }),
+  get_screen_mockup: z.object({
+    project_id: z.string(),
+    name: z.string().max(200).optional().describe('屏幕名（同端同名唯一）；与 mockup_id 二选一'),
+    mockup_id: z.string().uuid().optional().describe('屏幕 id（list_screen_mockups 可取）；与 name 二选一'),
+    locale: localeTagSchema.optional().describe('标记译文要取哪个语言；省略表示只取原文'),
+    include_document: z
+      .boolean()
+      .default(false)
+      .describe('连同平台存下来的页面一起返回（frames[].html）；要逐字节核对或离线复查时再打开，通常不需要'),
   }),
   get_screen_coverage: z.object({
     project_id: z.string(),
@@ -560,6 +581,13 @@ export const remoteToolSchemas = {
           'x 是左边缘占宽的比例，y 是上边缘占高的比例，width/height 可选（省略就画一个点）。' +
           'markers[].text 填图里显示的文字，编辑器可以据此提示「UI 页面与平台原文不一致」。' +
           '**传 ui 时不要传 markers**——平台会自己算，传了也不采用。',
+      ),
+    expect_no_contrast: z
+      .boolean()
+      .optional()
+      .describe(
+        '这一屏的颜色就是产品的设计取值：LOW_CONTRAST 不再报，`clean` 也不会被它挡住。只在这页的 color/background ' +
+          '与工程完全一致时用——那说明对比度低是设计本身，不是复刻缺陷',
       ),
     expect_no_images: z
       .boolean()

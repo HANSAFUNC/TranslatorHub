@@ -147,6 +147,10 @@ export interface LayoutElement {
   color: string | null;
   /** The colour it states for its own background. */
   background: string | null;
+  /** That colour's alpha: below 1 the layer is see-through and what is behind it counts. */
+  backgroundAlpha: number;
+  /** The raw `style` attribute, for the checks that match a declaration block by its text. */
+  inlineStyle: string;
   /** True when it paints something a colour cannot be read from: an image, a gradient, a shape. */
   backgroundPicture: boolean;
   /**
@@ -244,6 +248,17 @@ export function declarations(body: string): Map<string, string> {
 const PX = /^-?\d+(?:\.\d+)?px$/;
 
 /**
+ * `0` with no unit, which CSS allows for a length and real pages write constantly.
+ *
+ * It used to be rejected — `left:0;top:0` read as "this box states no position" — so every container
+ * written that way vanished from the measurement: its background never counted as what was behind the
+ * text (white on white came back 1:1), the frame measured as almost empty (`FRAME_UNDERFILLED` on a
+ * full screen), and `measuredBoxes` sat below `positioned` with nothing to explain the difference.
+ * A field report traced four separate findings to this one line.
+ */
+const ZERO = /^-?0+(?:\.0+)?$/;
+
+/**
  * Tags whose `width`/`height` **attributes** a browser honours, as presentational hints.
  *
  * `<img src="data:…" width="358" height="138">` is how a cut-out arrives — the numbers in the
@@ -274,7 +289,9 @@ const DIMENSION_ATTRIBUTE_TAGS = new Set([
 
 /** A px length as a number, or null when the value is absent or not one this reader can read. */
 function pxOrNull(value: string | undefined): number | null {
-  if (value === undefined || !PX.test(value)) return null;
+  if (value === undefined) return null;
+  if (ZERO.test(value)) return 0;
+  if (!PX.test(value)) return null;
   return Number.parseFloat(value);
 }
 
@@ -310,43 +327,68 @@ function boxOf(style: Map<string, string>, attributes: Record<string, string>, t
 
 /** `#rrggbb` (or `#rgb`) for a colour the page names, or null when it is not one the platform reads. */
 export function parseColour(value: string | null): string | null {
+  const parsed = parseColourLayer(value);
+  return parsed ? parsed.hex : null;
+}
+
+/**
+ * A stated colour with the alpha that goes with it.
+ *
+ * `rgba(0,0,0,0.5)` used to be read as `#000000` — the alpha was dropped as soon as it was not zero.
+ * That is the wrong colour by a wide margin once something sits behind it: the report called a
+ * dark-grey-on-white panel 1.32:1 when the panel is half-transparent black over white and the text
+ * reads at 3.7:1. Kept apart from `parseColour` so the callers that only want the hex still get one,
+ * and the one that needs to composite (the contrast check) can see through it.
+ */
+export function parseColourLayer(value: string | null): { hex: string; alpha: number } | null {
   if (!value) return null;
   const text = value.trim().toLowerCase();
   if (text === 'transparent' || text === 'currentcolor' || text === 'inherit' || text === 'unset') return null;
   const named = NAMED_COLOURS[text];
-  if (named) return named;
+  if (named) return { hex: named, alpha: 1 };
   const hex = /^#([0-9a-f]{3,8})$/.exec(text);
   if (hex) {
     const digits = hex[1]!;
-    if (digits.length === 3) return `#${digits[0]}${digits[0]}${digits[1]}${digits[1]}${digits[2]}${digits[2]}`;
-    if (digits.length === 6) return `#${digits}`;
+    const alpha = (pair: string): number => Number.parseInt(pair, 16) / 255;
+    if (digits.length === 3) return { hex: `#${digits[0]}${digits[0]}${digits[1]}${digits[1]}${digits[2]}${digits[2]}`, alpha: 1 };
+    if (digits.length === 6) return { hex: `#${digits}`, alpha: 1 };
     if (digits.length === 4) {
-      if (digits[3] === '0') return null;
-      return `#${digits[0]}${digits[0]}${digits[1]}${digits[1]}${digits[2]}${digits[2]}`;
+      const amount = alpha(`${digits[3]}${digits[3]}`);
+      if (amount === 0) return null;
+      return { hex: `#${digits[0]}${digits[0]}${digits[1]}${digits[1]}${digits[2]}${digits[2]}`, alpha: amount };
     }
     if (digits.length === 8) {
-      if (digits.slice(6) === '00') return null;
-      return `#${digits.slice(0, 6)}`;
+      const amount = alpha(digits.slice(6));
+      if (amount === 0) return null;
+      return { hex: `#${digits.slice(0, 6)}`, alpha: amount };
     }
     return null;
   }
   const rgb = /^rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)(?:[\s,/]+([\d.]+%?))?\s*\)$/.exec(text);
   if (rgb) {
-    const alpha = rgb[4];
-    if (alpha !== undefined) {
-      const amount = alpha.endsWith('%') ? Number.parseFloat(alpha) / 100 : Number.parseFloat(alpha);
-      if (amount === 0) return null;
-    }
-    const channel = (raw: string): string => {
+    const raw = rgb[4];
+    const amount = raw === undefined ? 1 : raw.endsWith('%') ? Number.parseFloat(raw) / 100 : Number.parseFloat(raw);
+    if (!(amount > 0)) return null;
+    const channel = (value: string): string => {
       // `rgb(100%, 100%, 100%)` is white: the percentage form is what several design tools export.
-      const amount = raw.endsWith('%') ? (Number.parseFloat(raw) / 100) * 255 : Number.parseFloat(raw);
-      return Math.max(0, Math.min(255, Math.round(amount)))
+      const scaled = value.endsWith('%') ? (Number.parseFloat(value) / 100) * 255 : Number.parseFloat(value);
+      return Math.max(0, Math.min(255, Math.round(scaled)))
         .toString(16)
         .padStart(2, '0');
     };
-    return `#${channel(rgb[1]!)}${channel(rgb[2]!)}${channel(rgb[3]!)}`;
+    return { hex: `#${channel(rgb[1]!)}${channel(rgb[2]!)}${channel(rgb[3]!)}`, alpha: Math.min(1, amount) };
   }
   return null;
+}
+
+/** Source-over in sRGB, which is what a browser does for a translucent background on a plain surface. */
+function blendOver(top: { hex: string; alpha: number }, below: string): string {
+  if (top.alpha >= 1) return top.hex;
+  const channels = (colour: string): number[] => [1, 3, 5].map((at) => Number.parseInt(colour.slice(at, at + 2), 16));
+  const upper = channels(top.hex);
+  const lower = channels(below);
+  const mixed = upper.map((value, index) => Math.round(value * top.alpha + lower[index]! * (1 - top.alpha)));
+  return `#${mixed.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** WCAG relative luminance, for the contrast ratio. */
@@ -694,6 +736,8 @@ export function readLayout(html: string): LayoutElement[] {
       textAlign: 'left',
       color: null,
       background: null,
+      backgroundAlpha: 1,
+      inlineStyle: attributes.style ?? '',
       backgroundPicture: false,
       hidden: false,
       zIndex: false,
@@ -798,6 +842,7 @@ function frameOrigin(
  */
 function offsetOr(value: string | undefined): number | null {
   if (value === undefined) return 0;
+  if (ZERO.test(value)) return 0;
   return PX.test(value) ? Number.parseFloat(value) : null;
 }
 
@@ -808,9 +853,11 @@ function applyStyle(element: LayoutElement, style: Map<string, string>): void {
   element.style = style;
   element.box = boxOf(style, element.attributes, element.tag);
   element.color = parseColour(style.get('color') ?? null);
-  element.background = parseColour(style.get('background-color') ?? null);
+  const stated = parseColourLayer(style.get('background-color') ?? null);
   const shorthand = style.get('background') ?? '';
-  if (!element.background) element.background = parseColour(colourOfShorthand(shorthand));
+  const fromShorthandStated = stated ?? parseColourLayer(colourOfShorthand(shorthand));
+  element.background = fromShorthandStated?.hex ?? null;
+  element.backgroundAlpha = fromShorthandStated?.alpha ?? 1;
   element.backgroundPicture = /url\(|gradient\(/.test(style.get('background-image') ?? '') || /url\(|gradient\(/.test(shorthand);
   const overflow = `${style.get('overflow') ?? ''} ${style.get('overflow-x') ?? ''} ${style.get('overflow-y') ?? ''}`;
   element.clips = /\b(?:hidden|clip)\b/.test(overflow);
@@ -883,16 +930,33 @@ function layerBehind(
   box: LayoutBox,
   elements: readonly LayoutElement[],
 ): { kind: 'colour'; value: string } | { kind: 'picture' } | { kind: 'canvas' } {
+  // Translucent layers are see-through: `rgba(0,0,0,.5)` over white is a grey panel, not a black one,
+  // and the contrast has to be measured against what the eye sees. Each such layer is remembered and
+  // composited onto the first opaque one behind it (or onto the white canvas) — and if a picture is
+  // what lies behind them, the result is still a colour nobody can read, so it stays "picture".
+  const translucent: { hex: string; alpha: number }[] = [];
+  let sawLayer = false;
   for (let at = element.index; at >= 0; at -= 1) {
     const other = elements[at]!;
     if (other.hidden || !other.frameBox) continue;
     if (!other.background && !other.backgroundPicture && !PICTURE_TAGS.has(other.tag)) continue;
     if (!covers(other.frameBox, box)) continue;
+    sawLayer = true;
     // A picture is a colour the platform cannot read: guessing one would be a finding about the checker.
     if (other.backgroundPicture || PICTURE_TAGS.has(other.tag)) return { kind: 'picture' };
-    return { kind: 'colour', value: other.background! };
+    if (other.backgroundAlpha < 1) {
+      translucent.push({ hex: other.background!, alpha: other.backgroundAlpha });
+      continue;
+    }
+    let colour = other.background!;
+    for (let index = translucent.length - 1; index >= 0; index -= 1) colour = blendOver(translucent[index]!, colour);
+    return { kind: 'colour', value: colour };
   }
-  return { kind: 'canvas' };
+  if (!sawLayer) return { kind: 'canvas' };
+  // Everything behind was translucent: the canvas is white, so that is what they sit on.
+  let colour = '#ffffff';
+  for (let index = translucent.length - 1; index >= 0; index -= 1) colour = blendOver(translucent[index]!, colour);
+  return { kind: 'colour', value: colour };
 }
 
 /**
@@ -1026,6 +1090,22 @@ function overlapIssues(
       rect: textRect(element, element.frameBox!),
       layer: frame ? layerOf(element, elements, frame) : null,
     }));
+  // Opaque layers that can hide the words beneath them: a modal sheet, a full-bleed picture, a card
+  // painted over the page. A field report had a pop-up covering the page behind it and the platform
+  // still reporting the overlap of the two texts underneath — the reader sees the pop-up, not them.
+  const opaqueLayers = elements.filter(
+    (element) =>
+      element.frameBox &&
+      !element.hidden &&
+      !element.zIndex &&
+      (element.backgroundPicture ||
+        PICTURE_TAGS.has(element.tag) ||
+        (element.background !== null && element.backgroundAlpha >= 1)),
+  );
+  // The suppression is one more pass per pair. A page dense enough for that pass to matter is already
+  // outside what a screen-sized page looks like, and the verdict falls back to the plain box check
+  // rather than spending the upload's transaction on it.
+  const checkCover = boxes.length <= 300 && opaqueLayers.length <= 100;
   // Every pair is counted, but only the three worst are kept: a page of 12000 boxes has hundreds of
   // thousands of overlapping pairs, and the record for each one is a string nobody will ever read.
   // The whole page is one caller's upload, and the count is what the finding is about.
@@ -1045,6 +1125,26 @@ function overlapIssues(
       if (width < 4 || height < 4) continue;
       const share = (width * height) / Math.min(first.width * first.height, second.width * second.height);
       if (share < 0.25) continue;
+      if (checkCover) {
+        const overlap = {
+          left: Math.max(first.left, second.left),
+          top: Math.max(first.top, second.top),
+          width,
+          height,
+        };
+        // Painted after the earlier text and not its own background: whatever sits here covers the
+        // earlier words. It does not have to be after *both* — a template thumbnail between a poster
+        // and the lock label drawn on top of the thumbnail hides the poster, and the label is not an
+        // overlap with something the reader cannot see. An ancestor of the earlier text paints its
+        // background before its children and cannot hide them.
+        const hiddenBehind = opaqueLayers.some(
+          (cover) =>
+            cover.index > a.element.index &&
+            covers(cover.frameBox!, overlap) &&
+            !isAncestor(cover, a.element, elements),
+        );
+        if (hiddenBehind) continue;
+      }
       count += 1;
       if (best.length < 3 || share > best[best.length - 1]!.share) {
         best.push({ label: `${name(a.element.text, a.element)} 压在 ${name(b.element.text, b.element)} 上`, share });
@@ -1123,6 +1223,51 @@ function unkeyedCopyIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
   }
   if (!found.length) return [];
   return [{ code: 'TEXT_WITHOUT_KEY', count: found.length, samples: samples.slice(0, 3) }];
+}
+
+/**
+ * How many boxes that say `overflow:hidden` actually have something sticking out of them.
+ *
+ * The warning used to count *declarations*: any fixed-height box with `overflow:hidden` was reported,
+ * whether or not anything was outside it — and two field reports said so («内容一点没被裁，也会被判警告»,
+ * «绝对定位子节点不参与父盒高度……必报»). Every page this platform accepts is absolutely positioned, so
+ * where a descendant sits is known exactly: a box only clips when a descendant's box goes past one of
+ * its edges. An element with no measurable box (a percentage width, or flow layout) is not counted —
+ * `FLOW_LAYOUT` and the unmeasured-box report are the ones that speak for those.
+ */
+export function clippersThatCut(
+  elements: readonly LayoutElement[],
+  exempt: (clipper: LayoutElement) => boolean = () => false,
+): number {
+  let count = 0;
+  for (const clipper of elements) {
+    if (!clipper.clips || !clipper.frameBox || clipper.hidden) continue;
+    // A clip the app itself makes, declared by the caller and verified by the clip analysis: that box
+    // is *meant* to cut, and warning about it was the whole reason the mark exists.
+    if (exempt(clipper)) continue;
+    const outer = clipper.frameBox;
+    const cuts = elements.some((element) => {
+      if (element.index === clipper.index || element.hidden || !element.frameBox) return false;
+      // Inside the clipper's subtree: walk the parent chain rather than trusting document order.
+      let parent = element.parent;
+      let inside = false;
+      while (parent !== null) {
+        if (parent === clipper.index) { inside = true; break; }
+        parent = elements[parent]?.parent ?? null;
+      }
+      if (!inside) return false;
+      const inner = element.frameBox;
+      const slop = 1;
+      return (
+        inner.left + inner.width > outer.left + outer.width + slop ||
+        inner.top + inner.height > outer.top + outer.height + slop ||
+        inner.left < outer.left - slop ||
+        inner.top < outer.top - slop
+      );
+    });
+    if (cuts) count += 1;
+  }
+  return count;
 }
 
 /**

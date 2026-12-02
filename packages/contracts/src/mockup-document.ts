@@ -430,6 +430,11 @@ export interface DocumentFrameFit {
    * calling it an overflow because the numbers are missing would be a finding about the checker.
    */
   unmeasured: number;
+  /**
+   * The first few of those boxes, named: a count alone leaves the caller diffing every element to find
+   * the one the platform could not read. `missing` lists which of left/top/width/height was not a px number.
+   */
+  unmeasuredSamples: { selector: string; missing: string[] }[];
   /** Furthest right / bottom edge among the measured boxes, in CSS px. */
   maxRight: number;
   maxBottom: number;
@@ -454,10 +459,20 @@ const DECLARED_CANVAS = /(?:screen|frame|canvas|page|artboard)/i;
 const ROOT_SELECTOR = /^(?:html|body|:root)$/i;
 
 /** px numbers out of one declaration block, keyed by property. */
+/**
+ * The four numbers a declaration block states, in px.
+ *
+ * A unitless `0` counts: CSS allows it for any length and real pages write `left:0;top:0` constantly.
+ * It used to be skipped — the box then read as "no position stated", fell into `unmeasured`, and every
+ * consequence of an unmeasured box followed (a background nobody could see, a frame measured as empty).
+ * Any other unitless number is still not px, and a percentage is not a size this reader can use.
+ */
 function declarationNumbers(block: string): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const match of block.matchAll(/(left|top|width|height)\s*:\s*(-?\d+(?:\.\d+)?)px/gi)) {
-    out[match[1]!.toLowerCase()] = Number(match[2]);
+  for (const match of block.matchAll(/(left|top|width|height)\s*:\s*(-?\d+(?:\.\d+)?)(px)?(?=[\s;}!]|$)/gi)) {
+    const value = Number(match[2]);
+    if (match[3] === undefined && value !== 0) continue;
+    out[match[1]!.toLowerCase()] = value;
   }
   return out;
 }
@@ -482,6 +497,9 @@ function declarationNumbers(block: string): Record<string, number> {
  * the same regex-level view `documentAssets` takes, with the same ceiling: what actually spills needs a
  * layout engine, and this is the number that says to go and look.
  */
+/** How far past the frame a box may sit before it counts: rounding from 2× assets, not a layout error. */
+export const FRAME_SLOP_PX = 2;
+
 export function documentFrameFit(
   document: { frames: readonly { html: string }[] },
   frame: { width: number; height: number },
@@ -490,6 +508,7 @@ export function documentFrameFit(
   const fit: DocumentFrameFit = {
     measured: 0,
     unmeasured: 0,
+    unmeasuredSamples: [],
     maxRight: 0,
     maxBottom: 0,
     pastRight: 0,
@@ -538,6 +557,10 @@ export function documentFrameFit(
         numbers.left !== undefined && numbers.top !== undefined && numbers.width !== undefined && numbers.height !== undefined;
       if (!complete) {
         fit.unmeasured += 1;
+        if (fit.unmeasuredSamples.length < 5) {
+          const missing = (['left', 'top', 'width', 'height'] as const).filter((key) => numbers[key] === undefined);
+          fit.unmeasuredSamples.push({ selector: block.selector || '(内联 style)', missing: [...missing] });
+        }
         continue;
       }
       fit.measured += 1;
@@ -545,8 +568,12 @@ export function documentFrameFit(
       const bottom = numbers.top! + numbers.height!;
       fit.maxRight = Math.max(fit.maxRight, right);
       fit.maxBottom = Math.max(fit.maxBottom, bottom);
-      if (right > frame.width + 0.5) fit.pastRight += 1;
-      if (bottom > frame.height + 0.5) fit.pastBottom += 1;
+      // Two pixels of slack, not a fraction of one: a page built from a 2× export routinely lands a
+      // pixel or two over the frame through rounding alone — a full-bleed image at 390×845.5 for a
+      // 390×844 screen — and refusing that leaves the caller no move except editing the asset, which
+      // is what the field report said. A page laid out for a different canvas is off by hundreds.
+      if (right > frame.width + FRAME_SLOP_PX) fit.pastRight += 1;
+      if (bottom > frame.height + FRAME_SLOP_PX) fit.pastBottom += 1;
     }
 
     // A rule that names the screen — or the root — and states both dimensions is the page telling us

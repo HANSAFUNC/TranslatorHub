@@ -77,6 +77,34 @@ describe('what the report notices', () => {
     expect(report.stats.frames).toBe(3);
   });
 
+  it('warns about a clipping box only when something is actually outside it', () => {
+    // Two field reports: `overflow:hidden` + a fixed height was warned about whether or not anything
+    // was outside the box — and on an absolutely positioned page (the guide's own rule) that is a
+    // question with an exact answer, so it is now answered instead of guessed.
+    const page = (child: string) =>
+      '<html><body>' +
+      '<div style="position:absolute;left:0px;top:0px;width:390px;height:300px;overflow:hidden;background:#ffffff">' +
+      child +
+      '</div></body></html>';
+    const fits = analyzeDocument({
+      document: { frames: [{ title: '默认', html: page('<span data-key="a" style="position:absolute;left:10px;top:10px;width:100px;height:20px;color:#333333">在框内</span>') }] },
+      markers: [{ key: 'a', text: '在框内', component: 'card' }],
+      legend: [{ name: 'card' }],
+      frame: { width: 390, height: 844 },
+    });
+    expect(fits.findings.map((finding) => finding.code)).not.toContain('CLIPPED_BOX');
+    expect(fits.stats.clipped).toBe(0);
+
+    const spills = analyzeDocument({
+      document: { frames: [{ title: '默认', html: page('<span data-key="a" style="position:absolute;left:10px;top:400px;width:100px;height:20px;color:#333333">在框外</span>') }] },
+      markers: [{ key: 'a', text: '在框外', component: 'card' }],
+      legend: [{ name: 'card' }],
+      frame: { width: 390, height: 844 },
+    });
+    expect(spills.findings.map((finding) => finding.code)).toContain('CLIPPED_BOX');
+    expect(spills.stats.clipped).toBe(1);
+  });
+
   it('does not confuse three states that differ for copies', () => {
     const markers = [
       { key: 'home.title', frame: '默认', text: '我的', namespace: '' },
@@ -528,6 +556,19 @@ describe('the frame a page is drawn for', () => {
     expect(report.findings.map((entry) => entry.code)).not.toContain('FRAME_OVERFLOW');
     expect(report.stats.measuredBoxes).toBe(0);
     expect(report.stats.unmeasuredBoxes).toBe(1);
+  });
+
+  it('names the boxes it could not measure, and which number was missing', () => {
+    // The field report: a box with no width (or a percentage) is silently skipped, and the count alone
+    // left the caller diffing every element to find it.
+    const report = analyzeDocument(
+      pageWith(
+        '<div class="header" style="position:absolute;top:0;left:0;height:44px">日签</div>' +
+          box(16, 100, 380, 44),
+      ),
+    );
+    expect(report.stats.unmeasuredBoxes).toBe(1);
+    expect(report.stats.unmeasuredSamples).toEqual([{ selector: '.header', missing: ['width'] }]);
   });
 
   it('says nothing at all when the caller had no frame to measure against', () => {

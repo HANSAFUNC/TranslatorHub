@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { ErrorCode, LocaleHubError, Role, type PlatformName, defaultViewport } from '@localehub/contracts';
+import { ErrorCode, LocaleHubError, Role, type PlatformName } from '@localehub/contracts';
 import { assertRole, type ActorContext } from '@localehub/permissions';
-import { analyzeDocument, analyzeSketch, type MockupDocument, type MockupReport } from '@localehub/contracts';
-import { listScreenMockups, resolveMockupInput, resolveScreenMarkers, spellingNearMisses, upsertScreenMockup } from '@localehub/domain';
+import { type MockupDocument, type MockupReport } from '@localehub/contracts';
+import { listScreenMockups, recomputeScreenReport, resolveMockupInput, resolveScreenMarkers, upsertScreenMockup } from '@localehub/domain';
 import { PrismaService } from '../../common/prisma.service';
 import { AuditService } from '../../common/audit.service';
 import type { MockupUploadBody } from './mockups.controller';
@@ -194,6 +194,13 @@ export class MockupsService {
    *
    * Reads the stored bytes, which is exactly why new uploads compute it once and keep it.
    */
+  /**
+   * The report for a stored screen, read the way the platform reads it now.
+   *
+   * One implementation, in `@localehub/domain`: the MCP's `get_screen_mockup` reads a screen back too,
+   * and a read that answers differently depending on which door the caller came through is a difference
+   * nobody discovers until it matters.
+   */
   private async analyzeStored(
     actor: ActorContext,
     projectId: string,
@@ -202,56 +209,9 @@ export class MockupsService {
     legend: { name: string }[],
     kind: 'image' | 'document',
   ): Promise<MockupReport> {
-    const reportMarkers = markers.map((marker) => ({
-      key: marker.key,
-      namespace: marker.namespace,
-      frame: marker.frame,
-      component: marker.component,
-      text: marker.text,
-      missing: marker.platform === null,
-    }));
-    // One transaction for both reads, not two: a page is re-read on every look, and the second one is
-    // only ever needed when a marker points at nothing (a project whose keys all matched asks no
-    // question at all).
-    const missing = reportMarkers.filter((marker) => marker.missing);
-    const { row, nearMisses } = await this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => ({
-      row: await tx.screenMockup.findFirst({
-        where: { id: mockupId, projectId },
-        select: { image: true, document: true, expectations: true, width: true, height: true, platform: true },
-      }),
-      // A page is re-read on every look, so the spelling of a key that is not there has to be re-answered
-      // here too: an upload that said "platform holds this key with `\`+`n`" and a read that said only
-      // "missing" would be the same screen telling two stories, and the second one is the one a person
-      // sees in the editor.
-      nearMisses: await spellingNearMisses(tx, projectId, missing),
-    }));
-    if (!row) throw new LocaleHubError(ErrorCode.NOT_FOUND, `Mockup ${mockupId} not found`, 404);
-    // The declaration travels with the row, so a page re-read months later is still read under the claim
-    // its caller made — otherwise the finding it suppressed would come back on the next look.
-    const expectations = (row.expectations ?? undefined) as { noImages?: boolean } | undefined;
-    if (kind === 'document') {
-      return analyzeDocument({
-        document: row.document as unknown as MockupDocument,
-        markers: reportMarkers,
-        legend,
-        // The frame this page is rendered into. It is read from the row rather than assumed, so a page
-        // stored when the platform's viewport was a different size is judged against the frame it is
-        // actually shown in.
-        frame:
-          row.width && row.height
-            ? { width: row.width, height: row.height }
-            : defaultViewport(row.platform ?? undefined),
-        ...(expectations ? { expectations } : {}),
-        nearMisses,
-      });
-    }
-    return analyzeSketch({
-      svg: Buffer.from(row.image ?? new Uint8Array()).toString('utf8'),
-      markers: reportMarkers,
-      legend,
-      ...(expectations ? { expectations } : {}),
-      nearMisses,
-    });
+    return this.prisma.tenant.withOrganization(actor.organizationId, (tx) =>
+      recomputeScreenReport(tx, { projectId, mockupId, markers, legend, kind }),
+    );
   }
 
   /**
@@ -382,7 +342,9 @@ export class MockupsService {
         height,
         markers,
         legend,
-        ...(body.expect_no_images ? { expectations: { noImages: true } } : {}),
+        ...(body.expect_no_images || body.expect_no_contrast
+          ? { expectations: { ...(body.expect_no_images ? { noImages: true } : {}), ...(body.expect_no_contrast ? { contrastOk: true } : {}) } }
+          : {}),
         replace: body.replace ?? true,
       }),
     );
