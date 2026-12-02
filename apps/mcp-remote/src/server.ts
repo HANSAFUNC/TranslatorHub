@@ -520,7 +520,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
 
   define(
     'search_translation_keys',
-    '检索翻译 Key：按关键词/语言/状态/端过滤，返回条目 id 与当前值（分页，用 cursor 续取）',
+    '检索翻译 Key：关键词匹配 key 名、原文与当前译文，可按语言/状态/端过滤，返回条目 id 与当前值（分页，用 cursor 续取）',
     async (input: {
       project_id: string;
       query?: string;
@@ -540,8 +540,21 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
             key: {
               archivedAt: null,
               ...(input.platform ? { platform: input.platform as never } : {}),
-              ...(input.query ? { key: { contains: input.query, mode: 'insensitive' } } : {}),
             },
+            // A keyword is a keyword: the caller may hold the key name, the source string, or the
+            // translation. Matching only the key name made "which key is 返回?" a dead end unless the
+            // caller already knew the name (field report) — and the guide's own example searched by a
+            // value. `sourceVersions` matches any version on purpose: a key whose source was recently
+            // reworded is still the key someone is looking for.
+            ...(input.query
+              ? {
+                  OR: [
+                    { key: { key: { contains: input.query, mode: 'insensitive' } } },
+                    { key: { sourceVersions: { some: { value: { contains: input.query, mode: 'insensitive' } } } } },
+                    { value: { contains: input.query, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
           },
           include: { key: { include: { namespace: true, sourceVersions: { orderBy: { version: 'desc' }, take: 1 } } } },
           take: Math.min(input.limit ?? 50, 200),

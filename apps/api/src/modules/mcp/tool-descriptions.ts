@@ -4,7 +4,7 @@ export const REMOTE_TOOL_DESCRIPTIONS: Record<string, string> = {
   list_projects: '列出当前 token 可访问的项目',
   get_project: '读取项目详情',
   list_project_locales: '读取项目语言列表',
-  search_translation_keys: '检索翻译 Key',
+  search_translation_keys: '检索翻译 Key（按 key 名、原文或译文匹配）',
   get_translation_entry: '读取单条翻译条目',
   get_glossary: '读取术语库（解析后：项目覆盖组织级、被关掉的不出现）',
   upsert_glossary_terms: '提出术语（只能落成草稿，定稿由人决定）',

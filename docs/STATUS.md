@@ -3557,6 +3557,35 @@ CLIPPED_BOX 复算后消失。
 `localehub mockup capture`（像素与 bounds 同一时刻量出）；(b) 给 CLI 加 Android 布局 XML → HTML 的确定性生成器
 （读 layout XML + dimens/colors/drawables，按 View 落绝对坐标），工程量较大，单独立项。
 
+### 1.101 四条新反馈：按值搜 key、低对比按处放行、被清掉的 236 屏
+
+这一轮反馈 4 条，3 fixed / 1 wontfix，队列清零。
+
+**① `search_translation_keys` 只能按 key 名搜。** 反馈场景：手上只有文案「返回」，想确认平台上有没有 key，
+搜不到；只有知道 key 名 `study_of_2026_back` 才能查到。而指南 §7 自己就写着「不确定就先查：
+`search_translation_keys(query="期待你在院制课")`」——示例按值搜，实现却不支持。现在关键词同时匹配
+**key 名、原文（任意版本）、当前译文**，不区分大小写；schema 与工具描述写明；集成测试覆盖按原文
+（`Pay now`）与按日语译文（`お会計`）找到 key。原文按任意版本匹配是有意的：最近改过措辞的 key
+仍然是调用方在找的那一条。
+
+**② `LOW_CONTRAST` 分不清「图没跟上来」和「设计值」，只能整屏放行。** 一屏里两处低对比：
+「30」压在白卡片 PNG 上（图没画出来，真缺陷）与「02|已学60%」#778ccc 压 #edf0f6（工程真值，设计值）。
+旧 advice 同一段话，唯一的 `expect_no_contrast` 是整屏的，放行设计值会连真问题一起盖掉。现在：
+- 样本带平台读到的底色：`（背景 画布白底）` = 没有可读底色盖住这段字（多半是背景图缺席，先查
+  `NO_PICTURES` / `ASSETS_NOT_INLINED`）；`（背景 #rrggbb）` = 页面写下的真实底色（可能是设计值）；
+- 新增按处放行：在那一处文字元素或其容器上写 `data-contrast-ok="1"`，只跳过这一处；
+  整屏的 `expect_no_contrast` 保留。
+指南的 finding 表与 ⑪ 同步更新。另：用户 10:34 重传的「上课页」把卡片图与序号标签背景都内联了，
+当前报告已 **clean**，两处都不再命中。
+
+**③ 12-01 上传的 236 个 mockup 消失了。** 不是平台 TTL——是 12-02 15:30 平台操作者按项目方要求
+手工清理了「高研院Andriod」的 UI 数据（共 239 屏）。平台没有 mockup 过期策略。删除前做了整表备份
+`~/localehub-backups/screen-mockups-20261202-1528.dump`（`screen_mockups` + `screen_mockup_markers`
+全部行，可用 `pg_restore` 取回）。这条按 `wontfix` 归档，note 里写清了备份位置与恢复方式。
+
+**验证**：单元测试 **749**（+1 条按处放行/底色样本）；集成测试 **217**（16 文件，+1 条按值搜索）；
+`pnpm lint` 0、typecheck 17、`pnpm -r build` 通过；部署镜像 `75c6e9066bae`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

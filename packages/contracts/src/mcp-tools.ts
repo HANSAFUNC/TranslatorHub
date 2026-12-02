@@ -229,7 +229,10 @@ export const remoteToolSchemas = {
     .describe('读项目的语言列表。导入前先调它拿到确切的 locale 代码（含 sourceLocale），不要猜。'),
   search_translation_keys: z.object({
     project_id: z.string(),
-    query: z.string().optional(),
+    query: z
+      .string()
+      .optional()
+      .describe('关键词：匹配 key 名、原文（任意版本）与当前译文，不区分大小写；省略则按其他条件列出'),
     locale: localeTagSchema.optional(),
     status: z.enum(['DRAFT', 'PENDING_REVIEW', 'APPROVED', 'REJECTED', 'STALE', 'UNTRANSLATED']).optional(),
     platform: platformSchema.optional(),

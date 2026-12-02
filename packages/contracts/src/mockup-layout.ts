@@ -984,9 +984,11 @@ function name(text: string, element: LayoutElement): string {
 
 function contrastIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
   const byIndex = (index: number): LayoutElement | undefined => elements[index];
-  const hits: { label: string; ratio: number }[] = [];
+  const hits: { label: string; ratio: number; background: string }[] = [];
   for (const element of elements) {
     if (element.hidden || !element.text) continue;
+    // Declared as the product's own colour pair at this spot (see `data-contrast-ok`): not a finding.
+    if (declaresAttribute(element, elements, CONTRAST_OK_ATTRIBUTE)) continue;
     // Nothing placed anywhere above it: the page hands its layout to the engine, so where this text
     // lands is not something this path can say — and `FLOW_LAYOUT` is already telling the caller that.
     const box = paintedBox(element, elements);
@@ -999,7 +1001,17 @@ function contrastIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
     // 3:1 is the floor even large text is allowed: below it, nothing is readable. The band between
     // 3 and 4.5 is where deliberate grey-on-white designs live, and a finding there would be an
     // opinion about a designer's choice rather than about a mistake.
-    if (ratio < 3) hits.push({ label: name(element.text, element), ratio });
+    //
+    // The sample carries what was behind the words. "Canvas" means no readable layer covered them —
+    // which is the shape of a missing background picture — while a hex value is a real background the
+    // page stated, and a low ratio there is often the product's own colour pair.
+    if (ratio < 3) {
+      hits.push({
+        label: name(element.text, element),
+        ratio,
+        background: behind.kind === 'colour' ? behind.value : '画布白底',
+      });
+    }
   }
   if (!hits.length) return [];
   hits.sort((a, b) => a.ratio - b.ratio);
@@ -1008,7 +1020,9 @@ function contrastIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
       code: 'LOW_CONTRAST',
       count: hits.length,
       worst: Math.round(hits[0]!.ratio * 100) / 100,
-      samples: hits.slice(0, 3).map((hit) => `${hit.label} ${Math.round(hit.ratio * 100) / 100}:1`),
+      samples: hits
+        .slice(0, 3)
+        .map((hit) => `${hit.label} ${Math.round(hit.ratio * 100) / 100}:1（背景 ${hit.background}）`),
     },
   ];
 }
@@ -1388,6 +1402,15 @@ const EMPTY_REGION_LIMIT = 0.15;
 
 /** `data-literal-text="1"`: this text is supposed to show the characters `\n`, not a line break. */
 const LITERAL_TEXT_ATTRIBUTE = 'data-literal-text';
+/**
+ * `data-contrast-ok="1"`: this spot's colour pair is the product's own design value.
+ *
+ * The screen-level `expect_no_contrast` is all-or-nothing, and a field report showed why that is not
+ * enough: one screen had a real missing-background hit (a white card image that never arrived) and a
+ * design-value hit (grey `#778ccc` on the product's `#edf0f6` tag), and clearing the first with the
+ * screen-level switch would have hidden the second. This declaration is per element.
+ */
+const CONTRAST_OK_ATTRIBUTE = 'data-contrast-ok';
 /** `data-decorative="1"`: this empty box is deliberate decoration, not content that went missing. */
 const DECORATIVE_ATTRIBUTE = 'data-decorative';
 

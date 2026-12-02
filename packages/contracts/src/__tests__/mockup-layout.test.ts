@@ -111,6 +111,29 @@ describe('low contrast', () => {
     expect(geometric(fine)).toEqual([]);
   });
 
+  it('says what the words sit on, and lets one spot be declared design', () => {
+    // One page, two hits: white on the product's own orange tag (design) and white on the canvas (no
+    // background arrived). The per-element declaration clears the first without hiding the second.
+    const issues = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 200, 40, 'background-color:#ff7744;')}"><span data-contrast-ok="1" style="color:#ffffff">设计色</span></div>` +
+            `<span style="${box(0, 60, 200, 20, 'color:#fdfdfd;')}">画布上的白字</span>`,
+        ),
+      ),
+    );
+    const issue = issues.find((entry) => entry.code === 'LOW_CONTRAST')!;
+    expect(issue.count).toBe(1);
+    expect(issue.samples[0]).toContain('背景 画布白底');
+    // Without the declaration the orange pair is reported too, with the colour it was measured against.
+    const declared = layoutIssues(
+      readLayout(
+        page(`<div style="${box(0, 0, 200, 40, 'background-color:#ff7744;')}"><span style="color:#ffffff">白字</span></div>`),
+      ),
+    );
+    expect(declared.find((entry) => entry.code === 'LOW_CONTRAST')!.samples[0]).toContain('背景 #ff7744');
+  });
+
   it('treats an undeclared background as the white canvas a browser paints', () => {
     const issues = layoutIssues(readLayout(page(`<span style="${box(0, 0, 80, 18, 'color:#fdfdfd;')}">几乎白的字</span>`)));
     expect(issues.map((issue) => issue.code)).toContain('LOW_CONTRAST');

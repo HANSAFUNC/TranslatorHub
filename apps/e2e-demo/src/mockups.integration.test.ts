@@ -934,6 +934,23 @@ describe('screen mockups', () => {
     expect(payload<unknown[]>(nothing)).toEqual([]);
   }, 60_000);
 
+  it('finds a key by its source text or translation, not only by its name', async () => {
+    const bySource = await client!.callTool({
+      name: 'search_translation_keys',
+      arguments: { project_id: projectId, query: 'Pay now' },
+    });
+    expect(bySource.isError, JSON.stringify(bySource.content)).toBeFalsy();
+    const rows = payload<{ key: string; source: string | null }[]>(bySource);
+    expect(rows.some((row) => row.key === 'checkout.pay')).toBe(true);
+
+    const byTranslation = await client!.callTool({
+      name: 'search_translation_keys',
+      arguments: { project_id: projectId, query: 'お会計', locale: 'ja-JP' },
+    });
+    const japanese = payload<{ key: string; value: string }[]>(byTranslation);
+    expect(japanese.some((row) => row.key === 'checkout.title' && row.value === 'お会計')).toBe(true);
+  }, 60_000);
+
   it('refuses a page with no keys to hang translations on, and says what to add', async () => {    const response = await call(`/projects/${projectId}/mockups`, {
       method: 'POST',
       token: session.token,
