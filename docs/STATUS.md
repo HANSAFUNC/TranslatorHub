@@ -3519,6 +3519,44 @@ CLIPPED_BOX 复算后消失。
 `pnpm lint` 0、typecheck 17、`pnpm -r build` 通过；api/worker/mcp-remote 部署镜像 `68c3914a4f37`。
 复算用的是平台里存下来的那 16 份屏幕（反馈点名的 10 个屏名，按 web/ios 各自存在的都算上），不是构造样例。
 
+### 1.100 安卓复刻的「内容不全」：新增字面转义与空白区域两条检查，指南补安卓视图树口径
+
+用户重新传了三张安卓屏（`上课页`、`我的课程`、`我的课程（旧版）`），反馈「内容不全、位置错位、适配不对」。
+把三份 `document` 拉出来渲染对照后，问题很具体：
+
+- 「我的课程（旧版）」的正文是**一个 412×847 的空 div**（只有底色），整页只剩顶栏和一个标题；
+- 「上课页」的课程正文区域没有画（y≈130–520 是空的），标题里的 `\n` 按**两个字面字符**画了出来
+  （`全生命周期…解读\n设计费老司机…`）；
+- 自定义 View / WebView / 视频一类区域用透明盒或灰色占位代替，图片素材缺位。
+
+这是「照着 uiautomator / 层级 dump 手写 HTML」的典型产物：无障碍树不是视图树，装饰 View、列表子项、
+自定义 View 的内容都不在里面；生成方又不许留空，于是就有了空 div 和灰色占位。平台原来的检查里，
+`FRAME_UNDERFILLED` 只在整页覆盖率低于 30% 时才说话（上课页 40%），`TEXT_WITHOUT_KEY` 管不到空白，
+所以这次的两类缺陷基本漏过。
+
+**新增两条 finding（document 路径，warning）**：
+
+| code | 判据 | 出口 |
+| --- | --- | --- |
+| `ESCAPED_TEXT` | 可见文字里出现字面的 `\n` / `\t` / `\uXXXX`（Windows 路径这种后跟字母的不算） | 换成真换行；确实要展示这两个字符的元素写 `data-literal-text="1"` |
+| `EMPTY_REGION` | 一个 ≥15% 画框的盒子，自身子树没有文字/图片/背景图，页面上也没有内容主要画在它上面 | 逐元素补画；画不了的按真实 bounds 从真机/设计稿截图裁块内联；装饰性留白写 `data-decorative="1"` |
+
+**指南新增 §10 ⑫「安卓的视图树不是无障碍树」**：来源按可信度排——真机截图 + 实测 bounds
+（`localehub mockup capture`，或 MCP 的 `image_base64` + 归一化标记）＞ 布局 XML + dimens/colors/styles/drawable
+逐 View 落绝对坐标 ＞ 自定义 View/WebView/视频按真实 bounds 裁截图；`strings.xml` 的 `\n` 要换成真换行；
+不许用灰色占位。finding 对照表补了这两行。
+
+**校准**：拿平台里存的 390 份真实屏幕重跑——`EMPTY_REGION` 命中 29 份（7.4%，抽样都是真实空洞：
+直播会议的 390×506 视频区、海报荣誉照的 292×292 图片区、底部列表的 412×300 列表区），
+`ESCAPED_TEXT` 命中 21 份（5.4%，都是安卓 dump 风格的字面转义）。三条新上传的复算结果：
+`上课页` 新增 `ESCAPED_TEXT(1)`，`我的课程（旧版）` 新增 `EMPTY_REGION(1)`。
+
+**验证**：单元测试 748（新增 3 条 layout、1 条 report、2 个 scenario）；集成测试 216（16 文件）；`pnpm lint` 0、typecheck 17；api/worker/mcp-remote 部署镜像 `df1961f68864`。
+
+**后续（未做）**：要从根上解决「手写 HTML 必然缺块」，两条路——(a) 能跑设备时优先
+`localehub mockup capture`（像素与 bounds 同一时刻量出）；(b) 给 CLI 加 Android 布局 XML → HTML 的确定性生成器
+（读 layout XML + dimens/colors/drawables，按 View 落绝对坐标），工程量较大，单独立项。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

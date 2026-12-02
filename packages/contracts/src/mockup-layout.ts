@@ -185,7 +185,7 @@ export interface LayoutElement {
 }
 
 export interface LayoutIssue {
-  code: 'LOW_CONTRAST' | 'TEXT_OVERLAP' | 'TEXT_WITHOUT_KEY' | 'FRAME_UNDERFILLED';
+  code: 'LOW_CONTRAST' | 'TEXT_OVERLAP' | 'TEXT_WITHOUT_KEY' | 'FRAME_UNDERFILLED' | 'ESCAPED_TEXT' | 'EMPTY_REGION';
   count: number;
   /** LOW_CONTRAST only: the worst contrast ratio found (1 is invisible). */
   worst?: number;
@@ -1378,6 +1378,129 @@ function underfilledIssue(
   };
 }
 
+/**
+ * How much of the frame a single box must cover before an empty box is worth reporting.
+ *
+ * A 44px system bar or a 68px tab bar is not "missing content"; a 353×290 hole in the middle of a
+ * lesson page is. 15% sits between them on the pages this has been measured against.
+ */
+const EMPTY_REGION_LIMIT = 0.15;
+
+/** `data-literal-text="1"`: this text is supposed to show the characters `\n`, not a line break. */
+const LITERAL_TEXT_ATTRIBUTE = 'data-literal-text';
+/** `data-decorative="1"`: this empty box is deliberate decoration, not content that went missing. */
+const DECORATIVE_ATTRIBUTE = 'data-decorative';
+
+/**
+ * Literal escape sequences in visible text.
+ *
+ * Android strings and view-hierarchy dumps carry `\n` as two characters; copied into HTML with
+ * `white-space:pre-wrap` they render as a backslash and an `n`, which is what a field upload did to a
+ * course title. The lookahead keeps Windows paths (`C:\temp`, `C:\new`) out of it — an escape is
+ * followed by a non-word character or the end of the text.
+ */
+const ESCAPED_TEXT_SEQUENCE = /\\[nrt](?![A-Za-z0-9_])|\\u[0-9a-fA-F]{4}/;
+
+function declaresAttribute(element: LayoutElement, elements: readonly LayoutElement[], attribute: string): boolean {
+  let current: LayoutElement | null = element;
+  while (current) {
+    const value = current.attributes[attribute];
+    if (value !== undefined && value !== '0' && value !== 'false') return true;
+    current = current.parent === null ? null : elements[current.parent]!;
+  }
+  return false;
+}
+
+function escapedTextIssues(elements: readonly LayoutElement[]): LayoutIssue[] {
+  const hits = elements.filter(
+    (element) =>
+      !element.hidden &&
+      element.text !== '' &&
+      ESCAPED_TEXT_SEQUENCE.test(element.text) &&
+      !declaresAttribute(element, elements, LITERAL_TEXT_ATTRIBUTE),
+  );
+  if (!hits.length) return [];
+  return [
+    {
+      code: 'ESCAPED_TEXT',
+      count: hits.length,
+      samples: hits.slice(0, 3).map((element) => name(element.text, element)),
+    },
+  ];
+}
+
+function paintsOwnContent(element: LayoutElement): boolean {
+  return element.text !== '' || PICTURE_TAGS.has(element.tag) || element.backgroundPicture;
+}
+
+/** The share of `inner` that lies inside `outer`. */
+function insideShare(inner: LayoutBox, outer: LayoutBox): number {
+  const width = Math.min(inner.left + inner.width, outer.left + outer.width) - Math.max(inner.left, outer.left);
+  const height = Math.min(inner.top + inner.height, outer.top + outer.height) - Math.max(inner.top, outer.top);
+  if (width <= 0 || height <= 0 || inner.width <= 0 || inner.height <= 0) return 0;
+  return (width * height) / (inner.width * inner.height);
+}
+
+/**
+ * A large box with nothing in it and nothing painted over it.
+ *
+ * The field failure: an Android replica drew the whole body of an old screen as one empty div with a
+ * background colour, and another left a 353×290 transparent box where a video/custom view should be.
+ * `FRAME_UNDERFILLED` is about the whole frame; this is about the *hole*: a box that claims a piece of
+ * the screen and fills none of it. A box is not empty if its own subtree paints text/pictures, or if a
+ * picture/text element is painted mostly on top of it (the page's own background-sibling pattern), and
+ * `data-decorative="1"` says the hole is deliberate.
+ */
+function emptyRegionIssues(
+  elements: readonly LayoutElement[],
+  frame: { width: number; height: number },
+): LayoutIssue[] {
+  const children = new Map<number, number[]>();
+  for (const element of elements) {
+    if (element.parent === null) continue;
+    const list = children.get(element.parent) ?? [];
+    list.push(element.index);
+    children.set(element.parent, list);
+  }
+  const contentMemo = new Map<number, boolean>();
+  const hasContent = (element: LayoutElement): boolean => {
+    const cached = contentMemo.get(element.index);
+    if (cached !== undefined) return cached;
+    let value = paintsOwnContent(element);
+    if (!value) {
+      for (const child of children.get(element.index) ?? []) {
+        if (hasContent(elements[child]!)) {
+          value = true;
+          break;
+        }
+      }
+    }
+    contentMemo.set(element.index, value);
+    return value;
+  };
+  const contentBoxes = elements.filter((element) => !element.hidden && element.frameBox && paintsOwnContent(element));
+  const limit = frame.width * frame.height * EMPTY_REGION_LIMIT;
+  const hits: string[] = [];
+  for (const element of elements) {
+    if (element.hidden || !element.frameBox) continue;
+    if (PICTURE_TAGS.has(element.tag) || element.backgroundPicture) continue;
+    const box = element.frameBox;
+    if (box.width * box.height < limit) continue;
+    if (hasContent(element)) continue;
+    if (declaresAttribute(element, elements, DECORATIVE_ATTRIBUTE)) continue;
+    const covered = contentBoxes.some(
+      (other) =>
+        other.index !== element.index &&
+        !isAncestor(other, element, elements) &&
+        insideShare(other.frameBox!, box) >= 0.5,
+    );
+    if (covered) continue;
+    hits.push(`${Math.round(box.width)}×${Math.round(box.height)} 的空白区域（${Math.round(box.left)},${Math.round(box.top)}）`);
+  }
+  if (!hits.length) return [];
+  return [{ code: 'EMPTY_REGION', count: hits.length, samples: hits.slice(0, 3) }];
+}
+
 export function layoutIssues(
   elements: readonly LayoutElement[],
   frame?: { width: number; height: number },
@@ -1392,6 +1515,8 @@ export function layoutIssues(
     ...contrastIssues(elements),
     ...overlapIssues(elements, frame),
     ...unkeyedCopyIssues(elements),
+    ...escapedTextIssues(elements),
     ...(underfilled ? [underfilled] : []),
+    ...(frame ? emptyRegionIssues(elements, frame) : []),
   ];
 }

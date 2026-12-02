@@ -193,6 +193,54 @@ describe('low contrast', () => {
   });
 });
 
+describe('holes and escaped text', () => {
+  const frame = { width: 390, height: 844 };
+
+  it('reports text that would print a backslash and an n, and honours the literal declaration', () => {
+    // Android strings and hierarchy dumps carry \\n as two characters; copied into pre-wrap HTML the
+    // reader shows exactly that instead of a line break.
+    const issues = layoutIssues(
+      readLayout(page(`<span style="${box(10, 10, 200, 20, 'color:#111;')}">第一行\\n第二行</span>`)),
+    );
+    expect(issues.find((issue) => issue.code === 'ESCAPED_TEXT')?.count).toBe(1);
+    const literal = layoutIssues(
+      readLayout(page(`<span data-literal-text="1" style="${box(10, 10, 200, 20, 'color:#111;')}">第一行\\n第二行</span>`)),
+    );
+    expect(literal.map((issue) => issue.code)).not.toContain('ESCAPED_TEXT');
+  });
+
+  it('leaves Windows paths alone', () => {
+    const issues = layoutIssues(
+      readLayout(page(`<span style="${box(10, 10, 200, 20, 'color:#111;')}">C:\\temp\\new</span>`)),
+    );
+    expect(issues.map((issue) => issue.code)).not.toContain('ESCAPED_TEXT');
+  });
+
+  it('reports a large box with nothing in it, unless something is painted over it or it is declared decorative', () => {
+    const empty = layoutIssues(
+      readLayout(page(`<div style="${box(0, 0, 390, 844, 'background:#edf0f5;')}"></div>`)),
+      frame,
+    );
+    expect(empty.find((issue) => issue.code === 'EMPTY_REGION')?.count).toBe(1);
+    // A background sibling with words on top is the ordinary layer pattern, not a hole.
+    const withText = layoutIssues(
+      readLayout(
+        page(
+          `<div style="${box(0, 0, 390, 844, 'background:#edf0f5;')}"></div>` +
+            `<span style="${box(20, 100, 200, 20, 'color:#111;')}">有内容</span>`,
+        ),
+      ),
+      frame,
+    );
+    expect(withText.map((issue) => issue.code)).not.toContain('EMPTY_REGION');
+    const decorative = layoutIssues(
+      readLayout(page(`<div data-decorative="1" style="${box(0, 0, 390, 844, 'background:#edf0f5;')}"></div>`)),
+      frame,
+    );
+    expect(decorative.map((issue) => issue.code)).not.toContain('EMPTY_REGION');
+  });
+});
+
 describe('text overlap', () => {
   it('reports two text boxes that share a place', () => {
     const issues = layoutIssues(

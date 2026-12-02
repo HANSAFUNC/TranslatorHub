@@ -112,10 +112,16 @@ export const FINDING_CODES = [
   // `data-key`, so a line drawn without one is invisible — not in the marker list, not in the editor,
   // not in any translation, while the page still looks finished.
   'TEXT_WITHOUT_KEY',
+  // Text that will visibly print a backslash and an `n`: Android strings and hierarchy dumps carry
+  // `\n` as two characters, and copying them into `white-space:pre-wrap` shows exactly that.
+  'ESCAPED_TEXT',
   // How much of the frame the page draws at all. Reported as a measurement (`info`): a phone-number
   // screen is two lines and a lot of white, and the platform cannot tell that from a page whose list
   // never came along. What it can do is count, name the shape, and take `data-sparse="1"` as an answer.
   'FRAME_UNDERFILLED',
+  // The hole rather than the whole frame: a large box with no text, no picture, and nothing painted on
+  // top of it — the shape a missing custom view / WebView / list leaves in a hand-built replica.
+  'EMPTY_REGION',
   // The frame. A replica is rendered into one fixed phone size per platform, so a page laid out for a
   // different canvas arrives clipped — or, past a whole screen's worth, arrives blank.
   'FRAME_OVERFLOW',
@@ -844,6 +850,21 @@ export function analyzeDocument(input: {
     });
   }
 
+  const escapedText = layout.find((issue) => issue.code === 'ESCAPED_TEXT');
+  if (escapedText) {
+    findings.push({
+      code: 'ESCAPED_TEXT',
+      severity: 'warning',
+      count: escapedText.count,
+      title: `${escapedText.count} 处文字里有字面的 \\n / \\t：画出来是反斜杠加字母，不是换行`,
+      advice:
+        '安卓 strings.xml、层级 dump 里的换行写的是 `\\n` 两个字符；抄进 HTML 后没有变成真正的换行，' +
+        '`white-space:pre-wrap` 会把这两个字符原样画出来（把文本拆成两个元素，或用真正的换行 + `white-space:pre-line`）。' +
+        '确实要展示这两个字符（教程类页面）就在那个元素上写 `data-literal-text="1"`。',
+      keys: escapedText.samples.slice(0, 3),
+    });
+  }
+
   // How much of the frame the page drew. The field round: a third of one project's 238 Android replicas
   // drew a 44px system bar and nothing else — the caller's generator wrote 「（列表，见工程 layout）」 in
   // place of the list — and every check above passed, because a question about the parts that *are*
@@ -865,6 +886,22 @@ export function analyzeDocument(input: {
         '数字是平台按页面自己写的盒子算的：只统计有文字/有图/有底色的元素，整屏那层纯色底不算，' +
         '所以「画了多少」按的是内容，不是背景。',
       keys: underfilled.samples.slice(0, 3),
+    });
+  }
+
+  const emptyRegion = layout.find((issue) => issue.code === 'EMPTY_REGION');
+  if (emptyRegion) {
+    findings.push({
+      code: 'EMPTY_REGION',
+      severity: 'warning',
+      count: emptyRegion.count,
+      title: `${emptyRegion.count} 块大面积空白：盒子里没有文字/图片，页面上也没有内容画在上面`,
+      advice:
+        '这一块占了画框的 15% 以上，里面却什么都没有——多半是自定义 View / WebView / 视频 / 列表没有画出来，' +
+        '或者正文被一个空 div 代替了。把这一块的内容逐元素画出来；画不出来的（视频面、地图、Canvas 自绘），' +
+        '从真机或设计稿截图里按真实 bounds 裁下这一块，作为 `data:` 图片放进去（`<img>` 或 background-image），' +
+        '不要留空、也不要用灰色占位。确实是装饰性留白时，在这个盒子上写 `data-decorative="1"`。',
+      keys: emptyRegion.samples.slice(0, 3),
     });
   }
 

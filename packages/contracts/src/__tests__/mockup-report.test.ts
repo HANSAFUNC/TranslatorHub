@@ -443,6 +443,42 @@ describe('every finding is reachable and explained', () => {
       ],
       legend: [{ name: 'card' }],
     },
+    EMPTY_REGION: {
+      // The field upload: the body of the screen was drawn as one empty box. Nothing is missing a key,
+      // nothing is low-contrast — the page is simply blank where the content should be.
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body>' +
+              '<div style="position:absolute;left:0px;top:60px;width:412px;height:840px;background:#edf0f5"></div>' +
+              '<span data-key="course.title" style="position:absolute;left:20px;top:10px;width:200px;height:24px;color:#333333">我的课程</span>' +
+              '</body></html>',
+          },
+        ],
+      },
+      markers: [{ key: 'course.title', text: '我的课程', component: 'card' }],
+      legend: [{ name: 'card' }],
+      frame: { width: 412, height: 915 },
+    },
+    ESCAPED_TEXT: {
+      // Android strings carry \n as two characters; copied into pre-wrap HTML they render literally.
+      svg: '',
+      document: {
+        frames: [
+          {
+            title: '默认',
+            html:
+              '<html><body><span data-key="course.title" style="position:absolute;left:20px;top:20px;width:300px;height:24px;color:#333333">第一行\\n第二行</span></body></html>',
+          },
+        ],
+      },
+      markers: [{ key: 'course.title', text: '第一行 第二行', component: 'card' }],
+      legend: [{ name: 'card' }],
+      frame: { width: 412, height: 915 },
+    },
   };
 
   /** Whichever reader the scenario is for: a picture goes to one, a page to the other. */
@@ -556,6 +592,20 @@ describe('the frame a page is drawn for', () => {
     expect(report.findings.map((entry) => entry.code)).not.toContain('FRAME_OVERFLOW');
     expect(report.stats.measuredBoxes).toBe(0);
     expect(report.stats.unmeasuredBoxes).toBe(1);
+  });
+
+  it('reports a body replaced by an empty box, and a literal \\n in visible text', () => {
+    // The Android field uploads: a hand-built replica left the whole body as one empty div, and copied
+    // `\\n` from strings.xml as two characters.
+    const report = analyzeDocument(
+      pageWith(
+        `<div style="position:absolute;left:0;top:60px;width:412px;height:840px;background:#edf0f5"></div>` +
+          `<div data-key="lesson.title" style="position:absolute;left:20px;top:10px;width:300px;height:24px;color:#111">第一行\\n第二行</div>`,
+      ),
+    );
+    const codes = report.findings.map((finding) => finding.code);
+    expect(codes).toContain('EMPTY_REGION');
+    expect(codes).toContain('ESCAPED_TEXT');
   });
 
   it('names the boxes it could not measure, and which number was missing', () => {
