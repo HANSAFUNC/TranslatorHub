@@ -49,6 +49,14 @@ export interface MockupExpectations {
    * way `noImages` does for pictures.
    */
   contrastOk?: boolean;
+  /**
+   * The screen is genuinely shorter than its frame, so "not much of the frame is painted" is a fact
+   * about the app rather than about the replica.
+   *
+   * Same declaration as `data-sparse="1"` in the markup, offered as an upload parameter for callers
+   * whose delivery gate is "no findings at all" and who would rather not touch the page for it.
+   */
+  shortPage?: boolean;
 }
 
 export interface MockupFinding {
@@ -874,7 +882,9 @@ export function analyzeDocument(input: {
   // there cannot notice the parts that are not. Information, not a verdict: a thin screen is often
   // correct, so this says what it counted and leaves the judgement to the reader.
   const underfilled = layout.find((issue) => issue.code === 'FRAME_UNDERFILLED');
-  if (underfilled) {
+  // Declared as a page that is short by design (see `MockupExpectations.shortPage`) — the same answer
+  // as `data-sparse="1"`, stated once for the upload instead of in the markup.
+  if (underfilled && !input.expectations?.shortPage) {
     findings.push({
       code: 'FRAME_UNDERFILLED',
       severity: 'info',
@@ -885,7 +895,8 @@ export function analyzeDocument(input: {
         '常见的原因是这一屏只画了系统栏/标题栏，或者只画了一个弹窗，底下的内容没有跟着上来——' +
         '整页复刻要的是这一屏**完整的样子**（弹窗类页面连背后的内容一起画，或按 §10⑥ 把状态拆成多帧）。' +
         '如果这一屏本来就长这样（纯提示页、启动页、只有一个输入框的页面），' +
-        '在页面根元素上写 `data-sparse="1"` 说一声，这条就不再出现。' +
+        '在页面根元素上写 `data-sparse="1"` 说一声，这条就不再出现；也可以上传时传 `expect_short_page: true`（同一件事）。' +
+        '这条是 **info**，本来就不挡 `clean`；只有把「findings 为空」当交付口径时，才需要用它消掉。' +
         '数字是平台按页面自己写的盒子算的：只统计有文字/有图/有底色的元素，整屏那层纯色底不算，' +
         '所以「画了多少」按的是内容，不是背景。',
       keys: underfilled.samples.slice(0, 3),

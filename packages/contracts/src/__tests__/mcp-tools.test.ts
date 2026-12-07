@@ -67,6 +67,7 @@ describe('the Remote MCP tool registry', () => {
       // and be used as a delivery gate.
       'expect_no_contrast',
       'expect_no_images',
+      'expect_short_page',
       'frames',
       'height',
       'html',

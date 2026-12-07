@@ -1486,6 +1486,8 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
       /** The caller asserts the screen has no pictures at all. */
       expect_no_images?: boolean;
       expect_no_contrast?: boolean;
+      /** The caller asserts the screen is genuinely shorter than its frame. */
+      expect_short_page?: boolean;
     }) => {
       assertRole(actor, input.project_id, Role.DEVELOPER);
       assertProjectBound(actor, input.project_id);
@@ -1528,11 +1530,12 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           // means the domain function always receives the shape its type declares.
           markers: resolvedMarkers,
           legend,
-          ...(input.expect_no_images || input.expect_no_contrast
+          ...(input.expect_no_images || input.expect_no_contrast || input.expect_short_page
             ? {
                 expectations: {
                   ...(input.expect_no_images ? { noImages: true } : {}),
                   ...(input.expect_no_contrast ? { contrastOk: true } : {}),
+                  ...(input.expect_short_page ? { shortPage: true } : {}),
                 },
               }
             : {}),

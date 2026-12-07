@@ -877,6 +877,30 @@ describe('screen mockups', () => {
     const declared = await upload('underfilled-declared', fragment('data-sparse="1"'));
     expect(declared.status, JSON.stringify(declared.body.error)).toBe(201);
     expect(declared.body.data!.report.findings.map((entry) => entry.code)).not.toContain('FRAME_UNDERFILLED');
+
+    // The same declaration as an upload parameter, for a caller that would rather not edit the page.
+    // It is stored with the screen, so a re-read still honours it.
+    const expected = await call<UploadResult>(`/projects/${projectId}/mockups`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        name: 'underfilled-expected',
+        platform: 'ios',
+        locale: 'en-US',
+        document: fragment(''),
+        replace: true,
+        expect_short_page: true,
+      },
+    });
+    expect(expected.status, JSON.stringify(expected.body.error)).toBe(201);
+    expect(expected.body.data!.report.findings.map((entry) => entry.code)).not.toContain('FRAME_UNDERFILLED');
+    const expectedDetail = await call<{ mockup: { report: { findings: { code: string }[] } } }>(
+      `/projects/${projectId}/mockups/${expected.body.data!.mockupId}`,
+      { token: session.token },
+    );
+    expect(expectedDetail.body.data!.mockup.report.findings.map((entry) => entry.code)).not.toContain(
+      'FRAME_UNDERFILLED',
+    );
   }, 60_000);
 
   it('does not report contrast for text drawn on an inlined cut-out', async () => {

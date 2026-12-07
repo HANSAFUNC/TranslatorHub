@@ -621,6 +621,19 @@ describe('the frame a page is drawn for', () => {
     expect(report.stats.unmeasuredSamples).toEqual([{ selector: '.header', missing: ['width'] }]);
   });
 
+  it('takes a short-page declaration as the same answer as data-sparse', () => {
+    // Some screens really end above the bottom of the frame. `data-sparse="1"` says so in the markup;
+    // `expect_short_page` says the same thing at upload time, for callers who would rather not edit the
+    // page just to clear an info finding.
+    const thin =
+      '<div style="position:absolute;left:0px;top:0px;width:412px;height:915px;background:#ffffff"></div>' +
+      '<span data-key="home.title" style="position:absolute;left:20px;top:24px;width:90px;height:20px;color:#333333">我的</span>';
+    const without = analyzeDocument(pageWith(thin));
+    expect(without.findings.map((entry) => entry.code)).toContain('FRAME_UNDERFILLED');
+    const declared = analyzeDocument({ ...pageWith(thin), expectations: { shortPage: true } });
+    expect(declared.findings.map((entry) => entry.code)).not.toContain('FRAME_UNDERFILLED');
+  });
+
   it('says nothing at all when the caller had no frame to measure against', () => {
     const report = analyzeDocument({
       document: { frames: [{ title: '默认', html: `<html><body>${box(428, 0, 800, 400)}</body></html>` }] },

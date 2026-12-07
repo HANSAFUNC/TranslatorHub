@@ -116,6 +116,8 @@ const uploadSchema = z.object({
   expect_no_images: z.boolean().optional(),
   /** 颜色与工程一致、低对比度就是产品设计（见 `MockupExpectations.contrastOk`）。 */
   expect_no_contrast: z.boolean().optional(),
+  /** 这一页本来就比画框短（见 `MockupExpectations.shortPage`；等价于页面上的 `data-sparse="1"`）。 */
+  expect_short_page: z.boolean().optional(),
   replace: z.boolean().optional(),
 });
 

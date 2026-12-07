@@ -592,6 +592,13 @@ export const remoteToolSchemas = {
         '这一屏的颜色就是产品的设计取值：LOW_CONTRAST 不再报，`clean` 也不会被它挡住。只在这页的 color/background ' +
           '与工程完全一致时用——那说明对比度低是设计本身，不是复刻缺陷',
       ),
+    expect_short_page: z
+      .boolean()
+      .optional()
+      .describe(
+        '这一页本来就比画框短（内容在画框上方就结束了）：FRAME_UNDERFILLED 不再报。等价的页面声明是根元素上的 ' +
+          'data-sparse="1"。这条是 info，本来就不挡 clean——只有把「findings 为空」当交付口径时才需要它',
+      ),
     expect_no_images: z
       .boolean()
       .optional()

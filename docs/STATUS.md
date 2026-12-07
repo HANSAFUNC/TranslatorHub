@@ -3608,6 +3608,28 @@ CLIPPED_BOX 复算后消失。
 那一行的 UI 徽标可点，打开后自动落在「添加您的专属客服」这一屏、标记 #3 高亮。集成测试新增
 1 条（mockups 套件 41 条）；单元 749、集成 218；api 镜像 `b351fb6eb185`、web 镜像 `c6c1b1f73431`。
 
+### 1.103 两条新反馈：上传返回体的 `data` 层、短页面声明
+
+**① REST 返回体的层级没有写清楚。** 调用方照 §7 的「返回值里的 report」写 `resp["report"]`，每屏都拿到
+`None`——因为 REST 的上传返回是统一信封 `{success, data: {mockupId, markers, report, …}}`，`markers`/
+`report` 在 `data` 下面。它不报错、也不缺字段，只是安静地把 236 屏全记成 `findings: []`（平台上实际
+CLIPPED_BOX 144 屏、LOW_CONTRAST 116 屏）。修法在文档：指南 §7 与 `docs/API.md` 都写出完整形状，
+并点名「读不到就当作干净」是最不该有的默认值；同时说明 MCP 工具没有这层信封（text/structuredContent
+就是 `data` 里的那份）。
+
+**② `FRAME_UNDERFILLED` 让「内容本来就短」的页面拿不到空 findings。** 反馈里两屏修完字面 `\n` 后
+内容上移，被报「没填满 915 画框」；页面是忠实复刻，但他们的交付口径是「findings 为空」。两条修复：
+- 新增上传参数 **`expect_short_page: true`**：这一页本来就比画框短时 `FRAME_UNDERFILLED` 不再报，
+  与页面根元素上的 `data-sparse="1"` 等价；声明随屏保存、重读仍生效（单测 + 集成用例都覆盖，
+  集成里还验证了发布后重新读取仍然不报）。
+- 在 advice 与指南里明确：这条是 **info**，本来就不挡 `clean`；只有把「findings 为空」当交付口径时
+  才需要声明。
+MCP 的 `upload_screen_mockup`、REST 的 `POST /mockups`、`MockupExpectations` 三处口径一致；
+`docs/openapi.json` 已重新生成。
+
+**验证**：单元测试 **750**（+1 条 shortPage）；集成测试 **218**（16 文件，含发布后重读用例）；
+`pnpm lint` 0、typecheck 17、build 通过；部署镜像 `6fba80cd7565`；反馈队列 50 fixed / 3 wontfix / 0 open。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

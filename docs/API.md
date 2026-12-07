@@ -184,6 +184,13 @@ UI 页面是「这个 Key 的文字在界面上出现在哪」：一张 SVG/PNG/
 并且**只能消除 `NO_PICTURES`**：`ASSETS_NOT_INLINED`、`REMOTE_ASSETS`、`DRAWN_SHAPES` 照报——那些是「图没上来」，
 不是「本来没有图」。
 
+**返回值在统一信封里**：上传接口返回 `{ "success": true, "data": { "mockupId", "name", "markers", "report", "imagePath", … } }`，
+`markers` / `report` 都在 `data` 下面。照顶层读 `resp["report"]` 不会报错，只会每屏都拿到空——现场有一批脚本
+就是这样把 236 屏全记成 `findings: []`。MCP 的 `upload_screen_mockup` 没有这一层。
+
+同类的两个声明：`expect_no_contrast: true`（颜色与工程一致、低对比度就是设计值）与 `expect_short_page: true`
+（这一页本来就比画框短，等价于页面根元素上的 `data-sparse="1"`；`FRAME_UNDERFILLED` 是 info，本来就不挡 `clean`）。
+
 `GET /projects/:projectId/mockups?include=unmatched` 在每行上多加两个字段：`unmatchedKeys`（这个屏幕有多少个标记
 指向项目里没有的 key）与 `findings`（上传时那份报告的 code）。不加参数时列表还是原来的形状——列表不该顺手变成报告。
 

@@ -342,8 +342,14 @@ export class MockupsService {
         height,
         markers,
         legend,
-        ...(body.expect_no_images || body.expect_no_contrast
-          ? { expectations: { ...(body.expect_no_images ? { noImages: true } : {}), ...(body.expect_no_contrast ? { contrastOk: true } : {}) } }
+        ...(body.expect_no_images || body.expect_no_contrast || body.expect_short_page
+          ? {
+              expectations: {
+                ...(body.expect_no_images ? { noImages: true } : {}),
+                ...(body.expect_no_contrast ? { contrastOk: true } : {}),
+                ...(body.expect_short_page ? { shortPage: true } : {}),
+              },
+            }
           : {}),
         replace: body.replace ?? true,
       }),
