@@ -168,6 +168,8 @@ export interface TranslationListItem {
   sourceHash: string | null;
   appliedToRepoAt: string | null;
   updatedAt: string | null;
+  /** UI screens whose markers include this key (namespace + key). Empty when none show it. */
+  screens?: { id: string; name: string; platform: string }[];
 }
 
 export interface TranslationDetail extends TranslationListItem {

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { CheckCheck, ChevronLeft, ChevronRight, GitBranch, Languages, Search, Send, Sparkles, Square, Undo2, Wand2 } from 'lucide-react';
+import { CheckCheck, ChevronLeft, ChevronRight, GitBranch, Languages, Monitor, Search, Send, Sparkles, Square, Undo2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Badge } from '@/components/ui/badge';
@@ -81,6 +81,9 @@ export default function TranslationsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [mockupOpen, setMockupOpen] = useState(false);
+  // Which row's 「UI」 link opened the dialog. Null means "whatever entry is selected", which is what
+  // the toolbar button does; a row link overrides it so the dialog opens on that key.
+  const [mockupFocus, setMockupFocus] = useState<{ key: string; namespace: string; entryId: string | null } | null>(null);
   // 一键增量翻译：语气、进度、停止。The loop lives here rather than in one long request because a
   // model call takes seconds; each batch is bounded server-side and the reader can stop between them.
   const [aiStyle, setAiStyle] = useState<string>('default');
@@ -170,6 +173,12 @@ export default function TranslationsPage() {
 
   /** A row's identity: the key it is, which exists whether or not a translation does. */
   const rowId = (item: TranslationListItem): string => item.keyId ?? item.entryId ?? `${item.namespace}\u0000${item.key}`;
+
+  /** Open the UI-page dialog on this row's key (the screen that shows it is selected for you). */
+  function openMockupFor(entry: TranslationListItem) {
+    setMockupFocus({ key: entry.key, namespace: entry.namespace, entryId: entry.entryId });
+    setMockupOpen(true);
+  }
 
   /**
    * Translate what has no translation, batch by batch, until there is nothing left or the reader stops.
@@ -304,7 +313,13 @@ export default function TranslationsPage() {
         description="原文与译文并排；保存草稿后提交审核，审核通过 CLI 才能拉取回写"
         actions={
           <>
-            <ScreenMockupButton count={mockups?.length ?? null} onClick={() => setMockupOpen(true)} />
+            <ScreenMockupButton
+              count={mockups?.length ?? null}
+              onClick={() => {
+                setMockupFocus(null);
+                setMockupOpen(true);
+              }}
+            />
             <Button variant="outline" onClick={() => router.push(`/projects/${projectId}/sync`)}>
               <GitBranch />
               仓库同步
@@ -472,8 +487,26 @@ export default function TranslationsPage() {
                         className={cn('cursor-pointer', selected === rowId(entry) && 'bg-accent/60')}
                       >
                         <TableCell>
-                          <div className="font-mono text-xs">{entry.key}</div>
-                          {entry.namespace ? <div className="text-muted-foreground text-xs">{entry.namespace}</div> : null}
+                          <div className="flex items-start gap-2">
+                            <div className="min-w-0">
+                              <div className="font-mono text-xs">{entry.key}</div>
+                              {entry.namespace ? <div className="text-muted-foreground text-xs">{entry.namespace}</div> : null}
+                            </div>
+                            {entry.screens?.length ? (
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openMockupFor(entry);
+                                }}
+                                className="text-muted-foreground hover:text-foreground hover:bg-accent mt-0.5 inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]"
+                                title={`在 UI 页面中查看：${entry.screens.map((screen) => screen.name).join('、')}`}
+                              >
+                                <Monitor className="size-3" />
+                                UI{entry.screens.length > 1 ? ` ${entry.screens.length}` : ''}
+                              </button>
+                            ) : null}
+                          </div>
                         </TableCell>
                         <TableCell className="font-mono text-xs">{entry.locale}</TableCell>
                         <TableCell className="text-muted-foreground max-w-56 truncate">
@@ -781,13 +814,16 @@ export default function TranslationsPage() {
       <ScreenMockupDialog
         projectId={projectId}
         open={mockupOpen}
-        onOpenChange={setMockupOpen}
+        onOpenChange={(open) => {
+          setMockupOpen(open);
+          if (!open) setMockupFocus(null);
+        }}
         locales={project?.locales ?? NO_LOCALES}
         sourceLocale={project?.sourceLocale}
         defaultLocale={filters.locale !== 'ALL' && filters.locale !== project?.sourceLocale ? filters.locale : null}
-        focusEntryId={selected}
-        focusKey={detail?.key ?? null}
-        focusNamespace={detail?.namespace ?? null}
+        focusEntryId={mockupFocus ? mockupFocus.entryId : selected}
+        focusKey={mockupFocus?.key ?? detail?.key ?? null}
+        focusNamespace={mockupFocus?.namespace ?? detail?.namespace ?? null}
         onOpenInEditor={(entry) => {
           openEntry(entry.entryId, entry.value);
           setMockupOpen(false);

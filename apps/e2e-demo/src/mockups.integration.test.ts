@@ -675,6 +675,47 @@ describe('screen mockups', () => {
     expect(stored.document?.frames[0]?.html).toContain('data:image/svg+xml;base64,');
   }, 60_000);
 
+  it('tells the editor which UI screens show each key', async () => {
+    // The entry list's per-row 「UI」 link needs to know, for the keys on this page, which screens
+    // carry them — otherwise the reader has to open the dialog and hunt through the screen list.
+    const imported = await client!.callTool({
+      name: 'import_translations',
+      arguments: {
+        project_id: projectId,
+        confirm: true,
+        files: [
+          {
+            path: 'ios/en-US/Localizable.strings',
+            locale: 'en-US',
+            platform: 'ios',
+            entries: [{ key: 'checkout.unscreened', value: 'Nothing shows this' }],
+          },
+        ],
+      },
+    });
+    expect(imported.isError, JSON.stringify(imported.content)).toBeFalsy();
+
+    const html =
+      '<!doctype html><html><body><div data-key="checkout.title" style="position:absolute;left:16px;top:100px;width:200px;height:24px;color:#111111">Checkout</div></body></html>';
+    const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
+      method: 'POST',
+      token: session.token,
+      body: { name: 'editor-link', platform: 'ios', locale: 'en-US', document: html, replace: true },
+    });
+    expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
+
+    const list = await call<{ items: { key: string; screens?: { id: string; name: string }[] }[] }>(
+      `/projects/${projectId}/translations?locale=en-US&limit=200`,
+      { token: session.token },
+    );
+    expect(list.status, JSON.stringify(list.body.error)).toBe(200);
+    const shown = list.body.data!.items.find((item) => item.key === 'checkout.title')!;
+    expect(shown.screens?.some((screen) => screen.name === 'editor-link')).toBe(true);
+    // A key no screen shows has no link — the row must not offer one.
+    const hidden = list.body.data!.items.find((item) => item.key === 'checkout.unscreened')!;
+    expect(hidden.screens ?? []).toEqual([]);
+  }, 60_000);
+
   it('reads a stored page back through today’s rules, not the ones it was uploaded under', async () => {
     // A screen went up as a wireframe — grey bars for text, hand-drawn paths for its pictures — and the
     // platform blessed it: "clean: true", nothing to say. Not because the page was good, but because the

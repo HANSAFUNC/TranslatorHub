@@ -78,8 +78,16 @@ export class TranslationsService {
 
       const hasMore = rows.length > limit;
       const page = hasMore ? rows.slice(0, limit) : rows;
+      const screens = await this.screensByKey(
+        tx,
+        projectId,
+        page.map((entry) => ({ key: entry.key.key, namespace: entry.key.namespace.name })),
+      );
       return {
-        items: page.map((entry) => this.toListItem(entry)),
+        items: page.map((entry) => ({
+          ...this.toListItem(entry),
+          screens: screens.get(`${entry.key.namespace.name}\u0000${entry.key.key}`) ?? [],
+        })),
         nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
         total,
       };
@@ -131,12 +139,18 @@ export class TranslationsService {
       ]);
       const hasMore = rows.length > limit;
       const page = hasMore ? rows.slice(0, limit) : rows;
+      const screens = await this.screensByKey(
+        tx,
+        projectId,
+        page.map((row) => ({ key: row.key, namespace: row.namespace.name })),
+      );
       return {
         items: page.map((row) => {
           const entry = row.entries[0];
           const source = row.sourceVersions[0];
           return {
             keyId: row.id,
+            screens: screens.get(`${row.namespace.name}\u0000${row.key}`) ?? [],
             entryId: entry?.id ?? null,
             key: row.key,
             namespace: row.namespace.name,
@@ -159,6 +173,36 @@ export class TranslationsService {
         missing,
       };
     });
+  }
+
+  /**
+   * Which UI screens show each key, for the editor's per-row 「UI 页面」 link.
+   *
+   * One query per page, not one per row. A marker's identity is (namespace, key) — a screen filed
+   * under another platform can still show the same string, so platform is deliberately not part of
+   * the match; the screen's own platform travels with the answer if the caller wants it.
+   */
+  private async screensByKey(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+    pairs: { key: string; namespace: string }[],
+  ): Promise<Map<string, { id: string; name: string; platform: string }[]>> {
+    const unique = [...new Map(pairs.map((pair) => [`${pair.namespace}\u0000${pair.key}`, pair])).values()];
+    if (!unique.length) return new Map();
+    const rows = await tx.screenMockupMarker.findMany({
+      where: { mockup: { projectId }, OR: unique.map((pair) => ({ key: pair.key, namespace: pair.namespace })) },
+      select: { key: true, namespace: true, mockup: { select: { id: true, name: true, platform: true } } },
+    });
+    const byKey = new Map<string, { id: string; name: string; platform: string }[]>();
+    for (const row of rows) {
+      const pair = `${row.namespace}\u0000${row.key}`;
+      const list = byKey.get(pair) ?? [];
+      if (!list.some((screen) => screen.id === row.mockup.id)) {
+        list.push({ id: row.mockup.id, name: row.mockup.name, platform: row.mockup.platform });
+        byKey.set(pair, list);
+      }
+    }
+    return byKey;
   }
 
   private toListItem(entry: {
