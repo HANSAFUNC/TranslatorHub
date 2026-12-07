@@ -704,13 +704,18 @@ describe('screen mockups', () => {
     });
     expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
 
-    const list = await call<{ items: { key: string; screens?: { id: string; name: string }[] }[] }>(
-      `/projects/${projectId}/translations?locale=en-US&limit=200`,
-      { token: session.token },
-    );
+    const list = await call<{
+      items: { key: string; entryId: string | null; screens?: { id: string; name: string }[] }[];
+    }>(`/projects/${projectId}/translations?locale=en-US&limit=200`, { token: session.token });
     expect(list.status, JSON.stringify(list.body.error)).toBe(200);
     const shown = list.body.data!.items.find((item) => item.key === 'checkout.title')!;
     expect(shown.screens?.some((screen) => screen.name === 'editor-link')).toBe(true);
+    // The detail pane uses the same answer, so opening one entry does not lose the link.
+    const detail = await call<{ screens?: { id: string; name: string }[] }>(
+      `/projects/${projectId}/translations/${shown.entryId}`,
+      { token: session.token },
+    );
+    expect(detail.body.data!.screens?.some((screen) => screen.name === 'editor-link')).toBe(true);
     // A key no screen shows has no link — the row must not offer one.
     const hidden = list.body.data!.items.find((item) => item.key === 'checkout.unscreened')!;
     expect(hidden.screens ?? []).toEqual([]);

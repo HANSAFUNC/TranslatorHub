@@ -3598,7 +3598,9 @@ CLIPPED_BOX 复算后消失。
 
 **界面。** 条目行 Key 旁边出现一个小徽标（显示器图标 + 「UI」，多个屏幕时带数量），只在
 `screens` 非空时出现；点它不会触发行的选中，而是把 `focusKey/focusNamespace/focusEntryId`
-交给已有的 `ScreenMockupDialog` 并打开。对话框按 `?key=` 拿到 `containsKey`，自动选中
+交给已有的 `ScreenMockupDialog` 并打开。选中条目后，右侧详情卡片（以及「还没有译文」的
+未翻译面板）标题旁也有一个更显眼的「UI 页面」按钮；`GET /translations/:entryId` 一并返回
+`screens`，所以详情不依赖列表那一行还在不在。对话框按 `?key=` 拿到 `containsKey`，自动选中
 **含这条 Key 的那一屏**，右侧条目定位到同一条。工具栏按钮维持原行为（聚焦当前选中条目）；
 关闭对话框时清掉行级聚焦，避免下一次打开还停在上一条。
 

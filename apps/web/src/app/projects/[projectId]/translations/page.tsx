@@ -34,6 +34,22 @@ const STATUS_FILTERS = ['ALL', 'UNTRANSLATED', 'DRAFT', 'PENDING_REVIEW', 'APPRO
 const NO_LOCALES: { code: string; name: string }[] = [];
 const PAGE_SIZES = [50, 100, 200] as const;
 
+/** The entry's UI screens, when it has any: one click to the screen that shows this copy. */
+function UiPageJump({ screens, onClick }: { screens?: { name: string }[]; onClick: () => void }) {
+  if (!screens?.length) return null;
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={onClick}
+      title={`在 UI 页面中查看：${screens.map((screen) => screen.name).join('、')}`}
+    >
+      <Monitor data-icon="inline-start" />
+      UI 页面{screens.length > 1 ? `（${screens.length}）` : ''}
+    </Button>
+  );
+}
+
 interface ProjectLocales {
   locales: { code: string; name: string }[];
   sourceLocale: string;
@@ -584,7 +600,10 @@ export default function TranslationsPage() {
                     {selectedItem.platform} · {filters.locale} · {selectedItem.namespace || '(no namespace)'} · 还没有译文
                   </CardDescription>
                 </div>
-                <StatusBadge status="UNTRANSLATED" />
+                <div className="flex items-center gap-2">
+                  <UiPageJump screens={selectedItem.screens} onClick={() => openMockupFor(selectedItem)} />
+                  <StatusBadge status="UNTRANSLATED" />
+                </div>
               </div>
             </CardHeader>
             <CardContent className="min-h-0 flex-1 overflow-hidden">
@@ -636,7 +655,10 @@ export default function TranslationsPage() {
                     {detail.platform} · {detail.locale} · {detail.namespace || '(no namespace)'} · rev {detail.revision}
                   </CardDescription>
                 </div>
-                <StatusBadge status={detail.status} />
+                <div className="flex items-center gap-2">
+                  <UiPageJump screens={detail.screens} onClick={() => openMockupFor(detail)} />
+                  <StatusBadge status={detail.status} />
+                </div>
               </div>
             </CardHeader>
             <CardContent className="min-h-0 flex-1 overflow-hidden">

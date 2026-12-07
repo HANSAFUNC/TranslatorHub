@@ -250,8 +250,12 @@ export class TranslationsService {
         throw new LocaleHubError(ErrorCode.NOT_FOUND, `Translation entry ${entryId} not found`, 404);
       }
       const qaIssues = await tx.qaIssue.findMany({ where: { entryId, status: 'OPEN' }, take: 20 });
+      const screens = await this.screensByKey(tx, projectId, [
+        { key: entry.key.key, namespace: entry.key.namespace.name },
+      ]);
       return {
         ...this.toListItem(entry as never),
+        screens: screens.get(`${entry.key.namespace.name}\u0000${entry.key.key}`) ?? [],
         sourceVersions: entry.key.sourceVersions.map((source) => ({
           id: source.id,
           version: source.version,
