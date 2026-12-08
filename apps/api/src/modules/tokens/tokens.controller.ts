@@ -33,7 +33,10 @@ export class TokensController {
     for (const projectId of body.projectIds) assertRole(actor, projectId, Role.DEVELOPER);
     if (!body.projectIds.length) assertRole(actor, '', Role.PROJECT_MANAGER);
 
-    const { token, tokenHash, tokenPrefix } = generateToken('mcp');
+    // The kind is what decides which surface this credential may be used on: an MCP token is
+    // refused by the REST API (`authenticateApiToken`), and an API token is the CLI/integration
+    // credential. Same table, same scopes; only the allowed door differs.
+    const { token, tokenHash, tokenPrefix } = generateToken(body.kind === 'API' ? 'api' : 'mcp');
     const expiresAt = new Date(Date.now() + body.expiresInDays * 24 * 60 * 60 * 1000);
     const scopes = body.scopes.filter((scope) => (ALL_MCP_SCOPES as string[]).includes(scope));
     const client = await this.prisma.tenant.withOrganization(actor.organizationId, (tx) =>
@@ -41,7 +44,7 @@ export class TokensController {
         data: {
           organizationId: actor.organizationId,
           userId: actor.userId,
-          kind: 'MCP',
+          kind: body.kind,
           name: body.name,
           tokenHash,
           tokenPrefix,
@@ -58,11 +61,12 @@ export class TokensController {
       action: 'mcp_token.create',
       resourceType: 'mcp_client',
       resourceId: client.id,
-      metadata: { name: body.name, scopes, projectIds: body.projectIds, expiresAt: expiresAt.toISOString() },
+      metadata: { name: body.name, kind: body.kind, scopes, projectIds: body.projectIds, expiresAt: expiresAt.toISOString() },
     });
     return {
       id: client.id,
       name: client.name,
+      kind: client.kind,
       tokenPrefix: client.tokenPrefix,
       scopes: client.scopes,
       projectIds: client.projectIds,

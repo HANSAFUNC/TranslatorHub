@@ -90,6 +90,8 @@ export interface SyncStatusResponse {
 export interface TokenRecord {
   id: string;
   name: string;
+  /** `MCP` tokens only reach the MCP surface; `API` tokens are the CLI/integration credential. */
+  kind: string;
   tokenPrefix: string;
   scopes: string[];
   projectIds: string[];
@@ -393,7 +395,13 @@ export class ApiClient {
     return this.request('GET', '/mcp-tokens');
   }
 
-  createToken(input: { name: string; scopes: string[]; projectIds: string[]; expiresInDays?: number }): Promise<{ id: string; token: string; tokenPrefix: string }> {
+  createToken(input: {
+    name: string;
+    kind?: 'MCP' | 'API';
+    scopes: string[];
+    projectIds: string[];
+    expiresInDays?: number;
+  }): Promise<{ id: string; token: string; tokenPrefix: string }> {
     return this.request('POST', '/mcp-tokens', { expiresInDays: 30, ...input });
   }
 

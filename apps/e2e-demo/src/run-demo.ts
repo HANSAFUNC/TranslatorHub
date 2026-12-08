@@ -88,9 +88,11 @@ async function main(): Promise<void> {
     project.locales.some((locale) => locale.code === 'ja-JP'),
   );
 
-  step('签发 MCP Token / issuing an MCP token', 'scopes: read, scan, preview, push, pull, apply');
+  // The CLI talks to REST, and MCP tokens are refused there — the demo issues the credential the
+  // CLI is actually allowed to use.
+  step('签发 API Token / issuing an API token', 'scopes: read, scan, preview, push, pull, apply');
   const issued = await issueToken(admin, project.id);
-  check('token issued', issued.token.startsWith('lh_mcp_'), issued.tokenPrefix);
+  check('token issued', issued.token.startsWith('lh_api_'), issued.tokenPrefix);
 
   // Point the repository at the project that was really created (the fixture ships a placeholder).
   const configPath = join(WORKSPACE, '.localehub', 'config.yaml');
@@ -380,6 +382,7 @@ async function issueToken(admin: ApiClient, projectId: string): Promise<{ token:
   for (const token of reusable) await admin.revokeToken(token.id);
   return admin.createToken({
     name: 'e2e-demo',
+    kind: 'API',
     scopes: [
       'project.read',
       'repository.scan',

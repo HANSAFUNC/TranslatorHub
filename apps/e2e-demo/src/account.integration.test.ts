@@ -123,10 +123,12 @@ describe('changing your own password', () => {
   });
 
   it('refuses an MCP token changing a password', async () => {
+    // An API token: MCP tokens are refused by the REST API (see the security suite), and this test
+    // is about the password route, not about the surface a token may reach.
     const issued = await call<{ token: string }>('/mcp-tokens', {
       method: 'POST',
       token: owner.token,
-      body: { name: 'account-suite', scopes: ['project.read'], projectIds: [], expiresInDays: 1 },
+      body: { name: 'account-suite', kind: 'API', scopes: ['project.read'], projectIds: [], expiresInDays: 1 },
     });
     expect(issued.status).toBe(201);
     const response = await call('/auth/password', {
@@ -157,10 +159,11 @@ describe('suspending an account', () => {
 
     // The MCP token is issued while the account is active, so the suspension has to invalidate an
     // already-issued credential — otherwise "suspend" would only affect future logins.
+    // API kind because the probe below makes a REST request; suspension must invalidate both kinds.
     const mcpToken = await call<{ token: string }>('/mcp-tokens', {
       method: 'POST',
       token: session,
-      body: { name: 'suspend-probe', scopes: ['project.read'], projectIds: [], expiresInDays: 1 },
+      body: { name: 'suspend-probe', kind: 'API', scopes: ['project.read'], projectIds: [], expiresInDays: 1 },
     });
 
     const suspended = await call(`/organization/members/${target.userId}/status`, {

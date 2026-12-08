@@ -168,7 +168,7 @@ function McpOnboarding({
       <Step
         n={1}
         title="签发一个 Token"
-        description="Token 决定 Agent 能做什么。只读场景给 project.read + translation.read + glossary.read；要让 Agent 写草稿再加 translation.write。"
+        description="Token 决定 Agent 能做什么。用途选「MCP（Agent 交互）」；只读场景给 project.read + translation.read + glossary.read，要让 Agent 写草稿再加 translation.write。MCP Token 只能连 MCP，不能调 REST API。"
       >
         <Button asChild>
           <Link href="/developers/tokens">
@@ -177,7 +177,7 @@ function McpOnboarding({
           </Link>
         </Button>
         <p className="text-muted-foreground text-xs">
-          明文只显示一次。存进环境变量，别提交到 Git：
+          明文只显示一次。存进环境变量，别提交到 Git（给 MCP 客户端用；CLI 请用「API（CLI / 集成）」用途的 Token）：
           <code className="bg-muted ml-1 rounded px-1 font-mono">export LOCALEHUB_TOKEN=&quot;lh_mcp_…&quot;</code>
         </p>
       </Step>

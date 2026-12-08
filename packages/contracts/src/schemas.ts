@@ -233,6 +233,11 @@ export const mcpScopeSchema = z.enum(Object.values(McpScope) as [string, ...stri
 
 export const createMcpTokenSchema = z.object({
   name: z.string().min(1).max(120),
+  /**
+   * MCP tokens may only talk to the MCP surface; API tokens are for the REST API (CLI, CI).
+   * Defaults to MCP because that is the surface this page has always minted for.
+   */
+  kind: z.enum(['MCP', 'API']).default('MCP'),
   scopes: z.array(mcpScopeSchema).min(1),
   projectIds: z.array(z.string()).default([]),
   expiresInDays: z.number().int().positive().max(365).default(30),

@@ -110,6 +110,8 @@ beforeAll(async () => {
 
   const issued = await admin.createToken({
     name: `it-${runId}`,
+    // The CLI talks to REST; MCP tokens are refused there.
+    kind: 'API',
     scopes: [
       'project.read',
       'repository.scan',
@@ -382,6 +384,7 @@ describe('acceptance: local repository ↔ platform sync', () => {
   it('test_mcp_scope_enforced: a token without sync.push cannot push', async () => {
     const readOnly = await admin.createToken({
       name: `ro-${runId}`,
+      kind: 'API',
       scopes: ['project.read', 'repository.scan', 'sync.preview'],
       projectIds: [session.projectId],
       expiresInDays: 1,

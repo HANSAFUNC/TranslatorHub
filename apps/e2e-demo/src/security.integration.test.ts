@@ -318,10 +318,12 @@ describe('MCP token permissions', () => {
     expect(created.status, JSON.stringify(created.body.error)).toBe(201);
     const projectId = created.body.data!.id;
 
+    // API kind: MCP tokens are refused at the door now (the next test), and this one is about the
+    // configuration rule behind it.
     const minted = await call<{ token: string }>('/mcp-tokens', {
       method: 'POST',
       token: session.token,
-      body: { name: `config-guard-${runId}`, scopes: ['project.read'], projectIds: [projectId], expiresInDays: 1 },
+      body: { name: `config-guard-${runId}`, kind: 'API', scopes: ['project.read'], projectIds: [projectId], expiresInDays: 1 },
     });
     expect(minted.status).toBe(201);
     const agentToken = minted.body.data!.token;
@@ -353,6 +355,35 @@ describe('MCP token permissions', () => {
       body: { name: 'Renamed by owner' },
     });
     expect(allowed.status).toBe(200);
+  });
+
+  it('keeps MCP tokens off the REST API, while API tokens still work there', async () => {
+    // External agents interact through MCP only. A token minted for MCP is refused by the REST
+    // API even though it is valid and carries the scope; the CLI/integration credential is the
+    // API token, which is the same table and the same scopes but a different door.
+    const mcpToken = await call<{ token: string }>('/mcp-tokens', {
+      method: 'POST',
+      token: session.token,
+      body: { name: `rest-guard-mcp-${runId}`, kind: 'MCP', scopes: ['project.read'], expiresInDays: 1 },
+    });
+    expect(mcpToken.status).toBe(201);
+    expect(mcpToken.body.data!.token.startsWith('lh_mcp_')).toBe(true);
+
+    const refused = await call('/projects', { token: mcpToken.body.data!.token });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error?.code).toBe('POLICY_VIOLATION');
+    expect(refused.body.error?.message).toContain('MCP');
+
+    const apiToken = await call<{ token: string }>('/mcp-tokens', {
+      method: 'POST',
+      token: session.token,
+      body: { name: `rest-guard-api-${runId}`, kind: 'API', scopes: ['project.read'], expiresInDays: 1 },
+    });
+    expect(apiToken.status).toBe(201);
+    expect(apiToken.body.data!.token.startsWith('lh_api_')).toBe(true);
+
+    const allowed = await call('/projects', { token: apiToken.body.data!.token });
+    expect(allowed.status, JSON.stringify(allowed.body.error)).toBe(200);
   });
 });
 

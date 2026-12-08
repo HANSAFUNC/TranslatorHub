@@ -546,7 +546,10 @@ key 按屏幕上的文字反查平台自己的译文（\`--keys\` 可以给一�
 
 ## 7. 传完先看 \`report\`，再决定下一次怎么传
 
-**REST 调用时，返回值外面还有一层统一信封。** 上传接口返回的是
+**MCP Token 只能走 MCP，不能直接调 REST API**（会以 \`POLICY_VIOLATION\` 拒绝）。下面的 REST 信封是给
+**API Token（lh_api_…）与登录会话** 看的——CLI/集成用那种；你用 MCP 工具时没有这一层，工具返回的就是 data 里的那份。
+
+**用 API Token / 登录会话调 REST 时，返回值外面还有一层统一信封。** 上传接口返回的是
 \`{"success": true, "data": {"mockupId": …, "name": …, "markers": {…}, "report": {…}, "imagePath": …}}\`——
 \`markers\` / \`report\` 都在 \`data\` 下面。照顶层读 \`resp["report"]\` 不会报错，只会每屏都拿到空，
 把「读不到」当成「没有 findings」（现场真发生过：一批脚本把 236 屏全记成了 \`findings: []\`，而平台上
@@ -784,7 +787,8 @@ info 那些是平台说一声——脚本不会跑、素材在网络上、这一
 
 **不确定就先查，不要猜**：\`search_translation_keys(query="期待你在院制课")\` 看一眼平台侧原样是什么。
 返回是 JSON，两种写法在 JSON 里长得**不一样**：真换行显示成 \`\\n\`（一个反斜杠），
-字面的两个字符显示成 \`\\\\n\`（两个反斜杠）。REST \`GET /api/v1/projects/:id/keys?search=…\` 同理。
+字面的两个字符显示成 \`\\\\n\`（两个反斜杠）。要按 key 名/原文/译文查，用 MCP 的
+\`search_translation_keys\`（REST 的 \`/projects/:id/keys?search=…\` 只给 API Token 与会话用）。
 查到平台侧是**字面 \`\\\`+\`n\`** 就写字面——**以平台侧的实测为准**，本表只是正常情况。
 （项目是别的途径导进来的、或平台侧本来就是字面写法时，这条表和实测会相反，按实测。）
 

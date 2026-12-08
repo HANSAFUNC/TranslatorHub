@@ -211,6 +211,9 @@ beforeAll(async () => {
     token: session.token,
     body: {
       name: 'glossary-suite',
+      // API kind: this token is also used for a REST read below (to prove lastUsedAt is touched).
+      // The MCP server accepts it too — the kinds split which REST surface is reachable, not MCP.
+      kind: 'API',
       scopes: ['project.read', 'repository.scan', 'sync.preview', 'sync.push', 'translation.read', 'glossary.read', 'glossary.write'],
       projectIds: [],
       expiresInDays: 1,
@@ -218,6 +221,7 @@ beforeAll(async () => {
   });
   expect(issued.status, JSON.stringify(issued.body.error)).toBe(201);
 
+  // Used for both the MCP client and a REST read below; API tokens are accepted on both surfaces.
   mcpToken = issued.body.data!.token;
 
   /**

@@ -638,6 +638,14 @@
                     "minLength": 1,
                     "maxLength": 120
                   },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "MCP",
+                      "API"
+                    ],
+                    "default": "MCP"
+                  },
                   "scopes": {
                     "type": "array",
                     "items": {

@@ -125,6 +125,17 @@ export class AuthGuard implements CanActivate {
     if (!membership) {
       throw new LocaleHubError(ErrorCode.ORGANIZATION_ACCESS_DENIED, 'Token owner is not a member of the organization', 403);
     }
+    // MCP tokens belong to the MCP surface. Letting them call REST directly bypasses the tool
+    // contracts the agent was told to follow — the audit trail showed MCP-token uploads arriving
+    // with `via: api`, which is exactly this door. CLI and integrations use an API token
+    // (`lh_api_…`) or a login session instead.
+    if (client.kind === 'MCP') {
+      throw new LocaleHubError(
+        ErrorCode.POLICY_VIOLATION,
+        'MCP Token 只能通过 MCP 服务（/mcp）交互，不能直接调用 REST API。CLI / 集成请使用 API Token（lh_api_…）或登录会话。',
+        403,
+      );
+    }
     const projectRoles: Record<string, Role | null> = {};
     for (const role of client.user.projectRoles) projectRoles[role.projectId] = role.role as Role;
 

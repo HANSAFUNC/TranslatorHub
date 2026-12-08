@@ -3658,6 +3658,30 @@ MCP 的 `upload_screen_mockup`、REST 的 `POST /mockups`、`MockupExpectations`
 fr-FR 与 android 均被拒，语言/端没有写进去）；bootstrap 里原来「Agent 导入自动扩充」的 4 条改为
 「Agent 被拒 + 人配置后 Agent 导入成功 + 审计里没有新增」。单元 **752**；集成 **220**（16 文件，含 Agent 被拒、人配置后 Agent 导入成功、审计里没有新增的用例）；部署镜像 `443935b7d779`。
 
+### 1.105 外部只能通过 MCP 交互：MCP Token 拒绝 REST，Token 分用途
+
+规则：**MCP Token 只能通过 MCP 服务交互，不能直接调 REST API。** 认证层在 `authenticateApiToken` 里
+按 `mcp_clients.kind` 分流：`kind = MCP` 的 Token 调 `/api/v1/*` 一律 403 `POLICY_VIOLATION`，消息指向
+「CLI / 集成请使用 API Token 或登录会话」。MCP 服务本身不经过 REST（它直接读库），所以不受影响。
+这条堵的是 MCP Token 绕过工具契约直接打 REST 的口子——审计里出现过 `via: api` 的 MCP Token 上传。
+
+**Token 分用途。** 签发 Token 的表单新增「用途」：
+- **MCP（Agent 交互）**：只能连 `/mcp`，默认值；
+- **API（CLI / 集成）**：`lh_api_…`，可以调 REST，是 CLI/CI 用的凭据。
+
+两种 Token 共用同一张表、同一套 scopes 与项目绑定，只是允许进的门不同；MCP 服务两种都接受（API Token
+连 MCP 也只受工具 scope 约束）。Token 列表第二行显示用途。
+
+**工程侧同步**：验收演示原来用 MCP Token 跑 CLI，改为签发 API Token（`lh_api_` 前缀断言）；
+account / glossary 套件里用 REST 的 Token 改签 API 用途；security 套件里配置守卫用 API 用途的 Token
+测（否则会先被 REST 门卫拦下），并新增一条「MCP Token 调 REST 403 / API Token 200」的用例。
+
+**文档**：指南 §7 写明 MCP Token 不能调 REST、REST 信封只对 API Token/会话有意义；按值查 key 的示例改成
+MCP 的 `search_translation_keys`；`docs/API.md` 认证一节、`docs/MCP.md` 第 1 步、`docs/QUICKSTART.md`
+都按用途区分。`docs/openapi.json` 重新生成（`kind` 字段）。
+
+**验证**：单元 **752**；集成 **221**（16 文件，含 MCP Token 调 REST 403 / API Token 200 的用例）；api/worker/mcp-remote 镜像 `492d73d7eeb2`、web `dad73bc4196e`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

@@ -308,7 +308,7 @@ export default function DashboardPage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-2 text-sm">
             <ol className="text-muted-foreground flex list-decimal flex-col gap-1 pl-4">
-              <li>在「API / MCP Token」签发含 sync.push + translation.apply 的 Token</li>
+              <li>在「API / MCP Token」签发用途为「API（CLI / 集成）」、含 sync.push + translation.apply 的 Token</li>
               <li>
                 在仓库执行 <span className="font-mono text-xs">localehub init</span> 并导出 LOCALEHUB_TOKEN
               </li>

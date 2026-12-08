@@ -7,7 +7,9 @@
 { "success": false, "error": { "code": "SYNC_PLAN_EXPIRED", "message": "…", "details": {}, "requestId": "…" } }
 ```
 
-认证：`Authorization: Bearer <session-jwt | lh_mcp_… | lh_api_…>`。
+认证：`Authorization: Bearer <session-jwt | lh_api_…>`。**`lh_mcp_…` Token 不能调用 REST API**——它只能通过
+MCP 服务（`/mcp`）交互，直接调 REST 会得到 403 `POLICY_VIOLATION`；CLI/集成请签发 API Token（`lh_api_…`）
+或使用登录会话。
 浏览器会话同时下发 `localehub_session` HttpOnly Cookie。每个请求都会带 `x-request-id`
 （可由客户端提供）。
 
@@ -75,7 +77,7 @@
 | 凭据         | 使用者                    | 传递方式                                                               | 附加要求                                                                      |
 | ------------ | ------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | 会话 Cookie  | 浏览器（Web 后台）        | `localehub_session`，HttpOnly + SameSite=Lax，`credentials: 'include'` | 写请求必须带 `X-CSRF-Token`，其值等于可读的 `localehub_csrf` Cookie（双提交） |
-| Bearer Token | CLI、Remote MCP、集成脚本 | `Authorization: Bearer <lh_mcp_… \| lh_api_… \| 会话 JWT>`             | 无（凭据由调用方主动附加）                                                    |
+| Bearer Token | CLI、集成脚本 | `Authorization: Bearer <lh_api_… \| 会话 JWT>`（`lh_mcp_…` 只用于 `/mcp`） | 无（凭据由调用方主动附加）                                                    |
 
 浏览器不再把任何凭据放进 `localStorage`。Cookie 凭据是浏览器自动附带的，因此写请求（POST / PUT /
 PATCH / DELETE）额外做两层校验：`Origin`/`Referer` 必须属于本部署（`CORS_ORIGINS`，未配置时默认

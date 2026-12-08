@@ -40,7 +40,8 @@ node /path/to/localehub/apps/cli/dist/bin.js init \
   --source-locale en-US \
   --locales ja-JP,zh-CN
 
-# 在平台「开发者 → API / MCP Token」签发一个含 sync.push + translation.apply 的 Token
+# 在平台「开发者 → API / MCP Token」签发一个用途为「API（CLI / 集成）」、含 sync.push + translation.apply 的 Token
+# （MCP 用途的 Token 只能走 MCP，不能调 CLI 使用的 REST API）
 export LOCALEHUB_TOKEN="lh_mcp_..."
 
 # init 生成的是通用模板，paths 默认指向 `locales/**`。改成你仓库的真实布局，

@@ -10,6 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -74,6 +75,9 @@ export default function TokensPage() {
     me?.role === 'ORG_OWNER' || me?.role === 'ORG_ADMIN' || me?.role === 'PROJECT_MANAGER' || Boolean(me?.isPlatformAdmin);
 
   const [name, setName] = useState('my-laptop');
+  // MCP tokens may only talk to the MCP surface; API tokens are the CLI/CI credential that may call
+  // REST. The kind is what the API enforces, not a label.
+  const [kind, setKind] = useState<'MCP' | 'API'>('MCP');
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [scopes, setScopes] = useState<string[]>(DEFAULT_SCOPES);
   const [expiresInDays, setExpiresInDays] = useState(30);
@@ -90,6 +94,7 @@ export default function TokensPage() {
     try {
       const result = await post<{ token: string; tokenPrefix: string }>('/mcp-tokens', {
         name,
+        kind,
         scopes,
         projectIds: projectIds.length ? projectIds : (projects?.map((project) => project.id) ?? []),
         expiresInDays,
@@ -139,8 +144,13 @@ export default function TokensPage() {
               </Button>
             </div>
             <p className="text-muted-foreground text-xs">
-              在仓库里使用：<code className="font-mono">export LOCALEHUB_TOKEN=&quot;{issued.token.slice(0, 16)}…&quot;</code>
-              。不要提交到 Git，也不要写进 <code className="font-mono">.localehub/config.yaml</code>。
+              {kind === 'MCP'
+                ? '把这个 Token 填进 MCP 客户端配置；MCP Token 不能直接调用 REST API。'
+                : '在 CLI / CI 里使用：'}
+              {kind === 'API' ? (
+                <code className="font-mono">export LOCALEHUB_TOKEN=&quot;{issued.token.slice(0, 16)}…&quot;</code>
+              ) : null}
+              {' '}不要提交到 Git，也不要写进 <code className="font-mono">.localehub/config.yaml</code>。
             </p>
             <Button variant="ghost" size="sm" onClick={() => setIssued(null)}>
               我已保存，关闭
@@ -165,10 +175,24 @@ export default function TokensPage() {
           <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
             <ScrollArea className="-mr-3 min-h-0 flex-1 pr-3">
               <div className="flex flex-col gap-4">
-                <FieldGroup className="grid gap-4 sm:grid-cols-2">
+                <FieldGroup className="grid gap-4 sm:grid-cols-3">
                   <Field>
                     <FieldLabel htmlFor="token-name">名称</FieldLabel>
                     <Input id="token-name" value={name} onChange={(event) => setName(event.target.value)} />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="token-kind">用途</FieldLabel>
+                    <Select value={kind} onValueChange={(value) => setKind(value as 'MCP' | 'API')}>
+                      <SelectTrigger id="token-kind" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value="MCP">MCP（Agent 交互）</SelectItem>
+                          <SelectItem value="API">API（CLI / 集成）</SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="expires">有效期（天）</FieldLabel>
@@ -303,7 +327,8 @@ export default function TokensPage() {
                         <TableCell className="min-w-0 whitespace-normal">
                           <div className="break-words font-medium">{token.name}</div>
                           <div className="text-muted-foreground text-xs">
-                            {token.scopes.length} scopes · {token.projectIds.length} 个项目 · 最近使用 {timeAgo(token.lastUsedAt)}
+                            {token.kind === 'API' ? 'API / CLI' : 'MCP'} · {token.scopes.length} scopes ·{' '}
+                            {token.projectIds.length} 个项目 · 最近使用 {timeAgo(token.lastUsedAt)}
                           </div>
                         </TableCell>
                         <TableCell className="font-mono text-xs">{token.tokenPrefix}…</TableCell>
