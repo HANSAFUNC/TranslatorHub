@@ -311,7 +311,8 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
     'import_translations',
     '把本地语言文件的内容导入项目（建立 Key、源文版本与译文）。是你读文件、平台收内容：平台看不到你的磁盘。' +
       '入参：{project_id, confirm, files:[{path, locale, platform, namespace?, entries:[{key,value}]}]}。' +
-      'locale 按仓库实际目录填（zh-Hans.lproj 就传 zh-Hans）：等价标签归入已有语言、项目没有的自动新增，' +
+      'locale 按仓库实际目录填（zh-Hans.lproj 就传 zh-Hans）：等价标签归入已有语言；' +
+      '项目没有的语言/端 Agent 不能自动新增（POLICY_VIOLATION）——先让项目管理员在设置里添加，或用 create_project 声明。' +
       '两者都在返回值的 expansion 里报告。platform 默认 web，iOS 要传 ios；多张字符串表用 namespace 区分。' +
       '批量写入有 60 秒预算（不是普通接口的 5 秒）：真正的上限是请求体，几千条一批没问题，超时整批回滚。' +
       '默认 confirm=false 只报告不写入。细节见资源 localehub://import-guide。',

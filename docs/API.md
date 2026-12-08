@@ -123,6 +123,12 @@ public 路由不受影响，负载均衡仍可探测。
 保存草稿会校验占位符一致性，不一致返回 `PLACEHOLDER_MISMATCH`。
 批准 `STALE` 译文返回 `STALE_TRANSLATION`。
 
+**项目配置只允许人改。** 上表里所有会改变已有项目配置的写操作（`PATCH /projects/:id`、语言/端的增删、
+`DELETE /projects/:id`）对 MCP Token 一律返回 **403 `POLICY_VIOLATION`**——即使这个 Token 由项目管理员签发、
+角色检查本来会通过。Agent 读配置、在配置内工作。导入（`/sync/scans`、MCP `import_translations`）也不会
+替 Agent 新增语言或端：项目没配置的会先拒绝，人通过 UI/CLI 导入时仍按仓库自动扩充。`POST /projects`（新建）
+不受影响。
+
 **删除项目**（`DELETE /projects/:projectId`）需要 `confirmName` 与项目名完全一致：缺参数返回 422 并
 说明要传什么，名字不符同样 422。这个项目下的 Key、译文、UI 页面与同步记录会级联删除，**没有撤销**；
 仓库里的语言文件不受影响。`GET /projects` 与 `GET /projects/:projectId` 的 `role` 字段是调用者的**有效

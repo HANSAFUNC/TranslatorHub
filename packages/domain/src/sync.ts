@@ -185,6 +185,7 @@ export class SyncService {
           ...payload.entries.map((entry) => entry.platform).filter((platform): platform is PlatformName => Boolean(platform)),
         ],
         dryRun: false,
+        allowShapeExpansion: actor.actorType !== 'mcp',
       });
       const files = payload.files.map((file) => ({ ...file, locale: resolve(file.locale) }));
       /**
@@ -675,6 +676,7 @@ export class SyncService {
             projectId: plan.projectId,
             code: identity.locale,
             isSource: identity.locale === project.sourceLocale,
+            allowCreate: actor.actorType !== 'mcp',
           });
           const keyId = await ensureTranslationKey(tx, {
             organizationId: actor.organizationId,
@@ -947,6 +949,14 @@ export class SyncService {
       locales: string[];
       platforms: PlatformName[];
       dryRun: boolean;
+      /**
+       * Whether an unknown locale/platform may be added to the project.
+       *
+       * People may — a repository is the authority on which languages it holds, and the UI/CLI
+       * import has always added them. Agents may not: project configuration is a human decision
+       * (see `assertHumanConfiguration`), so an MCP actor gets a policy refusal instead.
+       */
+      allowShapeExpansion: boolean;
     },
   ): Promise<{ expansion: ProjectShapeExpansion; resolve: (raw: string) => string }> {
     const rows = await tx.locale.findMany({ where: { projectId: params.projectId }, select: { code: true } });
@@ -968,6 +978,14 @@ export class SyncService {
         );
       }
       if (resolution.reason === 'new') {
+        if (!params.allowShapeExpansion) {
+          throw new LocaleHubError(
+            ErrorCode.POLICY_VIOLATION,
+            `项目没有配置语言 ${raw}（解析为 ${resolution.code}）。Agent 不能修改项目配置——请项目管理员在「项目设置」里添加该语言后再导入。`,
+            403,
+            { locale: resolution.code },
+          );
+        }
         known.push(resolution.code);
         expansion.localesAdded.push(resolution.code);
       } else if (resolution.code !== raw) {
@@ -989,6 +1007,14 @@ export class SyncService {
     });
     for (const platform of new Set(params.platforms)) {
       if (existingPlatforms.some((row) => row.platform === platform)) continue;
+      if (!params.allowShapeExpansion) {
+        throw new LocaleHubError(
+          ErrorCode.POLICY_VIOLATION,
+          `项目没有配置端 ${platform}。Agent 不能修改项目配置——请项目管理员在「项目设置」里添加该端后再导入。`,
+          403,
+          { platform },
+        );
+      }
       expansion.platformsAdded.push(platform);
       if (params.dryRun) continue;
       await tx.projectPlatform.create({
@@ -1031,6 +1057,7 @@ export class SyncService {
         locales: params.locales,
         platforms: params.platforms,
         dryRun: true,
+        allowShapeExpansion: actor.actorType !== 'mcp',
       });
       return expansion;
     });
@@ -1038,13 +1065,21 @@ export class SyncService {
 
   private async ensureLocale(
     tx: Prisma.TransactionClient,
-    params: { organizationId: string; projectId: string; code: string; isSource: boolean },
+    params: { organizationId: string; projectId: string; code: string; isSource: boolean; allowCreate: boolean },
   ): Promise<string> {
     const existing = await tx.locale.findUnique({
       where: { projectId_code: { projectId: params.projectId, code: params.code } },
       select: { id: true },
     });
     if (existing) return existing.id;
+    if (!params.allowCreate) {
+      throw new LocaleHubError(
+        ErrorCode.POLICY_VIOLATION,
+        `项目没有配置语言 ${params.code}。Agent 不能修改项目配置——请项目管理员在「项目设置」里添加该语言后再导入。`,
+        403,
+        { locale: params.code },
+      );
+    }
     const created = await tx.locale.create({
       data: {
         organizationId: params.organizationId,

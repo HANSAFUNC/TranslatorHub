@@ -3630,6 +3630,34 @@ MCP 的 `upload_screen_mockup`、REST 的 `POST /mockups`、`MockupExpectations`
 **验证**：单元测试 **750**（+1 条 shortPage）；集成测试 **218**（16 文件，含发布后重读用例）；
 `pnpm lint` 0、typecheck 17、build 通过；部署镜像 `6fba80cd7565`；反馈队列 50 fixed / 3 wontfix / 0 open。
 
+### 1.104 Agent 不允许修改项目配置
+
+规则：**已有项目的配置是人的决定**。MCP Token 往往由项目管理员签发、角色检查本来会通过，但角色说的是
+「这个人能做什么」，不是「Agent 能替他决定什么」。Agent 读配置、在配置内工作。
+
+**直接改配置的入口一律 403。** 新增 `@localehub/permissions` 的 `assertHumanConfiguration(actor, action)`：
+非 `user` 的 actor 抛 `POLICY_VIOLATION`（403）。`ProjectsService` 的 `update`（名称/描述/sourceLocale/
+默认端/aiPolicy/platforms）、`remove`、`addLocale` / `removeLocale`、`addPlatformSafe` /
+`removePlatformSafe` 全部加上这道检查。所以 `PATCH /projects/:id`、语言/端的增删、`DELETE /projects/:id`
+对 Agent 都是 403，即使它能通过角色守卫。
+
+**间接改配置的入口也堵住。** 导入/同步会在 `expandProjectShape` 里按仓库自动新增语言与端——现在对
+`actorType === 'mcp'` 不再新增：项目没配置的语言/端直接 `POLICY_VIOLATION`，错误里写明「请项目管理员在
+项目设置里添加」；push 时 `ensureLocale` 也不再替 Agent 创建（并发/旧计划的兜底）。人通过 UI/CLI 导入
+仍然自动扩充，行为不变。
+
+**新建项目不受影响。** `POST /projects` 与 MCP `create_project` 仍可用：那是「创建一个新项目并一次声明
+它的形状」，不是修改已有配置；创建后要再改，仍然只能由人操作。
+
+**文档与提示**：指南 §0/§2/§4 与 `import_translations`、`file.locale`、`file.platform` 的描述都改成
+「Agent 不会自动新增，先让管理员添加或用 create_project 声明」；`docs/MCP.md` §2.9 按人/Agent 分列；
+`docs/API.md` 项目一节写明哪些写操作对 MCP Token 是 403。
+
+**测试**：新增 2 条 permissions 单测（人放行 / Agent 即使带 ORG_OWNER 角色也拒绝）；security 集成 +1
+（PATCH / locales / platforms 三条都 403、项目形状未变、人仍然可以改）；mockups 集成 +1（Agent 导入
+fr-FR 与 android 均被拒，语言/端没有写进去）；bootstrap 里原来「Agent 导入自动扩充」的 4 条改为
+「Agent 被拒 + 人配置后 Agent 导入成功 + 审计里没有新增」。单元 **752**；集成 **220**（16 文件，含 Agent 被拒、人配置后 Agent 导入成功、审计里没有新增的用例）；部署镜像 `443935b7d779`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ErrorCode, LocaleHubError, Role, canonicalizeLocaleTag, isValidLocaleTag, localeDisplayName, resolveLocaleTag } from '@localehub/contracts';
-import { assertRole, highestRole, type ActorContext } from '@localehub/permissions';
+import { assertHumanConfiguration, assertRole, highestRole, type ActorContext } from '@localehub/permissions';
 import { createProject, emitProjectEvent, slugify } from '@localehub/domain';
 import { PrismaService } from '../../common/prisma.service';
 
@@ -107,6 +107,7 @@ export class ProjectsService {
     },
   ) {
     assertRole(actor, projectId, Role.PROJECT_MANAGER);
+    assertHumanConfiguration(actor, '修改项目');
     return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
       const current = await tx.project.findUniqueOrThrow({
         where: { id: projectId },
@@ -210,6 +211,7 @@ export class ProjectsService {
    */
   async remove(actor: ActorContext, projectId: string, confirmName?: string): Promise<{ deleted: true; id: string }> {
     assertRole(actor, projectId, Role.PROJECT_MANAGER);
+    assertHumanConfiguration(actor, '删除项目');
     return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
       const project = await tx.project.findUnique({ where: { id: projectId }, select: { name: true } });
       if (!project) throw new LocaleHubError(ErrorCode.NOT_FOUND, `Project ${projectId} not found`, 404);
@@ -245,6 +247,7 @@ export class ProjectsService {
 
   async addLocale(actor: ActorContext, projectId: string, input: { code: string; name?: string }) {
     assertRole(actor, projectId, Role.PROJECT_MANAGER);
+    assertHumanConfiguration(actor, '添加语言');
     if (!isValidLocaleTag(input.code)) {
       throw new LocaleHubError(ErrorCode.INVALID_LOCALE, `Invalid locale: ${input.code}`, 422);
     }
@@ -285,6 +288,7 @@ export class ProjectsService {
 
   async removeLocale(actor: ActorContext, projectId: string, code: string) {
     assertRole(actor, projectId, Role.PROJECT_MANAGER);
+    assertHumanConfiguration(actor, '删除语言');
     return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
       const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { sourceLocale: true } });
       if (canonicalizeLocaleTag(code) === project.sourceLocale) {
@@ -322,6 +326,7 @@ export class ProjectsService {
 
   async removePlatformSafe(actor: ActorContext, projectId: string, platform: string) {
     assertRole(actor, projectId, Role.PROJECT_MANAGER);
+    assertHumanConfiguration(actor, '删除端');
     return this.prisma.tenant.withOrganization(actor.organizationId, async (tx) => {
       const remaining = await tx.projectPlatform.count({ where: { projectId } });
       if (remaining <= 1) {
@@ -344,6 +349,7 @@ export class ProjectsService {
 
   async addPlatformSafe(actor: ActorContext, projectId: string, platform: string) {
     assertRole(actor, projectId, Role.PROJECT_MANAGER);
+    assertHumanConfiguration(actor, '添加端');
     return this.prisma.tenant.withOrganization(actor.organizationId, (tx) =>
       tx.projectPlatform.upsert({
         where: { projectId_platform: { projectId, platform: platform as never } },

@@ -27,7 +27,7 @@ export const REMOTE_MCP_INSTRUCTIONS = [
   '',
   '上传（import_translations）前必读 localehub://import-guide。三条最容易出错的规则：',
   '· locale 按仓库实际目录填（zh-Hans.lproj 就传 zh-Hans）：等价的标签会归入项目已有的语言（zh-Hans → zh-CN，或 en → 项目里**唯一**的 en-*；有两个 en-US/en-GB 时会被判歧义而拒绝），',
-  '  项目没有的语言会自动新增并在返回值与审计里报告；只有「项目同时有 zh-CN 和 zh-TW，来的却是 zh」这种无法判断的情况才会被拒；',
+  '  项目没有的语言：**Agent 不会自动新增**——会以 POLICY_VIOLATION 拒绝，请项目管理员先在项目设置里添加；人通过 UI/CLI 导入时仍会自动新增，并在返回值与审计里报告。只有「项目同时有 zh-CN 和 zh-TW，来的却是 zh」这种无法判断的情况才会被拒；',
   '· platform 默认是 web，iOS 必须显式传 ios，且要与仓库配置里的 platform 一致；项目没有这个端也会自动加上；',
   '· 一次调用放多少由**体积**决定，不由条数：批量写入有 60 秒预算（实测一个 10,400 条的项目按每批 800 全部通过），',
   '  真正的限制是请求体（仓库扫描上传 8 MB，MCP 传输 4 MB）。超时会整批回滚、不会写半份，减小批次重跑即可。',
@@ -114,7 +114,7 @@ export const REMOTE_MCP_IMPORT_GUIDE = `# 把本地语言文件上传到平台
 | --- | --- |
 | 完全相同（项目有 \`zh-CN\`，你来 \`zh-CN\`） | 直接用 |
 | 等价标签（项目有 \`zh-CN\`，你来 \`zh-Hans\`；项目有 \`en-US\`，你来 \`en\`） | 归入已有的那个，并在返回值 \`expansion.localesMatched\` 里报告 |
-| 项目没有（项目只有 \`en-US\`，你来 \`fr-FR\`） | **自动新增**，带可读名字（**中文**：\`法语（法国）\`），在 \`expansion.localesAdded\` 里报告 |
+| 项目没有（项目只有 \`en-US\`，你来 \`fr-FR\`） | **Agent 不会新增**：以 \`POLICY_VIOLATION\` 拒绝，请项目管理员先在「项目设置」里添加（人的 UI/CLI 导入仍会自动新增，带可读名字 \`法语（法国）\`，报告在 \`expansion.localesAdded\`） |
 | 无法判断（项目同时有 \`zh-CN\` 和 \`zh-TW\`，你来 \`zh\`） | **拒绝**并列出候选，要求传确切代码——猜错会把文本归到错误的语言下，且很难回头 |
 
 等价判断只在脚本与地区真正互替时成立（\`zh-Hans\` ↔ \`zh-CN\`、\`zh-Hant\` ↔ \`zh-TW\`），或标签是光秃秃的语言
@@ -127,7 +127,7 @@ export const REMOTE_MCP_IMPORT_GUIDE = `# 把本地语言文件上传到平台
 **platform 决定 key 的身份。** key 的身份是 \`(项目, platform, namespace, key)\`。要与
 \`.localehub/config.yaml\` 里文件映射的 \`platform\` 一致：导入成 \`web\`、之后用 \`ios\` 扫同一批文件，平台会认为是
 两套不相干的 key，表现为「一批新 key + 一批待归档」，不报错。iOS 用 \`ios\`，Android 用 \`android\`，
-多端共用一份文案用 \`universal\`。项目没有这个端时也会自动加上，并在 \`expansion.platformsAdded\` 里报告。
+多端共用一份文案用 \`universal\`。项目没有这个端时，Agent 会收到 \`POLICY_VIOLATION\`（请管理员添加或用 \`create_project\` 声明）；人的导入仍会自动加上，并在 \`expansion.platformsAdded\` 里报告。
 每条 key 的 platform 取它所属文件的 \`files[].platform\`——所以一个文件放什么端，是整批 key 的身份。
 （条目级的 \`platform\` 只有 REST 的 \`/sync/scans\` 收；MCP 这个工具的条目 schema 里没有它，写了会被丢掉。）
 
@@ -160,9 +160,9 @@ export const REMOTE_MCP_IMPORT_GUIDE = `# 把本地语言文件上传到平台
 1. \`get_project\` + \`list_project_locales\` —— 拿到 sourceLocale 与已有语言代码，**不要猜**。
 2. 若 platform 不对（例如项目建成了 \`web\` 但内容是 iOS），先处理它：MCP 里没有改 \`sourceLocale\` 的工具
    （\`import_translations\` 也不行）；项目还一条译文都没有时，编辑器设置页或 \`PATCH /projects/:id\` 可以改，
-   有了译文就只能重建；\`platform\` 则会在导入时
-   **自动加上**（项目没有这个端就新增，见 §2 与 \`expansion.platformsAdded\`），提前用 \`create_project\` 的
-   \`platforms\` 声明只是省掉这一步。项目还是空的时候重建最便宜。
+   有了译文就只能重建；\`platform\` 也不能由 Agent 在导入时新增（项目没有这个端会以
+   \`POLICY_VIOLATION\` 拒绝，见 §2），必须先用 \`create_project\` 的 \`platforms\` 声明好，或请管理员添加。
+   项目还是空的时候重建最便宜。
 3. 每个文件先 \`confirm: false\` 跑一次 dry run：核对 \`files[].isSource\`（源文判定按**归入之后**的代码算）、
    \`entryCount\`，以及 \`expansion\`——它会告诉你这次导入会新增哪些语言、把哪些标签归入已有语言、新增哪个端。
    dry run 只回答不写。

@@ -349,18 +349,21 @@ Token 推得上去、落不下来——这正是规格要的分离。
 分批依然值得做——请求体上限 4 MB，一次几万条没有必要——但**分批的理由不再是「否则必失败」**，而且
 超时整批回滚、重跑幂等（`unchanged` 会告诉你上次是否已生效）。
 
-### 2.9 仓库有、平台没有的语言：自动扩充
+### 2.9 仓库有、平台没有的语言：人自动扩充，Agent 拒绝
 
-项目已有的语言是既有事实，仓库自己有哪些语言同样是既有事实。所以导入时以仓库为准：
+项目已有的语言是既有事实，仓库自己有哪些语言同样是既有事实。**人**通过 UI/CLI 导入时以仓库为准自动扩充；
+**Agent（MCP）不能修改项目配置**，遇到项目没配置的语言或端会直接拒绝（`POLICY_VIOLATION`），
+需要项目管理员先在「项目设置」里添加，或在 `create_project` 时用 `locales` / `platforms` 一次声明。
 
 | 情况 | 平台怎么做 |
 | --- | --- |
 | 完全相同 | 直接用 |
 | 等价标签（项目 `zh-CN`，仓库 `zh-Hans`；项目 `en-US`，仓库 `en`） | 归入已有的那个，报告在 `expansion.localesMatched` |
-| 项目没有（仓库多了 `ko.lproj`） | **自动新增**，带中文可读名（`韩语`），报告在 `expansion.localesAdded` |
+| 项目没有（仓库多了 `ko.lproj`） | **人**：自动新增，带中文可读名（`韩语`），报告在 `expansion.localesAdded`；**Agent**：拒绝 `POLICY_VIOLATION` |
 | 无法判断（项目同时有 `zh-CN` 和 `zh-TW`，来的是 `zh`） | **拒绝**并列出候选，要求传确切代码 |
 
-端（`platform`）同理：项目只声明了 `web`，仓库来了 `ios` 的内容，就自动加上，报告在 `expansion.platformsAdded`。
+端（`platform`）同理：**人**的导入了 `ios` 会自动加上并报告在 `expansion.platformsAdded`；Agent 会收到
+`POLICY_VIOLATION`，先用 `create_project` 的 `platforms`（或让管理员添加）把端配好。
 
 **等价判断只在脚本与地区真正互替时成立**（`zh-Hans` ↔ `zh-CN`、`zh-Hant` ↔ `zh-TW`），或标签是光秃秃的语言
 （`ja` 对上唯一的 `ja-JP`）。它**不会**把 `zh-Hant` 认成 `zh-CN`——那会把繁体文本归到简体下。
@@ -372,7 +375,8 @@ Token 推得上去、落不下来——这正是规格要的分离。
 参照物——全程不报错。
 
 **dry run 也会报。** 「什么都没写」在调用方真正想知道「这次导入会让项目变成什么样」时是没用的，所以
-`confirm=false` 同样返回 `expansion`。
+人的 `confirm=false` 同样返回 `expansion`；Agent 的 dry run 遇到未配置的语言/端也会先拒绝——配置问题先解决，
+再看预览。
 
 **痕迹留在三处**：返回值、`sync.push` 审计行（`localesAdded` / `localesMatched` / `platformsAdded`），以及
 CLI 的 `localehub scan` 输出（`expanded` 字段直接给中文说明）。「这个 zh-Hant 是哪来的」因此有答案。

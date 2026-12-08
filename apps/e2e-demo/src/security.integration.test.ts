@@ -308,6 +308,52 @@ describe('MCP token permissions', () => {
     const allowed = await call(`/mcp-tokens/${tokenId}`, { method: 'DELETE', token: session.token });
     expect(allowed.status).toBe(200);
   });
+
+  it('refuses an MCP token changing project configuration, even one minted by the owner', async () => {
+    const created = await call<{ id: string }>('/projects', {
+      method: 'POST',
+      token: session.token,
+      body: { name: `Sec Config ${runId}`, sourceLocale: 'en-US', locales: ['ja-JP'], platforms: ['web'] },
+    });
+    expect(created.status, JSON.stringify(created.body.error)).toBe(201);
+    const projectId = created.body.data!.id;
+
+    const minted = await call<{ token: string }>('/mcp-tokens', {
+      method: 'POST',
+      token: session.token,
+      body: { name: `config-guard-${runId}`, scopes: ['project.read'], projectIds: [projectId], expiresInDays: 1 },
+    });
+    expect(minted.status).toBe(201);
+    const agentToken = minted.body.data!.token;
+
+    const attempts: { method: string; path: string; body?: unknown }[] = [
+      { method: 'PATCH', path: `/projects/${projectId}`, body: { name: 'Renamed by agent' } },
+      { method: 'POST', path: `/projects/${projectId}/locales`, body: { code: 'de-DE' } },
+      { method: 'POST', path: `/projects/${projectId}/platforms`, body: { platform: 'ios' } },
+    ];
+    for (const attempt of attempts) {
+      const refused = await call(attempt.path, { method: attempt.method, token: agentToken, body: attempt.body });
+      expect(refused.status, attempt.path).toBe(403);
+      expect(refused.body.error?.code, attempt.path).toBe('POLICY_VIOLATION');
+    }
+
+    // Refused before any write: the name, languages and platforms are exactly as a person left them.
+    const after = await call<{ name: string; locales: { code: string }[]; platforms: { platform: string }[] }>(
+      `/projects/${projectId}`,
+      { token: session.token },
+    );
+    expect(after.body.data!.name).toBe(`Sec Config ${runId}`);
+    expect(after.body.data!.locales.map((locale) => locale.code).sort()).toEqual(['en-US', 'ja-JP']);
+    expect(after.body.data!.platforms.map((platform) => platform.platform)).toEqual(['web']);
+
+    // A person still can: the rule is about who is acting, not about the role they carry.
+    const allowed = await call(`/projects/${projectId}`, {
+      method: 'PATCH',
+      token: session.token,
+      body: { name: 'Renamed by owner' },
+    });
+    expect(allowed.status).toBe(200);
+  });
 });
 
 describe('production transport guard', () => {

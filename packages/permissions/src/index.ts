@@ -57,6 +57,24 @@ export function assertRole(actor: ActorContext, projectId: string, required: Rol
   }
 }
 
+/**
+ * Project configuration is a human decision.
+ *
+ * An MCP token is minted by a person and carries that person's roles, but a role says what the
+ * person may do — not what an agent may decide on their behalf. Renaming a project, changing its
+ * source language, adding or removing locales/platforms, or deleting it is configuration: an agent
+ * reads it and works within it. Refused as a policy violation rather than a role error, because
+ * granting more roles would not change the answer.
+ */
+export function assertHumanConfiguration(actor: ActorContext, action: string): void {
+  if (actor.kind === 'user') return;
+  throw new LocaleHubError(
+    ErrorCode.POLICY_VIOLATION,
+    `${action}属于项目配置，只能由项目管理员在平台设置里完成；Agent / MCP Token 不能修改项目配置`,
+    403,
+  );
+}
+
 export function assertScope(actor: ActorContext, scope: McpScope): void {
   if (actor.isPlatformAdmin) return;
   if (actor.kind === 'user') return; // interactive sessions are governed by roles, not MCP scopes

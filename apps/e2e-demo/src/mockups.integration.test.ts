@@ -1021,6 +1021,54 @@ describe('screen mockups', () => {
     expect(japanese.some((row) => row.key === 'checkout.title' && row.value === 'お会計')).toBe(true);
   }, 60_000);
 
+  it('refuses an import that would add a language or a platform to the project', async () => {
+    // Project configuration is a human decision. The token here is minted by the project owner and
+    // could do this through the UI; as an agent it may not grow the project's shape.
+    const newLocale = await client!.callTool({
+      name: 'import_translations',
+      arguments: {
+        project_id: projectId,
+        confirm: true,
+        files: [
+          {
+            path: 'ios/fr-FR/Localizable.strings',
+            locale: 'fr-FR',
+            platform: 'ios',
+            entries: [{ key: 'checkout.title', value: 'Réserver' }],
+          },
+        ],
+      },
+    });
+    expect(newLocale.isError).toBe(true);
+    expect(JSON.stringify(newLocale.content)).toContain('不能修改项目配置');
+
+    const newPlatform = await client!.callTool({
+      name: 'import_translations',
+      arguments: {
+        project_id: projectId,
+        confirm: true,
+        files: [
+          {
+            path: 'android/ja-JP/strings.xml',
+            locale: 'ja-JP',
+            platform: 'android',
+            entries: [{ key: 'checkout.title', value: '予約' }],
+          },
+        ],
+      },
+    });
+    expect(newPlatform.isError).toBe(true);
+    expect(JSON.stringify(newPlatform.content)).toContain('不能修改项目配置');
+
+    // Refused before any write: neither the locale nor the platform joined the project.
+    const after = await call<{ locales: { code: string }[]; platforms: { platform: string }[] }>(
+      `/projects/${projectId}`,
+      { token: session.token },
+    );
+    expect(after.body.data!.locales.map((locale) => locale.code)).not.toContain('fr-FR');
+    expect(after.body.data!.platforms.map((platform) => platform.platform)).not.toContain('android');
+  }, 60_000);
+
   it('refuses a page with no keys to hang translations on, and says what to add', async () => {    const response = await call(`/projects/${projectId}/mockups`, {
       method: 'POST',
       token: session.token,

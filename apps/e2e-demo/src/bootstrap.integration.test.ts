@@ -732,57 +732,69 @@ describe('creating a project', () => {
       expect(entry.body.data?.locale).toBe('zh-CN');
     });
 
-    it('adds a language the project has never seen, and says which', async () => {
+    it('refuses to add a language the project has never seen, and says who can', async () => {
+      // Project configuration is a human decision: the agent may import into languages the project
+      // already has, not grow it. The refusal names the language and the way out.
+      const result = await importFiles(
+        zhProject,
+        [{ path: 'locales/fr-FR/a.json', locale: 'fr-FR', platform: 'web', entries: [{ key: 'greeting', value: 'Bonjour' }] }],
+        true,
+      );
+      expect(result.isError).toBe(true);
+      const message = JSON.stringify(result.content);
+      expect(message).toContain('fr-FR');
+      expect(message).toContain('不能修改项目配置');
+      // Nothing was added on the way to refusing.
+      expect((await localesOf(zhProject)).map((row) => row.code).sort()).toEqual(['en-US', 'zh-CN']);
+    });
+
+    it('refuses a platform the project does not declare, before writing anything', async () => {
+      // A dry run is refused too: the answer is "a human has to configure this", not a preview of a
+      // change the caller is not allowed to make.
+      const result = await importFiles(
+        zhProject,
+        [
+          {
+            path: 'ios/ja.lproj/Localizable.strings',
+            locale: 'ja-JP',
+            platform: 'ios',
+            namespace: 'Localizable',
+            entries: [{ key: 'greeting', value: 'こんにちは' }],
+          },
+        ],
+        false,
+      );
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('不能修改项目配置');
+      const project = await call<{ platforms: { platform: string }[] }>(`/projects/${zhProject}`, {
+        token: session.token,
+      });
+      expect((project.body.data?.platforms ?? []).map((row) => row.platform)).toEqual(['web']);
+      expect((await localesOf(zhProject)).map((row) => row.code).sort()).toEqual(['en-US', 'zh-CN']);
+    });
+
+    it('lets a person configure the shape, after which the agent imports into it', async () => {
+      // The workflow the refusal points at: a project manager adds the language and the platform...
+      for (const code of ['fr-FR', 'ja-JP']) {
+        const added = await call(`/projects/${zhProject}/locales`, {
+          method: 'POST',
+          token: session.token,
+          body: { code },
+        });
+        expect(added.status, JSON.stringify(added.body.error)).toBe(201);
+      }
+      const platform = await call(`/projects/${zhProject}/platforms`, {
+        method: 'POST',
+        token: session.token,
+        body: { platform: 'ios' },
+      });
+      expect([200, 201], JSON.stringify(platform.body.error)).toContain(platform.status);
+
+      // ...and the agent's import then lands exactly as before, with nothing left to expand.
       const result = await importFiles(
         zhProject,
         [
           { path: 'locales/fr-FR/a.json', locale: 'fr-FR', platform: 'web', entries: [{ key: 'greeting', value: 'Bonjour' }] },
-        ],
-        true,
-      );
-      expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
-      expect(payload<ImportResult>(result).expansion.localesAdded).toEqual(['fr-FR']);
-
-      const locales = await localesOf(zhProject);
-      const french = locales.find((row) => row.code === 'fr-FR');
-      expect(french).toBeTruthy();
-      // A locale the platform invents is named after the language, not after its own code.
-      // Named from the shared catalog, in Chinese, so the web picker and the platform agree.
-      expect(french?.name).toBe('法语（法国）');
-      expect(french?.isSource).toBe(false);
-    });
-
-    it('reports the platform it would add, before adding it', async () => {
-      const preview = payload<ImportResult>(
-        await importFiles(
-          zhProject,
-          [
-            {
-              path: 'ios/ja.lproj/Localizable.strings',
-              locale: 'ja-JP',
-              platform: 'ios',
-              namespace: 'Localizable',
-              entries: [{ key: 'greeting', value: 'こんにちは' }],
-            },
-          ],
-          false,
-        ),
-      );
-      // The platform has no `ios` yet; a preview that stayed silent about that would be answering
-      // half the question.
-      expect(preview.expansion.platformsAdded).toEqual(['ios']);
-      expect(preview.expansion.localesAdded).toEqual(['ja-JP']);
-      const project = await call<{ platforms: { platform: string }[] }>(`/projects/${zhProject}`, {
-        token: session.token,
-      });
-      // …and it really did not add it.
-      expect((project.body.data?.platforms ?? []).map((row) => row.platform)).toEqual(['web']);
-    });
-
-    it('adds a platform the project did not declare, and reports it', async () => {
-      const result = await importFiles(
-        zhProject,
-        [
           {
             path: 'ios/ja.lproj/Localizable.strings',
             locale: 'ja-JP',
@@ -795,16 +807,17 @@ describe('creating a project', () => {
       );
       expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
       const imported = payload<ImportResult>(result);
-      expect(imported.expansion.platformsAdded).toEqual(['ios']);
-      expect(imported.expansion.localesAdded).toEqual(['ja-JP']);
-
-      const project = await call<{ platforms: { platform: string }[] }>(`/projects/${zhProject}`, {
-        token: session.token,
-      });
-      expect((project.body.data?.platforms ?? []).map((row) => row.platform).sort()).toEqual(['ios', 'web']);
+      expect(imported.expansion.localesAdded).toEqual([]);
+      expect(imported.expansion.platformsAdded).toEqual([]);
+      // A locale the platform names itself is named from the shared catalog, in Chinese.
+      const locales = await localesOf(zhProject);
+      expect(locales.find((row) => row.code === 'fr-FR')?.name).toBe('法语（法国）');
+      expect(locales.find((row) => row.code === 'fr-FR')?.isSource).toBe(false);
     });
 
     it('refuses to guess when a bare language could mean two locales', async () => {
+      // Ambiguity is not configuration: even a person would have to say which one is meant, and a
+      // wrong guess files text under the wrong language in a way that is hard to undo.
       const created = await client!.callTool({
         name: 'create_project',
         arguments: { name: `Ambiguous ${runId}`, source_locale: 'zh-CN', locales: ['zh-TW'], platforms: ['web'] },
@@ -826,22 +839,19 @@ describe('creating a project', () => {
       expect((await localesOf(ambiguousProject)).map((row) => row.code).sort()).toEqual(['zh-CN', 'zh-TW']);
     });
 
-    it('records the expansion in the audit trail', async () => {
+    it('records the import in the audit trail, with no expansion to report', async () => {
       const audited = await call<{ action: string; metadata: Record<string, unknown> }[]>(
         `/projects/${zhProject}/audit`,
         { token: session.token },
       );
-      // One row per import, so the expansion is the union of what each of them added. This is the
-      // record that answers "where did this language come from".
       const pushes = (audited.body.data ?? []).filter((entry) => entry.action === 'sync.push');
-      expect(pushes.length).toBeGreaterThanOrEqual(3);
+      expect(pushes.length).toBeGreaterThanOrEqual(2);
+      // Every import ran inside the shape a person configured; the audit says so by saying nothing
+      // was added.
       const added = pushes.flatMap((entry) => (entry.metadata.localesAdded as string[]) ?? []);
-      expect(added.sort()).toEqual(['fr-FR', 'ja-JP']);
-      // Only the confirming call writes an audit row; the dry run above deliberately writes none.
-      const matched = pushes.flatMap((entry) => (entry.metadata.localesMatched as { from: string; to: string }[]) ?? []);
-      expect(matched).toEqual([{ from: 'zh-Hans', to: 'zh-CN' }]);
+      expect(added).toEqual([]);
       const platforms = pushes.flatMap((entry) => (entry.metadata.platformsAdded as string[]) ?? []);
-      expect(platforms).toEqual(['ios']);
+      expect(platforms).toEqual([]);
     });
   });
 

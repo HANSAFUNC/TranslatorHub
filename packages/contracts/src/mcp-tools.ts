@@ -182,12 +182,12 @@ export const remoteToolSchemas = {
         z.object({
           path: z.string().min(1).describe('仓库里的相对路径，仅作标识，不参与 key 身份'),
           locale: localeTagSchema.describe(
-            '该文件的语言，按仓库里的实际目录填（zh-Hans.lproj 就传 zh-Hans）。等价标签会归入项目已有的语言（zh-Hans → zh-CN、en → en-US），项目没有的会自动新增，两者都会在返回值的 expansion 里报告；只有无法判断时（项目同时有 zh-CN 和 zh-TW 而来的是 zh）才会拒绝。',
+            '该文件的语言，按仓库里的实际目录填（zh-Hans.lproj 就传 zh-Hans）。等价标签会归入项目已有的语言（zh-Hans → zh-CN、en → en-US）；项目没有的语言 **Agent 不能让它自动新增**——会以 POLICY_VIOLATION 拒绝，请项目管理员先在「项目设置」里添加，或用 create_project 的 locales 一次声明。人通过 UI/CLI 导入时仍会自动新增。两者都会在 expansion 里报告；只有无法判断时（项目同时有 zh-CN 和 zh-TW 而来的是 zh）才会拒绝。',
           ),
           platform: platformSchema
             .default('web')
             .describe(
-              "该文件的端。默认是 web：iOS 请传 'ios'，Android 传 'android'，多端共用文案传 'universal'。platform 是 key 身份的一部分，必须与 .localehub/config.yaml 里映射的 platform 一致；项目没声明这个端时会自动加上。",
+              "该文件的端。默认是 web：iOS 请传 'ios'，Android 传 'android'，多端共用文案传 'universal'。platform 是 key 身份的一部分，必须与 .localehub/config.yaml 里映射的 platform 一致；项目没声明这个端时，Agent 会收到 POLICY_VIOLATION（请管理员添加，或用 create_project 的 platforms 声明），人的导入仍会自动加上。",
             ),
           namespace: z
             .string()
