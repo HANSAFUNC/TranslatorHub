@@ -56,6 +56,8 @@ export const REMOTE_MCP_INSTRUCTIONS = [
   'translate_entries 用 write_drafts=false 只返回候选不写库：传 entry_ids（已有的条目）或 keys（还没有条目的字符串），',
   '  再加上 style（concise 简短 / playful 幽默 / formal 正式 / custom:<说明>），一次回来至少 3 条候选；',
   '  挑好之后用 chosen="<那一条>" + write_drafts=true 写进草稿（不会再调模型），或者照常用 update_translation_draft。',
+  '  还可以按控件分类限制：categories=["button"]（或 title / input / label / hint / nav / tabs / listItem / badge / other）——',
+  '  只翻译出现在这些控件上的 Key（分类看 get_screen_mockup 的 categories 与 markers[].category）；同一 Key 挂在多类控件下任一命中即算，没有 UI 页面的 Key 在过滤打开时不翻。',
   '其余写工具（review_translation_entries、update_translation_draft、submit_review、create_project、upload_screen_mockup、',
   'glossary 的 upsert_glossary_terms 与 import_glossary_terms）一调即写，没有预演。',
   '**注意 scope**：默认签发的 token 只有 project.read / repository.scan / sync.preview / sync.push / translation.read / translation.pull / glossary.read / qa.execute——',
@@ -624,6 +626,16 @@ info 那些是平台说一声——脚本不会跑、素材在网络上、这一
 核对「平台上的那屏是不是最新版」只能同名重传（而那会替换掉它）。现在 \`list_screen_mockups\` 列出每屏的端/语言/类型/
 标记数/未对上数/上传时的 finding 代码；\`get_screen_mockup\` 按 name 或 id 读回**当前规则下重算的那份报告**，以及每条
 标记对上的 key 与原文/译文——与编辑器里看到的是同一份。
+
+**按控件分类读一屏。** \`get_screen_mockup\` 除了扁平的 \`markers\`，还给一份 \`categories\`：把这一屏的文案按
+**控件类型**分组——\`button\` 按钮 / \`title\` 标题 / \`input\` 输入框 / \`label\` 标签 / \`hint\` 提示 / \`nav\` 导航 /
+\`tabs\` 标签页 / \`listItem\` 列表项 / \`badge\` 角标 / \`other\` 其他。每个分组带 \`category\`、\`label\`（中文名）、
+\`count\` 与组内 \`markers\`；每条标记也带 \`category\` 与 \`categoryLabel\`。分类是**自动推断**的：看元素的标签
+（\`button\`/\`input\`/\`h1\`/\`label\`/\`li\`…）、组件名与 class（\`IMUIShareButton\` → 按钮，\`IMUIAppBarLayout\` → 导航，
+\`CommonInputView\` → 输入框）、文字下方的圆角实底盒子（按钮的形状）、字号字重，最后才是措辞（\`请输入…\` → 输入框、
+以冒号结尾 → 标签）。**想让平台别猜**：在文档里的元素（或祖先）上写 \`data-control="button"\`（值就是上面十个 id）；
+手画图（\`image_base64\` + \`markers\`）时在标记上写 \`category\`。分类只是辅助读屏与筛译文，不会让报告多出或少掉
+finding。
 
 ## 8. 整页复刻：什么时候用、素材怎么跟着走
 

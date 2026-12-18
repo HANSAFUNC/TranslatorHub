@@ -119,6 +119,7 @@ export class MockupsService {
               text: true,
               frame: true,
               component: true,
+              category: true,
               note: true,
             },
           },

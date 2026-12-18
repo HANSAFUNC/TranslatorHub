@@ -45,6 +45,8 @@ import {
   remoteImportPrompt,
   remoteScreenMapPrompt,
   remoteSketchPrompt,
+  CONTROL_CATEGORIES,
+  controlCategoryLabel,
   resolveLocaleTag,
   spellingNote,
   spellingVariants,
@@ -645,7 +647,9 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
 
   define(
     'get_screen_mockup',
-    '读回一屏：它的基本信息、**现在这份规则下的报告**、以及每条标记对上的 Key/原文/译文。' +
+    '读回一屏：它的基本信息、**现在这份规则下的报告**、每条标记对上的 Key/原文/译文，以及**按控件分类分组的文案**' +
+      '（categories：按钮 / 标题 / 输入框 / 标签 / 提示 / 导航 / 标签页 / 列表项 / 角标 / 其他，分类由页面标签、class、组件名与形状自动推断，' +
+      'markers[].category 与 categoryLabel 同步给出）。' +
       '报告以前只在 upload 的返回值里出现一次，核对「平台上的那屏是不是最新版」只能靠同名重传（而那会替换掉它）——' +
       '现在这里是只读的 read-back。整页复刻的报告按当前规则重算，与编辑器里看到的同一份。',
     async (input: { project_id: string; name?: string; mockup_id?: string; locale?: string; include_document?: boolean }) => {
@@ -676,7 +680,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
             createdAt: true,
             updatedAt: true,
             markers: {
-              select: { id: true, key: true, namespace: true, x: true, y: true, width: true, height: true, text: true, frame: true, component: true, note: true },
+              select: { id: true, key: true, namespace: true, x: true, y: true, width: true, height: true, text: true, frame: true, component: true, category: true, note: true },
             },
           },
         });
@@ -705,6 +709,27 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
           legend: (row.legend ?? []) as { name: string }[],
           kind,
         });
+        // The copy grouped by the kind of control it sits on: buttons together, headings together,
+        // field labels together — so a caller can read the screen the way a reviewer does, and send
+        // only one kind to translation (`translate_entries` with `categories`).
+        const shapedMarkers = markers.map((marker) => ({
+          key: marker.key,
+          namespace: marker.namespace,
+          frame: marker.frame,
+          component: marker.component,
+          category: marker.category,
+          categoryLabel: controlCategoryLabel(marker.category),
+          text: marker.text,
+          platform: marker.platform,
+          missing: marker.platform === null,
+          source: marker.source,
+          value: marker.entry?.value ?? null,
+          status: marker.entry?.status ?? null,
+        }));
+        const categories = CONTROL_CATEGORIES.map((entry) => {
+          const grouped = shapedMarkers.filter((marker) => marker.category === entry.id);
+          return { category: entry.id, label: entry.label, count: grouped.length, markers: grouped };
+        }).filter((group) => group.count > 0);
         return {
           mockup: {
             id: row.id,
@@ -726,18 +751,8 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
             updatedAt: row.updatedAt.toISOString(),
           },
           report,
-          markers: markers.map((marker) => ({
-            key: marker.key,
-            namespace: marker.namespace,
-            frame: marker.frame,
-            component: marker.component,
-            text: marker.text,
-            platform: marker.platform,
-            missing: marker.platform === null,
-            source: marker.source,
-            value: marker.entry?.value ?? null,
-            status: marker.entry?.status ?? null,
-          })),
+          markers: shapedMarkers,
+          categories,
           ...(input.include_document && document
             ? { document: { frames: document.frames.map((frame) => ({ title: frame.title, html: frame.html })) } }
             : {}),
@@ -1086,7 +1101,9 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
     'translate_entries',
     '调用 AI 生成草稿译文（永远写为 DRAFT，不能自动通过审核）。可选语气：style = concise 简短 / playful 幽默 / ' +
       'formal 正式 / default 默认 / custom:<说明>；每次至少返回 3 条候选（options 3–5），第 1 条写成草稿，' +
-      '其余在 results[].options 里供人挑——挑好后用 update_translation_draft 写入你选的那一条',
+      '其余在 results[].options 里供人挑——挑好后用 update_translation_draft 写入你选的那一条。' +
+      '可以按控件分类限制：categories = [button, title, input, label, hint, nav, tabs, listItem, badge, other]' +
+      '（分类见 get_screen_mockup 的 categories），只译出现在这些控件上的 Key',
     async (input: {
       project_id: string;
       entry_ids?: string[];
@@ -1097,6 +1114,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
       style?: string;
       options?: number;
       chosen?: string;
+      categories?: string[];
     }) => {
       assertRole(actor, input.project_id, Role.PRODUCT_MANAGER);
       const result = await ai.draftTranslations(actor, input.project_id, {
@@ -1108,6 +1126,7 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
         style: input.style,
         options: input.options,
         chosen: input.chosen,
+        categories: input.categories,
       });
       // `write_drafts` decides whether anything was written; a read-only generation should not
       // leave a trail that reads as a change.

@@ -9,7 +9,7 @@ import { AuditService } from '../../common/audit.service';
 import { zodBody } from '../../common/zod.pipe';
 import { TranslationsService } from '../translations/translations.service';
 import { AiService, extractTermCandidates, resolveGlossary } from '@localehub/domain';
-import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS, localeTagSchema } from '@localehub/contracts';
+import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS, controlCategorySchema, localeTagSchema } from '@localehub/contracts';
 
 /**
  * Glossary, translation memory, AI drafting and the platform-wide overview endpoints used by
@@ -75,6 +75,12 @@ const aiTranslateSchema = z
      * not called again — the reader already picked from what it produced.
      */
     chosen: z.string().max(10_000).optional(),
+    /**
+     * Only translate keys whose copy appears on a UI screen under one of these control categories
+     * (`button`, `title`, `input`, …). A key on several controls in several categories counts under
+     * each; a key no screen shows is left out while the filter is on.
+     */
+    categories: z.array(controlCategorySchema).min(1).max(10).optional(),
   })
   .refine((body) => Boolean(body.entryIds?.length || body.keys?.length), {
     message: '传 entryIds（已有的条目）或 keys（还没有条目的字符串），至少一个',
@@ -413,10 +419,12 @@ export class ContentController {
           locale: localeTagSchema,
           style: z.string().max(260).optional(),
           limit: z.number().int().min(1).max(20).default(3),
+          /** Restrict the missing keys to those shown on a control of one of these categories. */
+          categories: z.array(controlCategorySchema).min(1).max(10).optional(),
         }),
       ),
     )
-    body: { locale: string; style?: string; limit: number },
+    body: { locale: string; style?: string; limit: number; categories?: string[] },
   ) {
     assertRole(actor, projectId, Role.PRODUCT_MANAGER);
     const service = new AiService(this.prisma);

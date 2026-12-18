@@ -7,12 +7,16 @@ import {
   MAX_TRANSLATION_OPTIONS,
   MIN_TRANSLATION_OPTIONS,
   Role,
+  CONTROL_CATEGORY_IDS,
+  classifyControlCategory,
   comparePlaceholders,
+  isControlCategory,
   parseTranslationOptions,
   resolveTranslationStyle,
   translationOptionsPrompt,
   translationStyleIds,
   translationTopUpPrompt,
+  type ControlCategory,
   type ResolvedTranslationStyle,
 } from '@localehub/contracts';
 import { emitProjectEvent } from './events';
@@ -20,9 +24,70 @@ import { resolveGlossary, termTarget } from './glossary';
 import { upsertTranslation } from './translation-core';
 import type { PrismaClient } from '@prisma/client';
 import { TenantPrisma } from '@localehub/database';
+import type { Prisma as PrismaTypes } from '@localehub/database';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+/**
+ * A category filter for an AI translation, or null when there is none.
+ *
+ * Unknown ids are refused with the accepted list, the same way an unknown style is: a caller that
+ * asked for `buttons` (the label) instead of `button` (the id) should learn the vocabulary rather
+ * than get a translation of everything.
+ */
+function parseControlCategories(input: string[] | null | undefined): ControlCategory[] | null {
+  if (!input || input.length === 0) return null;
+  const unknown = input.filter((value) => !isControlCategory(value));
+  if (unknown.length) {
+    throw new LocaleHubError(
+      ErrorCode.VALIDATION_ERROR,
+      `Unknown control category: ${unknown.join(', ')}. Accepted: ${CONTROL_CATEGORY_IDS.join(', ')}.`,
+      400,
+      { accepted: [...CONTROL_CATEGORY_IDS] },
+    );
+  }
+  return [...new Set(input as ControlCategory[])];
+}
+
+/**
+ * Which control categories each key's copy appears under, according to the project's UI screens.
+ *
+ * A key can appear on several screens in several kinds of control; any of them counts. Keys no
+ * screen shows are absent — a category filter is a statement about what is on the screens, and a
+ * key nobody has drawn has no answer to be included by. Markers stored before the category column
+ * existed are classified from what they carry (component, text), the same fallback the read path uses.
+ */
+async function controlCategoryIndex(
+  tx: PrismaTypes.TransactionClient,
+  projectId: string,
+): Promise<Map<string, Set<ControlCategory>>> {
+  const rows = await tx.screenMockupMarker.findMany({
+    where: { mockup: { projectId } },
+    select: { key: true, namespace: true, category: true, component: true, text: true },
+  });
+  const index = new Map<string, Set<ControlCategory>>();
+  for (const row of rows) {
+    const category = isControlCategory(row.category)
+      ? row.category
+      : classifyControlCategory({ component: row.component, text: row.text });
+    const identity = `${row.namespace}\u0000${row.key}`;
+    const set = index.get(identity) ?? new Set<ControlCategory>();
+    set.add(category);
+    index.set(identity, set);
+  }
+  return index;
+}
+
+/** Whether a key's markers include one of the wanted categories. */
+function inCategories(
+  index: Map<string, Set<ControlCategory>>,
+  categories: readonly ControlCategory[],
+  key: { key: string; namespace: string | null },
+): boolean {
+  const set = index.get(`${key.namespace ?? ''}\u0000${key.key}`);
+  return Boolean(set && categories.some((category) => set.has(category)));
+}
 
 export interface AiProvider {
   id: string;
@@ -393,6 +458,12 @@ export class AiService {
       options?: number;
       /** One of the candidates the caller chose: written instead of generating again. */
       chosen?: string;
+      /**
+       * Only translate keys whose copy appears on a UI screen under one of these control categories
+       * (`button`, `title`, `input`, …). A key on several controls in several categories counts under
+       * each of them; a key no screen shows is left out while the filter is on.
+       */
+      categories?: string[] | null;
     },
   ) {
     assertRole(actor, projectId, Role.PRODUCT_MANAGER);
@@ -413,6 +484,7 @@ export class AiService {
         { accepted: translationStyleIds() },
       );
     }
+    const categoryFilter = parseControlCategories(input.categories);
     const requested = Math.round(input.options ?? MIN_TRANSLATION_OPTIONS);
     if (!Number.isFinite(requested) || requested < MIN_TRANSLATION_OPTIONS || requested > MAX_TRANSLATION_OPTIONS) {
       throw new LocaleHubError(
@@ -471,6 +543,10 @@ export class AiService {
         }
       }
 
+      // A category filter needs to know which control each key appears under. Read in the same
+      // transaction as the keys themselves so the two cannot answer from different states.
+      const categoryIndex = categoryFilter ? await controlCategoryIndex(tx, projectId) : null;
+
       if (input.keys?.length) {
         const wanted = new Set(input.keys.map((entry) => `${entry.namespace ?? ''}\u0000${entry.key}`));
         const rows = await tx.translationKey.findMany({
@@ -507,7 +583,10 @@ export class AiService {
       // Through the resolver, so a project term overrides the organisation's rather than being offered
       // alongside it — a model given both readings of one word picks whichever it prefers.
       const glossary = await resolveGlossary(tx, { organizationId: actor.organizationId, projectId });
-      return { sourceLocale: project.sourceLocale, targets, glossary };
+      const kept = categoryFilter
+        ? targets.filter((target) => inCategories(categoryIndex!, categoryFilter, target))
+        : targets;
+      return { sourceLocale: project.sourceLocale, targets: kept, glossary };
     });
 
     const results: {
@@ -674,10 +753,11 @@ export class AiService {
   async translateMissing(
     actor: ActorContext,
     projectId: string,
-    input: { locale: string; style?: string | null; limit?: number },
+    input: { locale: string; style?: string | null; limit?: number; categories?: string[] | null },
   ) {
     assertRole(actor, projectId, Role.PRODUCT_MANAGER);
     const limit = Math.min(Math.max(Math.round(input.limit ?? 3), 1), 20);
+    const categoryFilter = parseControlCategories(input.categories);
     const missing = (locale: string) => ({
       projectId,
       archivedAt: null,
@@ -686,14 +766,27 @@ export class AiService {
       entries: { none: { localeCode: locale, value: { not: '' } } },
     } as const);
 
-    const keys = await this.tenant.withOrganization(actor.organizationId, (tx) =>
-      tx.translationKey.findMany({
+    const keys = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
+      if (!categoryFilter) {
+        return tx.translationKey.findMany({
+          where: missing(input.locale),
+          select: { key: true, namespace: { select: { name: true } } },
+          orderBy: [{ key: 'asc' }],
+          take: limit,
+        });
+      }
+      // The category filter is about the UI screens, not the list: which keys still count as missing
+      // has to be decided after reading both, in the same transaction so they cannot disagree.
+      const rows = await tx.translationKey.findMany({
         where: missing(input.locale),
         select: { key: true, namespace: { select: { name: true } } },
         orderBy: [{ key: 'asc' }],
-        take: limit,
-      }),
-    );
+      });
+      const index = await controlCategoryIndex(tx, projectId);
+      return rows
+        .filter((row) => inCategories(index, categoryFilter, { key: row.key, namespace: row.namespace.name }))
+        .slice(0, limit);
+    });
     if (!keys.length) return { translated: [], failed: [], remaining: 0 };
 
     const result = await this.draftTranslations(actor, projectId, {
@@ -711,9 +804,15 @@ export class AiService {
       .filter((row) => !row.written)
       .map((row) => ({ key: row.key, locale: row.locale, error: row.error ?? '没有返回译文' }));
 
-    const remaining = await this.tenant.withOrganization(actor.organizationId, (tx) =>
-      tx.translationKey.count({ where: missing(input.locale) }),
-    );
+    const remaining = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
+      if (!categoryFilter) return tx.translationKey.count({ where: missing(input.locale) });
+      const rows = await tx.translationKey.findMany({
+        where: missing(input.locale),
+        select: { key: true, namespace: { select: { name: true } } },
+      });
+      const index = await controlCategoryIndex(tx, projectId);
+      return rows.filter((row) => inCategories(index, categoryFilter, { key: row.key, namespace: row.namespace.name })).length;
+    });
     return { translated, failed, remaining };
   }
 

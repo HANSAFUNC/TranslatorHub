@@ -26,6 +26,7 @@ import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
 import { get, post, type MockupSummary, type TranslationDetail, type TranslationListItem } from '@/lib/api';
 import { localeDisplayName } from '@localehub/contracts/locale';
+import { CONTROL_CATEGORIES } from '@localehub/contracts/mockup-control';
 import { TRANSLATION_STYLES } from '@localehub/contracts/translation-style';
 import { cn } from '@/lib/utils';
 
@@ -103,6 +104,9 @@ export default function TranslationsPage() {
   // 一键增量翻译：语气、进度、停止。The loop lives here rather than in one long request because a
   // model call takes seconds; each batch is bounded server-side and the reader can stop between them.
   const [aiStyle, setAiStyle] = useState<string>('default');
+  // Which kind of control to translate, when the reader wants the AI pointed at one: 「ALL」 is every
+  // string (the server then translates whatever is missing, as before).
+  const [aiCategory, setAiCategory] = useState<string>('ALL');
   const [aiRunning, setAiRunning] = useState(false);
   const [aiProgress, setAiProgress] = useState<{ done: number; total: number } | null>(null);
   const aiStop = useRef(false);
@@ -214,7 +218,12 @@ export default function TranslationsPage() {
       for (;;) {
         const batch = await post<{ translated: unknown[]; failed: { key: string; error: string }[]; remaining: number }>(
           `/projects/${projectId}/ai/translate-missing`,
-          { locale: filters.locale, style: aiStyle, limit: 3 },
+          {
+            locale: filters.locale,
+            style: aiStyle,
+            limit: 3,
+            ...(aiCategory === 'ALL' ? {} : { categories: [aiCategory] }),
+          },
         );
         done += batch.translated.length;
         failed += batch.failed.length;
@@ -435,6 +444,21 @@ export default function TranslationsPage() {
                       </SelectGroup>
                     </SelectContent>
                   </Select>
+                  <Select value={aiCategory} onValueChange={setAiCategory} disabled={aiRunning || filters.locale === 'ALL'}>
+                    <SelectTrigger size="sm" className="w-[128px]" aria-label="AI 翻译控件分类">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="ALL">全部控件</SelectItem>
+                        {CONTROL_CATEGORIES.map((category) => (
+                          <SelectItem key={category.id} value={category.id}>
+                            {category.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                   {aiRunning ? (
                     <Button
                       size="sm"
@@ -457,7 +481,11 @@ export default function TranslationsPage() {
                         filters.locale === 'ALL'
                           ? '先在上面选一个语言，再一键补齐它的缺失译文'
                           : list?.missing
-                            ? `把还没有译文的 ${list.missing} 条按「${TRANSLATION_STYLES.find((style) => style.id === aiStyle)?.label ?? aiStyle}」译成草稿`
+                            ? `把还没有译文的 ${list.missing} 条按「${TRANSLATION_STYLES.find((style) => style.id === aiStyle)?.label ?? aiStyle}」译成草稿${
+                                aiCategory === 'ALL'
+                                  ? ''
+                                  : `，只翻「${CONTROL_CATEGORIES.find((category) => category.id === aiCategory)?.label ?? aiCategory}」这类控件上的`
+                              }`
                             : '这个语言没有缺的条目'
                       }
                     >

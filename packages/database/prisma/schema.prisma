@@ -1177,6 +1177,12 @@ model ScreenMockupMarker {
   frame          String?
   /** The component the element belongs to (`PrimaryButton`, `card`), shared with the canvas legend. */
   component      String?
+  /**
+   * What kind of control the copy sits on (button / title / input / label / hint / nav / tabs /
+   * listItem / badge / other), inferred at upload from tag, class, component name and shape.
+   * Read by the MCP screen read-back (grouping) and the AI translation category filter.
+   */
+  category       String?
   note           String?
   createdAt      DateTime @default(now()) @map("created_at")
 

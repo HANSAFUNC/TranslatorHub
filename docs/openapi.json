@@ -2705,6 +2705,26 @@
                   "chosen": {
                     "type": "string",
                     "maxLength": 10000
+                  },
+                  "categories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "button",
+                        "title",
+                        "input",
+                        "label",
+                        "hint",
+                        "nav",
+                        "tabs",
+                        "listItem",
+                        "badge",
+                        "other"
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 10
                   }
                 },
                 "required": [
@@ -2794,6 +2814,26 @@
                     "minimum": 1,
                     "maximum": 20,
                     "default": 3
+                  },
+                  "categories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "button",
+                        "title",
+                        "input",
+                        "label",
+                        "hint",
+                        "nav",
+                        "tabs",
+                        "listItem",
+                        "badge",
+                        "other"
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 10
                   }
                 },
                 "required": [
@@ -4833,6 +4873,21 @@
                         "component": {
                           "type": "string",
                           "maxLength": 64
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "button",
+                            "title",
+                            "input",
+                            "label",
+                            "hint",
+                            "nav",
+                            "tabs",
+                            "listItem",
+                            "badge",
+                            "other"
+                          ]
                         },
                         "note": {
                           "type": "string",

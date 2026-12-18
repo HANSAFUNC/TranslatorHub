@@ -1,4 +1,6 @@
 import { allowanceCovers, type ClipAllowance } from './mockup-clip';
+import { classifyControlCategory, type ControlCategory } from './mockup-control';
+import { readLayout, type LayoutElement } from './mockup-layout';
 import { defaultViewport, UI_VIEWPORTS } from './ui-spec';
 import { KEY_ATTRIBUTES, parseHtml } from './ui-extract';
 
@@ -222,6 +224,94 @@ export function documentMarkers(
     for (const element of tree) walk(element, null, options.namespace ?? '');
   }
   return markers;
+}
+
+/**
+ * The control category of each keyed element, per frame.
+ *
+ * Read from the page as the layout reader reads it — same elements, same resolved styles — so the
+ * classification sees the size, weight and the rounded box behind the words, not only the markup.
+ * The map is keyed by `frame\0namespace\0key` and, as a fallback, `namespace\0key`: a caller that
+ * dropped the frame title still finds its answer.
+ *
+ * Keys are the ones `documentMarkers` would take (first key attribute, non-empty, not inside
+ * script/style), so the map and the marker list cannot disagree about which element is the copy.
+ */
+export function documentMarkerCategories(document: MockupDocument): Map<string, ControlCategory> {
+  const categories = new Map<string, ControlCategory>();
+  for (const frame of document.frames) {
+    const elements = readLayout(frame.html);
+    const nearest = (element: LayoutElement, attribute: string): string | null => {
+      let current: LayoutElement | null = element;
+      while (current) {
+        const value = current.attributes[attribute]?.trim();
+        if (value) return value;
+        current = current.parent === null ? null : elements[current.parent] ?? null;
+      }
+      return null;
+    };
+    const componentOf = (element: LayoutElement): string | null => {
+      let current: LayoutElement | null = element;
+      while (current) {
+        const name = declaredComponent(current as unknown as Element);
+        if (name) return name;
+        current = current.parent === null ? null : elements[current.parent] ?? null;
+      }
+      return null;
+    };
+    const onRoundedBox = (element: LayoutElement): boolean => {
+      const box = element.frameBox;
+      if (!box || box.width <= 0 || box.height <= 0) return false;
+      for (const other of elements) {
+        // Painted after the words is not "behind" them; DOM order is paint order for the boxes here.
+        if (other.index >= element.index) break;
+        if (other.hidden || !other.frameBox) continue;
+        if (!other.background && !other.backgroundPicture) continue;
+        const radius = other.style.get('border-radius');
+        if (!radius || !(Number.parseFloat(radius) > 0)) continue;
+        const surface = other.frameBox;
+        // A card around the words is much larger than them; a button's box is the words' box.
+        if (surface.width > box.width * 1.35 + 12 || surface.height > box.height * 1.35 + 12) continue;
+        if (surface.width < box.width * 0.6 || surface.height < box.height * 0.6) continue;
+        const width = Math.min(box.left + box.width, surface.left + surface.width) - Math.max(box.left, surface.left);
+        const height = Math.min(box.top + box.height, surface.top + surface.height) - Math.max(box.top, surface.top);
+        if (width <= 0 || height <= 0) continue;
+        if ((width * height) / (box.width * box.height) >= 0.8) return true;
+      }
+      return false;
+    };
+
+    for (const element of elements) {
+      if (NON_COPY_TAGS.has(element.tag)) continue;
+      let key: string | null = null;
+      for (const attribute of KEY_ATTRIBUTES) {
+        const value = element.attributes[attribute];
+        if (value === undefined || value.trim() === '') continue;
+        key = value;
+        break;
+      }
+      if (!key) continue;
+      const namespace = nearest(element, 'data-namespace') ?? '';
+      const weightRaw = element.style.get('font-weight');
+      const fontWeight = weightRaw === 'bold' ? 700 : weightRaw ? Number.parseFloat(weightRaw) : null;
+      const category = classifyControlCategory({
+        explicit: nearest(element, 'data-control'),
+        tag: element.tag,
+        role: element.attributes.role ?? null,
+        inputType: element.attributes.type ?? null,
+        component: componentOf(element),
+        className: element.attributes.class ?? null,
+        text: element.text,
+        fontSize: element.style.has('font-size') ? element.fontSize : null,
+        fontWeight: Number.isFinite(fontWeight) ? fontWeight : null,
+        onRoundedBox: onRoundedBox(element),
+      });
+      categories.set(`${frame.title}\u0000${namespace}\u0000${key}`, category);
+      const fallback = `${namespace}\u0000${key}`;
+      if (!categories.has(fallback)) categories.set(fallback, category);
+    }
+  }
+  return categories;
 }
 
 export interface DocumentAssetCounts {

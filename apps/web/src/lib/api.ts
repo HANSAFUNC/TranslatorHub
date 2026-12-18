@@ -339,6 +339,8 @@ export interface MockupMarker {
   frame: string | null;
   /** The component the element belongs to, matching a number in the sketch's legend. */
   component: string | null;
+  /** What kind of control the words sit on (button, title, input…), inferred from the markup. */
+  category?: string | null;
   note: string | null;
   /** The platform the key was found on; null when the project has no such key. */
   platform: string | null;

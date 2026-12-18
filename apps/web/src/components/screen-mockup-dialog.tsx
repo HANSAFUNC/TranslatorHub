@@ -29,6 +29,7 @@ import { useAsync, timeAgo } from '@/components/use-async';
 import { API_BASE, del, fetchObjectUrl, get, post, type MockupDetail, type MockupMarker, type MockupSummary } from '@/lib/api';
 import { canDeleteMockup } from '@/lib/project-access';
 import { localeDisplayName } from '@localehub/contracts/locale';
+import { controlCategoryLabel } from '@localehub/contracts/mockup-control';
 import { CUSTOM_STYLE_PREFIX, MIN_TRANSLATION_OPTIONS, TRANSLATION_STYLES } from '@localehub/contracts/translation-style';
 import { cn } from '@/lib/utils';
 
@@ -1161,6 +1162,11 @@ function MarkerRow({
               >
                 {marker.component}
               </button>
+            ) : null}
+            {marker.category ? (
+              <Badge variant="muted" className="text-[10px]" title="控件分类（自动推断）">
+                {controlCategoryLabel(marker.category)}
+              </Badge>
             ) : null}
             {marker.namespace ? <Badge variant="muted" className="text-[10px]">{marker.namespace}</Badge> : null}
             {missingKey ? (

@@ -3682,6 +3682,42 @@ MCP 的 `search_translation_keys`；`docs/API.md` 认证一节、`docs/MCP.md` �
 
 **验证**：单元 **752**；集成 **221**（16 文件，含 MCP Token 调 REST 403 / API Token 200 的用例）；api/worker/mcp-remote 镜像 `492d73d7eeb2`、web `dad73bc4196e`。
 
+### 1.106 文案的控件分类：MCP 按分类读屏、AI 翻译可按分类限制
+
+需求两句：MCP 获取 UI 界面时把文案按**控件分类**展示；AI 翻译时可以按分类做限制。
+
+**分类（自动推断）。** 新增 `packages/contracts/src/mockup-control.ts`：十类控件
+`button 按钮 / title 标题 / input 输入框 / label 标签 / hint 提示 / nav 导航 / tabs 标签页 /
+listItem 列表项 / badge 角标 / other 其他`。`classifyControlCategory` 按信号可信度依次判断：
+调用方声明（文档里的 `data-control="button"`，手绘标记上的 `category`）→ 已绘制的节点类型/文字角色 →
+标签（`button`/`input`/`h1`/`label`/`li`/`small`…）→ 组件名与 class（`IMUIShareButton` → 按钮、
+`CommonInputView` → 输入框、`IMUIAppBarLayout` → 导航、`TopInformView` → 提示、`SettingItem` → 列表项）→
+文字下方同尺寸的圆角实底盒子（按钮的形状）→ 字号字重 → 措辞（`请输入…` → 输入框、以冒号结尾 → 标签）→
+`other`。文档路径用 `documentMarkerCategories(document)`（复用布局读取器，看得到计算后的字号与形状）；
+重画路径由节点类型/角色直接给；手绘路径由组件名与文案给。
+
+**存储。** `screen_mockup_markers` 新增 `category TEXT`（迁移 `20261218000000_marker_control_category`）；
+上传时写入三条路径的分类；`resolveScreenMarkers` 读回时对空值做同口径兜底。存量 5,785 条标记用
+`scripts/backfill-marker-category.mjs` 回填（1,822 屏）：other 2,845、listItem 1,064、nav 520、button 499、
+title 376、hint 231、input 132、label 61、badge 47、tabs 10。编辑器 UI 页面对话框的标记行也显示分类徽标。
+
+**MCP 读回。** `get_screen_mockup` 在扁平 `markers` 之外返回 `categories`：按分类分组
+（`category` / `label` / `count` / 组内 `markers`，按分类表顺序，只列出现过的组）；每条标记带
+`category` / `categoryLabel`。工具描述与指南 §7 写明分类表、推断依据与两个声明入口。
+
+**AI 翻译按分类限制。** 三个入口都新增 `categories`（控件分类 id 数组）：
+- MCP `translate_entries`：只翻译出现在这些控件上的 Key；
+- REST `POST /ai/translate` 与 `POST /ai/translate-missing`（`remaining` 同样按过滤计）；
+- 编辑器「一键翻译缺失」旁新增「控件分类」下拉（全部控件 / 十个分类），请求带 `categories`。
+语义：同一 Key 出现在多类控件下任一命中即算；没有 UI 页面标记的 Key 在过滤打开时不翻；
+未知分类被拒绝（REST 422；服务层 400 并列出可接受值）。分类索引与选择在同一事务内读取。
+
+**验证**：单元 **758**（+6 条分类器/文档读取用例）；集成 **225**（16 文件：mockups +1 条 MCP 分类分组、
+ai-translate +3 条按分类过滤/未知分类/无匹配分类）；`pnpm lint` 0、
+typecheck 17、build 通过；迁移已应用到本地库；api/worker/mcp-remote 镜像 `fbf8849cb21e`、web `3727f6fbcc9c`。
+实测：`get_screen_mockup` 对「验证身份」返回 `markers: … 导航(nav) | 标题(title) | 按钮(button)`，
+`categories: 按钮:1 标题:1 导航:1`；编辑器已出现「全部控件」下拉（无头 Chrome 确认）。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

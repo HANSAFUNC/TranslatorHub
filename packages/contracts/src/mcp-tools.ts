@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONTROL_CATEGORIES, controlCategorySchema } from './mockup-control';
 import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS } from './translation-style';
 import { McpScope } from './roles';
 import { localeTagSchema, platformSchema } from './schemas';
@@ -362,6 +363,20 @@ export const remoteToolSchemas = {
         .describe(`返回几条候选译文：${MIN_TRANSLATION_OPTIONS}–${MAX_TRANSLATION_OPTIONS}，默认 ${MIN_TRANSLATION_OPTIONS}。第 1 条按 write_drafts 写成草稿，其余在 results[].options 里`),
       /** Write exactly this value instead of generating again — the candidate the caller chose. */
       chosen: z.string().max(10_000).optional().describe('你选中的那一条候选：传了就按它写草稿，不再调模型'),
+      /**
+       * Restrict the translation to keys whose copy sits on a control of one of these categories.
+       * The list is offered from the same taxonomy `get_screen_mockup` groups markers by.
+       */
+      categories: z
+        .array(controlCategorySchema)
+        .min(1)
+        .max(10)
+        .optional()
+        .describe(
+          `只翻译显示在这些控件分类里的 Key（分类见 get_screen_mockup 的 categories / markers[].category）：` +
+            CONTROL_CATEGORIES.map((entry) => `${entry.id} ${entry.label}`).join(' / ') +
+            '。同一 Key 出现在多类控件下时任一命中即翻译；没有 UI 页面标记的 Key 在这个过滤打开时不翻译',
+        ),
     })
     .refine((body) => Boolean(body.entry_ids?.length || body.keys?.length), {
       message: '传 entry_ids 或 keys，至少一个',

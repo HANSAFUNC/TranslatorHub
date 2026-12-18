@@ -219,6 +219,8 @@ UI 页面是「这个 Key 的文字在界面上出现在哪」：一张 SVG/PNG/
 几个字段的口径（调用端问过）：`stats.frames` 是**收到的帧数**（含没有标记的帧），`stats.framesWithMarkers` 是
 其中带标记的帧数——两个都报，因为「帧到齐了吗」和「有几帧能点」是两个问题。`stats.components` 是**组件名的个数**，
 `legend[].count` 是**实例数**（同一个组件名出现 20 次：components 记 1、count 记 20）。
+**控件分类**：详情接口的每条标记带 `category`（`button`/`title`/`input`/`label`/`hint`/`nav`/`tabs`/`listItem`/`badge`/`other`，上传时从标签、组件名、class、形状推断；文档里写 `data-control="…"` 或标记上给 `category` 可指定）。MCP 的 `get_screen_mockup` 另按分类分组返回 `categories`；AI 翻译的 `categories` 过滤按它选 Key。
+
 `MISSING_KEYS` 除 `count` 外还带 `keys: string[]`（去重后的 key 名），调用端不用再逐条试探。
 **标记的 key 原样读，不裁剪**：`data-key="如需变更学习设备，点击 "` 尾部的空格是 key 的一部分，
 和字符串表里那一行必须一字不差；`&#10;` 不会被解码，key 里有换行就在属性里写**真换行**。
@@ -302,8 +304,8 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 | POST   | `/projects/:projectId/qa/run-async` | 投递 BullMQ 异步运行          |
 | GET    | `/projects/:projectId/qa/issues`    | 问题列表                      |
 | GET    | `/projects/:projectId/qa/report`    | 按规则/语言聚合报告           |
-| POST   | `/projects/:projectId/ai/translate` | AI 生成草稿：`entryIds` **或** `keys`（还没有条目的字符串）+ `style`（`default`/`concise`/`playful`/`formal`/`custom:<说明>`）+ `options`（3–5，默认 3）。`writeDrafts: false` 只返回候选 `results[].options`；`writeDrafts: true` 把第一条写成 DRAFT；再带 `chosen: "<候选>"` 则按它写、**不再调模型** |
-| POST   | `/projects/:projectId/ai/translate-missing` | 一键增量翻译：只翻这个语言里**没有条目或值为空**的 Key（选择在服务端做），每次最多 20 条，返回 `{ translated, failed, remaining }`；编辑器按批循环并显示进度 |
+| POST   | `/projects/:projectId/ai/translate` | AI 生成草稿：`entryIds` **或** `keys`（还没有条目的字符串）+ `style`（`default`/`concise`/`playful`/`formal`/`custom:<说明>`）+ `options`（3–5，默认 3）。`writeDrafts: false` 只返回候选 `results[].options`；`writeDrafts: true` 把第一条写成 DRAFT；再带 `chosen: "<候选>"` 则按它写、**不再调模型**。可带 `categories`（控件分类 id 数组）只翻出现在这些控件上的 Key |
+| POST   | `/projects/:projectId/ai/translate-missing` | 一键增量翻译：只翻这个语言里**没有条目或值为空**的 Key（选择在服务端做），每次最多 20 条，返回 `{ translated, failed, remaining }`；编辑器按批循环并显示进度。可带 `categories` 限定控件分类（`remaining` 也按该过滤计） |
 | POST   | `/projects/:projectId/ai/review`    | AI 审核建议（只读，advisory） |
 
 ### 6.1 导入导出格式

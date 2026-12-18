@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { classifyControlCategory, type ControlCategory } from './mockup-control';
+
 /**
  * A UI described as data, and the wireframe the platform draws from it.
  *
@@ -424,6 +426,8 @@ export interface MarkerGeometry {
   frame?: string;
   /** The component the element belongs to, matching the canvas legend. */
   component?: string;
+  /** What kind of control the words sit on (button, title, input…), inferred from the node. */
+  category?: ControlCategory;
   /** Fractions of the image, which is what an upload stores. */
   x: number;
   y: number;
@@ -1093,6 +1097,14 @@ export function layoutUiSpec(spec: UiSpec): UiLayout {
       text,
       ...(box.frame ? { frame: box.frame } : {}),
       ...(box.component ? { component: box.component } : {}),
+      // What kind of control this string is shown on: the node type already says for buttons,
+      // inputs, tabs and badges, and the text role for headings/labels/captions.
+      category: classifyControlCategory({
+        nodeType: box.node.type,
+        nodeRole: box.node.role ?? null,
+        component: box.component ?? null,
+        text,
+      }),
       // The control the string belongs to when there is one, its own text box otherwise.
       ...(() => {
         const rect = box.markerRect ?? box.content;

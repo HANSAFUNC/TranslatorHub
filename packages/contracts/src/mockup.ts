@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { controlCategorySchema } from './mockup-control';
+
 /**
  * Screen mockups: a sketch of a UI plus where each key's text sits on it.
  *
@@ -105,6 +107,11 @@ export const markerSchema = z
     frame: z.string().max(60).optional(),
     /** The component the marked element belongs to (`PrimaryButton`, `card`), matching the legend. */
     component: z.string().max(64).optional(),
+    /**
+     * What kind of control the words sit on. The platform infers it when omitted (tag, class,
+     * component name, shape); a caller that knows says so here, and `get_screen_mockup` groups by it.
+     */
+    category: controlCategorySchema.optional(),
     note: z.string().max(1000).optional(),
   })
   .refine((marker) => marker.width === undefined || marker.x + marker.width <= 1.0001, {

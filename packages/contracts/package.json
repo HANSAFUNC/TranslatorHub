@@ -51,6 +51,10 @@
     "./translation-style": {
       "types": "./dist/translation-style.d.ts",
       "default": "./dist/translation-style.js"
+    },
+    "./mockup-control": {
+      "types": "./dist/mockup-control.d.ts",
+      "default": "./dist/mockup-control.js"
     }
   }
 }

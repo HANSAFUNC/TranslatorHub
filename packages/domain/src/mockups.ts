@@ -1,6 +1,6 @@
 import { Prisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
-import { analyseClips, effectiveFrame, ErrorCode, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, spellingNote, spellingVariants, spellingVariantsOf, type KeySpellingNote, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
+import { analyseClips, classifyControlCategory, documentMarkerCategories, effectiveFrame, ErrorCode, isControlCategory, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, spellingNote, spellingVariants, spellingVariantsOf, type ControlCategory, type KeySpellingNote, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
 import { createHash } from 'node:crypto';
 
 /**
@@ -204,6 +204,7 @@ export function renderMockupSpec(spec: UiSpec): { image: DecodedMockupImage; mar
       // first, and lists and highlights by the second.
       ...(marker.frame ? { frame: marker.frame } : {}),
       ...(marker.component ? { component: marker.component } : {}),
+      ...(marker.category ? { category: marker.category } : {}),
     })),
     legend: rendered.legend,
   };
@@ -298,6 +299,9 @@ function resolveDocumentInput(
   if (!document.frames.length) {
     throw new LocaleHubError(ErrorCode.VALIDATION_ERROR, '缺少页面：document 或 html 里没有任何内容。', 422);
   }
+  // What kind of control each marked element is (button, title, input…), read from the page the same
+  // way the layout reader reads it. Best-effort: an element with no signal is `other`.
+  const categories = documentMarkerCategories(document);
   const markers: MockupMarkerInput[] = documentMarkers(document, { namespace: input.namespace ?? null }).map(
     (marker) => ({
       key: marker.key,
@@ -310,6 +314,10 @@ function resolveDocumentInput(
       x: 0,
       y: 0,
       ...(marker.component ? { component: marker.component } : {}),
+      category:
+        categories.get(`${marker.frame}\u0000${marker.namespace}\u0000${marker.key}`) ??
+        categories.get(`${marker.namespace}\u0000${marker.key}`) ??
+        classifyControlCategory({ component: marker.component ?? null, text: marker.text ?? null }),
     }),
   );
   if (!markers.length) {
@@ -575,6 +583,9 @@ export function resolveMockupInput(input: {
   const markers: MockupMarkerInput[] = (input.markers ?? []).map((marker) => ({
     ...marker,
     namespace: marker.namespace ?? '',
+    // A caller that named the control keeps its answer; otherwise the component name and the words
+    // are all there is to go on.
+    category: marker.category ?? classifyControlCategory({ component: marker.component ?? null, text: marker.text ?? null }),
   }));
   if (!markers.length) {
     throw new LocaleHubError(
@@ -1054,6 +1065,9 @@ export async function upsertScreenMockup(
       // from the picture afterwards, and the editor groups and highlights by exactly these.
       frame: marker.frame ?? null,
       component: marker.component ?? null,
+      // What kind of control the strings sit on; read back by `get_screen_mockup`'s grouping and the
+      // AI translation category filter.
+      category: marker.category ?? null,
       note: marker.note ?? null,
     })),
   });
@@ -1233,6 +1247,8 @@ export interface ResolvedMarker {
   frame: string | null;
   /** The component the marker's element belongs to, matching a number in the legend. */
   component: string | null;
+  /** What kind of control the words sit on: button, title, input, … (inferred; see `classifyControlCategory`). */
+  category: ControlCategory;
   note: string | null;
   /** The platform the key was actually found on; `null` when the key is not in the project. */
   platform: string | null;
@@ -1271,6 +1287,7 @@ export async function resolveScreenMarkers(
     text: string | null;
     frame: string | null;
     component: string | null;
+    category?: string | null;
     note: string | null;
   }[]; locale: string | null; sourceLocale?: string | null },
 ): Promise<ResolvedMarker[]> {
@@ -1362,6 +1379,10 @@ export async function resolveScreenMarkers(
       // component, so both travel with the marker rather than being re-derived from the picture.
       frame: marker.frame,
       component: marker.component,
+      // Stored at upload; a row written before the column existed is classified here from what it has.
+      category: isControlCategory(marker.category)
+        ? marker.category
+        : classifyControlCategory({ component: marker.component, text: marker.text }),
       note: marker.note,
       platform: (row?.platform as string | undefined) ?? null,
       // The key's own source text, and when a key was created without one (58 of one project's 3992 keys

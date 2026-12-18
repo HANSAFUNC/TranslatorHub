@@ -191,7 +191,9 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 
 约束：
 
-- `translate_entries` 只写 **DRAFT**；输入是 `entry_ids` **或** `keys`（还没有条目的字符串），
+- `translate_entries` 只写 **DRAFT**；输入是 `entry_ids` **或** `keys`（还没有条目的字符串），可再加 `categories`
+  （`button`/`title`/`input`/`label`/`hint`/`nav`/`tabs`/`listItem`/`badge`/`other`）只翻译出现在这些控件上的 Key
+  ——同一 Key 挂在多类控件下任一命中即算，没有 UI 页面标记的 Key 在过滤打开时不翻；
   `style` 选语气（`concise` 简短 / `playful` 幽默 / `formal` 正式 / `custom:<说明>`），
   一次返回至少 3 条候选（`options` 3–5），第一条写成草稿；挑好后用 `chosen: "<候选>"` + `write_drafts: true`
   按那条写回（不会再调模型），或照常用 `update_translation_draft`；
@@ -393,6 +395,14 @@ CLI 的 `localehub scan` 输出（`expanded` 字段直接给中文说明）。�
 按 name 或 id 读回**当前规则下重算的报告**与每条标记对上的 key、原文、译文——报告以前只在 upload 的返回值里出现一次，
 核对「平台上的那屏是不是最新版」只能同名重传（而那会替换掉它）。要拿回平台存着的那份 HTML 逐字节核对，传
 `include_document: true`（默认不返回：整页是几 MB 的内联素材）。
+
+**文案的控件分类**：`get_screen_mockup` 除扁平的 `markers` 外还返回 `categories`——把这一屏的文案按控件类型分组：
+`button` 按钮 / `title` 标题 / `input` 输入框 / `label` 标签 / `hint` 提示 / `nav` 导航 / `tabs` 标签页 /
+`listItem` 列表项 / `badge` 角标 / `other` 其他。每组带 `category`、`label`、`count` 与组内 `markers`；每条标记也带
+`category`/`categoryLabel`。分类自动推断：标签（`button`/`input`/`h1`/`label`/`li`…）、组件名与 class
+（`IMUIShareButton` → 按钮、`IMUIAppBarLayout` → 导航、`CommonInputView` → 输入框）、文字下方同尺寸的圆角实底盒子
+（按钮的形状）、字号字重，最后才是措辞（`请输入…` → 输入框、以冒号结尾 → 标签）。文档里可在元素或祖先上写
+`data-control="button"` 指定；`image_base64` 标记可写 `category`。
 
 `upload_screen_mockup` 补的就是这一半：一张UI 页面 + 每个 key 的文字在图上的位置。字段全长这样
 （下面这份是**自己画图**那条路，也就是最后才用的一种；首选是交源码，见本节末尾）：

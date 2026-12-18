@@ -278,3 +278,96 @@ describe('the editor: untranslated keys and the incremental button', () => {
     expect(response.body.data).toEqual({ translated: [], failed: [], remaining: 0 });
   }, 30_000);
 });
+
+/**
+ * Limiting the AI to one kind of control.
+ *
+ * A screen's copy is classified by the control it sits on (button, title, input, …) and the AI can be
+ * pointed at one kind: 「只翻按钮」 leaves headings alone. The model is not called here — `chosen` is
+ * the caller's own candidate, so what is pinned is the *selection*: which keys enter the request at
+ * all, and that a key on a different control is not written.
+ */
+describe('limiting AI translation by control category', () => {
+  it('prepares a screen whose keys sit on different controls', async () => {
+    const html =
+      '<!doctype html><html><body>' +
+      '<h1 data-key="cart.count" style="position:absolute;left:20px;top:10px;width:300px;height:24px;color:#111111">There are %d items</h1>' +
+      '<input data-key="cart.search" style="position:absolute;left:20px;top:50px;width:200px;height:32px" />' +
+      '<div data-key="cart.bind" data-control="button" style="position:absolute;left:20px;top:100px;width:160px;height:40px;text-align:center;color:#111111">Bind WeChat now</div>' +
+      '</body></html>';
+    const uploaded = await call(`/projects/${projectId}/mockups`, {
+      method: 'POST',
+      token: session.token,
+      body: { name: 'category-probe', platform: 'web', locale: 'en-US', document: html, replace: true },
+    });
+    expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
+  }, 30_000);
+
+  it('translates only the keys on the asked-for control, through REST and through MCP', async () => {
+    interface Translated {
+      results: { key: string; written: boolean; value: string }[];
+    }
+    // Both keys are asked for, but only the button is in the requested category.
+    const titleOnly = await call<Translated>(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        keys: [{ key: 'cart.bind' }, { key: 'cart.count' }],
+        targetLocales: ['ja-JP'],
+        writeDrafts: true,
+        chosen: '全%d 件',
+        categories: ['title'],
+      },
+    });
+    expect(titleOnly.status, JSON.stringify(titleOnly.body.error)).toBe(201);
+    expect(titleOnly.body.data!.results.map((row) => row.key)).toEqual(['cart.count']);
+    expect(titleOnly.body.data!.results[0]!.written).toBe(true);
+
+    const buttonOnly = await call<Translated>(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        keys: [{ key: 'cart.bind' }, { key: 'cart.count' }],
+        targetLocales: ['ja-JP'],
+        writeDrafts: true,
+        chosen: '今すぐバインド',
+        categories: ['button'],
+      },
+    });
+    expect(buttonOnly.status, JSON.stringify(buttonOnly.body.error)).toBe(201);
+    expect(buttonOnly.body.data!.results.map((row) => row.key)).toEqual(['cart.bind']);
+
+    // The same selection over MCP: cart.count is a heading, so asking for buttons returns nothing.
+    const wrongCategory = await client!.callTool({
+      name: 'translate_entries',
+      arguments: {
+        project_id: projectId,
+        keys: [{ key: 'cart.count' }],
+        target_locales: ['ja-JP'],
+        write_drafts: false,
+        chosen: '全%d 件',
+        categories: ['button'],
+      },
+    });
+    expect(wrongCategory.isError, JSON.stringify(wrongCategory.content)).toBeFalsy();
+    const empty = JSON.parse((wrongCategory.content as { text: string }[])[0]!.text) as Translated;
+    expect(empty.results).toEqual([]);
+  }, 60_000);
+
+  it('tells the caller an unknown category is not one of the ten, and finds nothing for an absent one', async () => {
+    const refused = await call(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: { keys: [{ key: 'cart.bind' }], targetLocales: ['ja-JP'], writeDrafts: false, categories: ['buttons'] },
+    });
+    expect(refused.status).toBe(422);
+
+    // No screen shows a badge: with that filter there is nothing missing to translate, and no model call.
+    const none = await call<{ translated: unknown[]; failed: unknown[]; remaining: number }>(
+      `/projects/${projectId}/ai/translate-missing`,
+      { method: 'POST', token: session.token, body: { locale: 'ja-JP', categories: ['badge'] } },
+    );
+    expect(none.status, JSON.stringify(none.body.error)).toBe(201);
+    expect(none.body.data).toEqual({ translated: [], failed: [], remaining: 0 });
+  }, 30_000);
+});

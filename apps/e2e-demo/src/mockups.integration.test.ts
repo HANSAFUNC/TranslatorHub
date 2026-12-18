@@ -675,6 +675,49 @@ describe('screen mockups', () => {
     expect(stored.document?.frames[0]?.html).toContain('data:image/svg+xml;base64,');
   }, 60_000);
 
+  it('groups a screen’s copy by control category in the MCP read-back', async () => {
+    // 「这段文案在什么控件上」: the read-back groups the markers the way a reviewer reads a screen —
+    // buttons together, headings together — so an agent can show one kind or translate only one kind.
+    const html =
+      '<!doctype html><html><body>' +
+      '<h1 data-key="checkout.title" style="position:absolute;left:20px;top:10px;width:200px;height:24px;color:#111111">Checkout</h1>' +
+      '<input data-key="checkout.search" style="position:absolute;left:20px;top:50px;width:200px;height:32px" />' +
+      '<div data-component="PrimaryButton" style="position:absolute;left:20px;top:100px;width:160px;height:40px;background:#1f2937;border-radius:8px"></div>' +
+      '<div data-key="checkout.pay" style="position:absolute;left:20px;top:100px;width:160px;height:40px;text-align:center;color:#ffffff">Pay now</div>' +
+      '<div data-key="checkout.badge" data-control="badge" style="position:absolute;left:20px;top:160px;width:60px;height:20px;color:#111111">New</div>' +
+      '</body></html>';
+    const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
+      method: 'POST',
+      token: session.token,
+      body: { name: 'category-probe', platform: 'ios', locale: 'en-US', document: html, replace: true },
+    });
+    expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
+
+    const read = await client!.callTool({
+      name: 'get_screen_mockup',
+      arguments: { project_id: projectId, name: 'category-probe' },
+    });
+    expect(read.isError, JSON.stringify(read.content)).toBeFalsy();
+    const one = payload<{
+      markers: { key: string; category: string; categoryLabel: string }[];
+      categories: { category: string; label: string; count: number; markers: { key: string }[] }[];
+    }>(read);
+    const categoryOf = (key: string) => one.markers.find((marker) => marker.key === key)?.category;
+    // Heading by tag, input by tag, button by the rounded box behind the words, badge by declaration.
+    expect(categoryOf('checkout.title')).toBe('title');
+    expect(categoryOf('checkout.search')).toBe('input');
+    expect(categoryOf('checkout.pay')).toBe('button');
+    expect(categoryOf('checkout.badge')).toBe('badge');
+    expect(one.markers.find((marker) => marker.key === 'checkout.pay')?.categoryLabel).toBe('按钮');
+
+    // Grouped, in the taxonomy's order, only the categories that occur on this screen.
+    expect(one.categories.map((group) => group.category)).toEqual(['button', 'title', 'input', 'badge']);
+    const buttons = one.categories.find((group) => group.category === 'button')!;
+    expect(buttons.label).toBe('按钮');
+    expect(buttons.count).toBe(1);
+    expect(buttons.markers.map((marker) => marker.key)).toEqual(['checkout.pay']);
+  }, 60_000);
+
   it('tells the editor which UI screens show each key', async () => {
     // The entry list's per-row 「UI」 link needs to know, for the keys on this page, which screens
     // carry them — otherwise the reader has to open the dialog and hunt through the screen list.
