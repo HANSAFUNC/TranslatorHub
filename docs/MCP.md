@@ -399,10 +399,9 @@ CLI 的 `localehub scan` 输出（`expanded` 字段直接给中文说明）。�
 **文案的控件分类**：`get_screen_mockup` 除扁平的 `markers` 外还返回 `categories`——把这一屏的文案按控件类型分组：
 `button` 按钮 / `title` 标题 / `input` 输入框 / `label` 标签 / `hint` 提示 / `nav` 导航 / `tabs` 标签页 /
 `listItem` 列表项 / `badge` 角标 / `other` 其他。每组带 `category`、`label`、`count` 与组内 `markers`；每条标记也带
-`category`/`categoryLabel`。分类自动推断：标签（`button`/`input`/`h1`/`label`/`li`…）、组件名与 class
-（`IMUIShareButton` → 按钮、`IMUIAppBarLayout` → 导航、`CommonInputView` → 输入框）、文字下方同尺寸的圆角实底盒子
-（按钮的形状）、字号字重，最后才是措辞（`请输入…` → 输入框、以冒号结尾 → 标签）。文档里可在元素或祖先上写
-`data-control="button"` 指定；`image_base64` 标记可写 `category`。
+`category`/`categoryLabel`。**分类由上传方在上传时明确声明，平台不再替你猜**：文档里每个带 key 的元素，或它所在的
+`data-component` 容器（「把组件分类」），写 `data-control="…"`；`image_base64` 的每条标记写 `category`（必填）；
+`ui` 描述的节点类型本身就是分类。缺了声明的上传会被拒（422，消息里点名哪些元素）。AI 翻译的 `categories` 过滤按它选 Key。
 
 `upload_screen_mockup` 补的就是这一半：一张UI 页面 + 每个 key 的文字在图上的位置。字段全长这样
 （下面这份是**自己画图**那条路，也就是最后才用的一种；首选是交源码，见本节末尾）：
@@ -415,7 +414,7 @@ CLI 的 `localehub scan` 输出（`expanded` 字段直接给中文说明）。�
   "locale": "en-US",            // 图里文字用的语言，通常就是 sourceLocale
   "image_base64": "…",          // SVG / PNG / JPEG，解码后 ≤ 2 MB。PNG/JPEG 原样存下、不解析像素，见下面「真机截图」
   "markers": [
-    { "key": "checkout.pay", "x": 0.06, "y": 0.87, "width": 0.88, "height": 0.07, "text": "Pay now" }
+    { "key": "checkout.pay", "x": 0.06, "y": 0.87, "width": 0.88, "height": 0.07, "text": "Pay now", "category": "button" }
   ],
   "replace": true
 }
@@ -562,6 +561,10 @@ localehub mockup --page src/app/projects/page.tsx --name 项目列表 --confirm 
 `https` 地址（内网、要登录、已下线的地址都会是破图）。标记来自元素上的 `data-key` / `data-i18n-key`：**坐标由
 渲染这一页的浏览器实测**，接口里存的坐标是 0（「等浏览器量」），编辑器量到元素矩形后再换算成比例——所以排版变了、
 字体没加载完，框依然落在元素上。
+
+**每个带 key 的元素还要声明控件分类**：在元素本身，或它所在的 `data-component` 容器上写 `data-control="…"`
+（`button` / `title` / `input` / `label` / `hint` / `nav` / `tabs` / `listItem` / `badge` / `other`）——组件容器上写一次，
+里面的文案都算这一类。上传必须明确分类，平台不替你猜；有元素没写会被拒（422，消息里点名是哪些、列出取值）。
 
 响应里的 `report` 在整页这条路上读的是页面自己：`NO_KEYS`（一处 `data-key` 都没有，标记无处可落）、
 `ASSETS_NOT_INLINED`（相对路径素材没人能解析）、`NO_STYLE`（样式表没跟着上来）、`REMOTE_ASSETS`（看图的人要能访问

@@ -85,14 +85,14 @@ const html = `<!doctype html><html><head><style>
   button{background:#306eee;color:#fff;border:0;border-radius:9px;padding:8px 14px}
 </style></head><body>
   <div class="card">
-    <h1 data-key="policy.title">我的保单</h1>
+    <h1 data-key="policy.title" data-control="title">我的保单</h1>
     <div class="chips">
-      <span class="chip" data-key="policy.chip.active">生效中</span>
-      <span class="chip" data-key="policy.chip.pending">待生效</span>
-      <span class="chip" data-key="policy.chip.expired">已过期</span>
+      <span class="chip" data-key="policy.chip.active" data-control="badge">生效中</span>
+      <span class="chip" data-key="policy.chip.pending" data-control="badge">待生效</span>
+      <span class="chip" data-key="policy.chip.expired" data-control="badge">已过期</span>
     </div>
-    <p class="muted" data-key="policy.summary">共 3 份保单，最近更新 2 天前</p>
-    <button data-key="policy.view">查看详情</button>
+    <p class="muted" data-key="policy.summary" data-control="hint">共 3 份保单，最近更新 2 天前</p>
+    <button data-key="policy.view" data-control="button">查看详情</button>
   </div>
 </body></html>`;
 
@@ -193,7 +193,7 @@ await evaluate(`(async () => {
   for (const mockup of list.data) await send('DELETE', '/projects/${setup.project.id}/mockups/' + mockup.id);
   const uploaded = await send('POST', '/projects/${setup.project.id}/mockups', {
     name: '练习页', platform: 'ios', locale: 'zh-CN', replace: true,
-    html: '<style>.card{background:#ffffff;border-radius:12px;padding:14px}</style><div class="card"><h1 data-key="exam.title">练习</h1><p data-key="exam.hint">先看题，再作答</p><button data-key="exam.next">下一步</button></div>',
+    html: '<style>.card{background:#ffffff;border-radius:12px;padding:14px}</style><div class="card"><h1 data-key="exam.title" data-control="title">练习</h1><p data-control="hint" data-key="exam.hint">先看题，再作答</p><button data-key="exam.next">下一步</button></div>',
   });
   return uploaded.success;
 })()`);

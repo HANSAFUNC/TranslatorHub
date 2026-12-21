@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { classifyControlCategory, controlCategoryLabel, isControlCategory } from '../mockup-control';
-import { documentMarkerCategories } from '../mockup-document';
+import { documentDeclaredControls, documentMarkerCategories } from '../mockup-document';
 
 describe('control categories', () => {
   it('names the ten kinds a reviewer filters by', () => {
@@ -71,5 +71,21 @@ describe('reading categories off a page', () => {
     expect(map.get('默认\u0000\u0000k.forced')).toBe('badge');
     // A caller that dropped the frame title still finds the answer.
     expect(map.get('\u0000k.pay')).toBe('button');
+  });
+
+  it('reads the explicit data-control declarations, on the element or a component wrapper', () => {
+    const html = page(
+      '<div data-component="PrimaryButton" data-control="button">' +
+        '<span data-key="k.pay">支付</span>' +
+        '</div>' +
+        '<span data-key="k.raw">没分类</span>' +
+        '<span data-key="k.wrong" data-control="buttons">也没分类</span>',
+    );
+    const declared = documentDeclaredControls({ frames: [{ title: '默认', html }] });
+    // Inherited from the `data-component` wrapper — classifying a component classifies its copy.
+    expect(declared.get('默认\u0000\u0000k.pay')).toBe('button');
+    // Nothing declared, or an invalid id, is not a declaration: the upload error names those.
+    expect(declared.has('默认\u0000\u0000k.raw')).toBe(false);
+    expect(declared.has('默认\u0000\u0000k.wrong')).toBe(false);
   });
 });

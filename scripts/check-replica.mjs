@@ -90,10 +90,10 @@ const pageFor = (copy) => `<!doctype html><html lang="zh-CN"><head><meta charset
   .muted { color: #667085; margin: 8px 0 12px }
 </style></head><body>
   <div class="policy-card" data-component="policy-card">
-    <h1 data-key="policy.title">我的保单</h1>
+    <h1 data-key="policy.title" data-control="title">我的保单</h1>
     <div class="brand-mark"><img src="data:image/svg+xml;base64,${brand}" alt="品牌图标"></div>
-    <p class="muted" data-key="policy.summary">${copy}</p>
-    <button class="cta" data-key="policy.view">查看详情</button>
+    <p class="muted" data-key="policy.summary" data-control="hint">${copy}</p>
+    <button class="cta" data-key="policy.view" data-control="button">查看详情</button>
   </div>
 </body></html>`;
 

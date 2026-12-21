@@ -3718,6 +3718,41 @@ typecheck 17、build 通过；迁移已应用到本地库；api/worker/mcp-remot
 实测：`get_screen_mockup` 对「验证身份」返回 `markers: … 导航(nav) | 标题(title) | 按钮(button)`，
 `categories: 按钮:1 标题:1 导航:1`；编辑器已出现「全部控件」下拉（无头 Chrome 确认）。
 
+### 1.107 上传必须明确控件分类（不再由平台推断）
+
+用户纠正了 §1.106 的落点：重点不是「读回时按分类展示」，而是 **MCP 上传界面时必须要求上传方明确把组件/控件分类**——
+平台不替调用方猜。读回的分组（`get_screen_mockup` 的 `categories`）保留，分类的来源改成上传时声明。
+
+**规则（`upload_screen_mockup` 与 REST `POST /projects/:id/mockups` 同样生效）**
+- **文档 / `frames` 整页**：每个带 `data-key`（或 `data-i18n-key`）的元素，必须在自身或它所在的 `data-component`
+  容器上写 `data-control="…"`——写在组件容器上一次，其下所有文案都算这一类（「把组件分类」）。取值：
+  `button` 按钮 / `title` 标题 / `input` 输入框 / `label` 标签 / `hint` 提示 / `nav` 导航 / `tabs` 标签页 /
+  `listItem` 列表项 / `badge` 角标 / `other` 其他。缺了（或值不在枚举里）→ 422，消息点名缺分类的元素
+  （文案/组件）并列出取值，`details.unclassified` 给出 key/namespace/frame/component/text。
+- **手画图 `image_base64` + `markers`**：每条标记的 `category` 必填（同一枚举，zod schema 必填）。
+- **`ui` 描述**：节点类型本身就是分类（`button` / `input` / `badge` / `tabs` / `nav` / `text`+`role`），不用另写。
+- 片段 `html` 走重画，节点类型同样就是分类。
+- 存量屏幕保留之前推断/回填的分类，不重算、不拒读。
+
+**实现**
+- `packages/contracts/src/mockup-control.ts` 的枚举不变；`mockup.ts` 的 `markerSchema.category` 改为必填；
+  `ui-spec` 的 `MarkerGeometry.category` 改为必填。
+- `mockup-document.ts` 抽出共享的 `keyedElements` 遍历，新增 `documentDeclaredControls(document)`：只收
+  `data-control` 的显式声明（元素或祖先），非法值不算声明。`documentMarkerCategories` 仍保留（存量/读回兜底）。
+- `packages/domain/src/mockups.ts`：`resolveDocumentInput` 在构造标记后校验 `documentDeclaredControls`，缺分类抛
+  422 `VALIDATION_ERROR`；手画图直接用 `marker.category`（不再兜底推断）。
+- 工具描述、指南（示例 HTML 加 `data-control`，§1 新增「每个带 key 的元素还必须明确控件分类」段，§7 读回段改写）、
+  `docs/MCP.md`、`docs/API.md`、`docs/openapi.json` 同步。
+- 真机截图（`localehub mockup capture`）不是 MCP 调用方，分类由平台从 Android 控件类型（`Button` / `EditText` /
+  `Switch` / 可点击 `TextView` 等）读：`local-sync/src/ui-dump.ts` 的 `DumpMarker` 增加 `category`，上传不再缺字段 422。
+- 手工检查脚本（`check-replica` / `check-marker-look` / `check-inline-edit` / `check-screen-coverage` /
+  `check-clip-declaration`）的 fixture 补上 `data-control`。
+
+**测试**：单元 **760**（mockup.test 增加「category 必填 / 非法值拒收」，mockup-control.test 增加
+`documentDeclaredControls`（组件容器继承、未声明/非法值不算））；集成 **226**（16 个文件全过；mockups 套件 44 条：新增
+「未声明分类被拒 + 组件容器声明可继承 + 手画标记缺 category 被拒」，并把原有 fixture 的文档与标记补上声明；
+ai-translate 12 条）；`pnpm lint` 0、typecheck 17、build 通过；部署镜像 `62cb765407ac`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

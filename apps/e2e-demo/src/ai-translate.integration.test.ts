@@ -291,8 +291,8 @@ describe('limiting AI translation by control category', () => {
   it('prepares a screen whose keys sit on different controls', async () => {
     const html =
       '<!doctype html><html><body>' +
-      '<h1 data-key="cart.count" style="position:absolute;left:20px;top:10px;width:300px;height:24px;color:#111111">There are %d items</h1>' +
-      '<input data-key="cart.search" style="position:absolute;left:20px;top:50px;width:200px;height:32px" />' +
+      '<h1 data-key="cart.count" data-control="title" style="position:absolute;left:20px;top:10px;width:300px;height:24px;color:#111111">There are %d items</h1>' +
+      '<input data-key="cart.search" data-control="input" style="position:absolute;left:20px;top:50px;width:200px;height:32px" />' +
       '<div data-key="cart.bind" data-control="button" style="position:absolute;left:20px;top:100px;width:160px;height:40px;text-align:center;color:#111111">Bind WeChat now</div>' +
       '</body></html>';
     const uploaded = await call(`/projects/${projectId}/mockups`, {

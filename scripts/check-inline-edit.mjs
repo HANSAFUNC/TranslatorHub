@@ -69,7 +69,7 @@ const setup = await evaluate(`(async () => {
   if (!found) return { error: 'no translated entry found in ' + locales.join(',') };
   const uploaded = await call('/projects/' + project.id + '/mockups', { method: 'POST', body: JSON.stringify({
     name: 'inline-edit-check-${MARK}', platform: 'ios', locale: source, replace: true,
-    document: '<!doctype html><html><head><style>.screen{position:relative;width:390px;height:844px}.row{position:absolute;left:16px;top:120px;width:358px;font-size:17px}</style></head><body><div class="screen"><div class="row" data-component="Row" data-key=' + JSON.stringify(found.key) + '>' + found.value + '</div></div></body></html>',
+    document: '<!doctype html><html><head><style>.screen{position:relative;width:390px;height:844px}.row{position:absolute;left:16px;top:120px;width:358px;font-size:17px}</style></head><body><div class="screen"><div class="row" data-component="Row" data-control="label" data-key=' + JSON.stringify(found.key) + '>' + found.value + '</div></div></body></html>',
   }) });
   return { projectId: project.id, projectName: project.name, found, uploaded: uploaded.success ? uploaded.data.mockupId : uploaded.error };
 })()`);

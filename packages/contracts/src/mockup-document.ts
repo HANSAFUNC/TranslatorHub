@@ -1,5 +1,5 @@
 import { allowanceCovers, type ClipAllowance } from './mockup-clip';
-import { classifyControlCategory, type ControlCategory } from './mockup-control';
+import { classifyControlCategory, isControlCategory, type ControlCategory } from './mockup-control';
 import { readLayout, type LayoutElement } from './mockup-layout';
 import { defaultViewport, UI_VIEWPORTS } from './ui-spec';
 import { KEY_ATTRIBUTES, parseHtml } from './ui-extract';
@@ -227,18 +227,16 @@ export function documentMarkers(
 }
 
 /**
- * The control category of each keyed element, per frame.
+ * The copy-bearing elements of a page, in document order, with the identity a marker gets.
  *
- * Read from the page as the layout reader reads it — same elements, same resolved styles — so the
- * classification sees the size, weight and the rounded box behind the words, not only the markup.
- * The map is keyed by `frame\0namespace\0key` and, as a fallback, `namespace\0key`: a caller that
- * dropped the frame title still finds its answer.
- *
- * Keys are the ones `documentMarkers` would take (first key attribute, non-empty, not inside
- * script/style), so the map and the marker list cannot disagree about which element is the copy.
+ * One walker for both classification and the upload requirement that reads declarations, so the
+ * elements a category is inferred for and the elements a `data-control` requirement is checked on
+ * are the same set by construction.
  */
-export function documentMarkerCategories(document: MockupDocument): Map<string, ControlCategory> {
-  const categories = new Map<string, ControlCategory>();
+function keyedElements(
+  document: MockupDocument,
+): { frame: string; namespace: string; key: string; element: LayoutElement; elements: LayoutElement[] }[] {
+  const out: { frame: string; namespace: string; key: string; element: LayoutElement; elements: LayoutElement[] }[] = [];
   for (const frame of document.frames) {
     const elements = readLayout(frame.html);
     const nearest = (element: LayoutElement, attribute: string): string | null => {
@@ -250,7 +248,49 @@ export function documentMarkerCategories(document: MockupDocument): Map<string, 
       }
       return null;
     };
-    const componentOf = (element: LayoutElement): string | null => {
+    for (const element of elements) {
+      if (NON_COPY_TAGS.has(element.tag)) continue;
+      let key: string | null = null;
+      for (const attribute of KEY_ATTRIBUTES) {
+        const value = element.attributes[attribute];
+        if (value === undefined || value.trim() === '') continue;
+        key = value;
+        break;
+      }
+      if (!key) continue;
+      out.push({ frame: frame.title, namespace: nearest(element, 'data-namespace') ?? '', key, element, elements });
+    }
+  }
+  return out;
+}
+
+/**
+ * The control category of each keyed element, per frame.
+ *
+ * Read from the page as the layout reader reads it — same elements, same resolved styles — so the
+ * classification sees the size, weight and the rounded box behind the words, not only the markup.
+ * The map is keyed by `frame\0namespace\0key` and, as a fallback, `namespace\0key`: a caller that
+ * dropped the frame title still finds its answer.
+ *
+ * Keys are the ones `documentMarkers` would take (first key attribute, non-empty, not inside
+ * script/style), so the map and the marker list cannot disagree about which element is the copy.
+ *
+ * New uploads must declare the category (`data-control`); this is what reads those declarations
+ * and, for pages stored before the requirement, what infers one from the markup.
+ */
+export function documentMarkerCategories(document: MockupDocument): Map<string, ControlCategory> {
+  const categories = new Map<string, ControlCategory>();
+  for (const { frame, namespace, key, element, elements } of keyedElements(document)) {
+    const nearest = (attribute: string): string | null => {
+      let current: LayoutElement | null = element;
+      while (current) {
+        const value = current.attributes[attribute]?.trim();
+        if (value) return value;
+        current = current.parent === null ? null : elements[current.parent] ?? null;
+      }
+      return null;
+    };
+    const componentOf = (): string | null => {
       let current: LayoutElement | null = element;
       while (current) {
         const name = declaredComponent(current as unknown as Element);
@@ -259,7 +299,7 @@ export function documentMarkerCategories(document: MockupDocument): Map<string, 
       }
       return null;
     };
-    const onRoundedBox = (element: LayoutElement): boolean => {
+    const onRoundedBox = (): boolean => {
       const box = element.frameBox;
       if (!box || box.width <= 0 || box.height <= 0) return false;
       for (const other of elements) {
@@ -280,38 +320,55 @@ export function documentMarkerCategories(document: MockupDocument): Map<string, 
       }
       return false;
     };
-
-    for (const element of elements) {
-      if (NON_COPY_TAGS.has(element.tag)) continue;
-      let key: string | null = null;
-      for (const attribute of KEY_ATTRIBUTES) {
-        const value = element.attributes[attribute];
-        if (value === undefined || value.trim() === '') continue;
-        key = value;
-        break;
-      }
-      if (!key) continue;
-      const namespace = nearest(element, 'data-namespace') ?? '';
-      const weightRaw = element.style.get('font-weight');
-      const fontWeight = weightRaw === 'bold' ? 700 : weightRaw ? Number.parseFloat(weightRaw) : null;
-      const category = classifyControlCategory({
-        explicit: nearest(element, 'data-control'),
-        tag: element.tag,
-        role: element.attributes.role ?? null,
-        inputType: element.attributes.type ?? null,
-        component: componentOf(element),
-        className: element.attributes.class ?? null,
-        text: element.text,
-        fontSize: element.style.has('font-size') ? element.fontSize : null,
-        fontWeight: Number.isFinite(fontWeight) ? fontWeight : null,
-        onRoundedBox: onRoundedBox(element),
-      });
-      categories.set(`${frame.title}\u0000${namespace}\u0000${key}`, category);
-      const fallback = `${namespace}\u0000${key}`;
-      if (!categories.has(fallback)) categories.set(fallback, category);
-    }
+    const weightRaw = element.style.get('font-weight');
+    const fontWeight = weightRaw === 'bold' ? 700 : weightRaw ? Number.parseFloat(weightRaw) : null;
+    const category = classifyControlCategory({
+      explicit: nearest('data-control'),
+      tag: element.tag,
+      role: element.attributes.role ?? null,
+      inputType: element.attributes.type ?? null,
+      component: componentOf(),
+      className: element.attributes.class ?? null,
+      text: element.text,
+      fontSize: element.style.has('font-size') ? element.fontSize : null,
+      fontWeight: Number.isFinite(fontWeight) ? fontWeight : null,
+      onRoundedBox: onRoundedBox(),
+    });
+    categories.set(`${frame}\u0000${namespace}\u0000${key}`, category);
+    const fallback = `${namespace}\u0000${key}`;
+    if (!categories.has(fallback)) categories.set(fallback, category);
   }
   return categories;
+}
+
+/**
+ * The keyed elements that carry a **declared** control category (`data-control="…"` on the element
+ * or an ancestor — the component wrapper is the natural place for it).
+ *
+ * Upload requires every piece of copy to be classified by its caller: the platform cannot know
+ * whether 「去开启」 is a button or a paragraph, and a guess that is wrong is worse than a refusal,
+ * because everything downstream (the read-back grouping, the AI category filter) trusts it. An
+ * invalid value is not a declaration and reads as missing, which the upload error then names.
+ */
+export function documentDeclaredControls(document: MockupDocument): Map<string, ControlCategory> {
+  const declared = new Map<string, ControlCategory>();
+  for (const { frame, namespace, key, element, elements } of keyedElements(document)) {
+    let control: string | null = null;
+    let current: LayoutElement | null = element;
+    while (current) {
+      const value = current.attributes['data-control']?.trim();
+      if (value) {
+        control = value;
+        break;
+      }
+      current = current.parent === null ? null : elements[current.parent] ?? null;
+    }
+    if (!control || !isControlCategory(control)) continue;
+    declared.set(`${frame}\u0000${namespace}\u0000${key}`, control);
+    const fallback = `${namespace}\u0000${key}`;
+    if (!declared.has(fallback)) declared.set(fallback, control);
+  }
+  return declared;
 }
 
 export interface DocumentAssetCounts {

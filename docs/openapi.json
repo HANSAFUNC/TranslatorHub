@@ -4887,7 +4887,8 @@
                             "listItem",
                             "badge",
                             "other"
-                          ]
+                          ],
+                          "description": "这一条文案所在控件的分类（必填）：button 按钮 / title 标题 / input 输入框 / label 标签 / hint 提示 / nav 导航 / tabs 标签页 / listItem 列表项 / badge 角标 / other 其他；上传必须明确写出，平台不替你猜"
                         },
                         "note": {
                           "type": "string",
@@ -4897,7 +4898,8 @@
                       "required": [
                         "key",
                         "x",
-                        "y"
+                        "y",
+                        "category"
                       ],
                       "additionalProperties": false
                     },

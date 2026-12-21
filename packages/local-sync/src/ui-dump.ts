@@ -15,6 +15,8 @@
  * what an early version of this file did against a real device.
  */
 
+import { classifyControlCategory, type ControlCategory } from '@localehub/contracts';
+
 export interface DumpBounds {
   left: number;
   top: number;
@@ -55,6 +57,8 @@ export interface DumpMarker {
   y: number;
   width: number;
   height: number;
+  /** The control kind the device's own widget type says this copy sits on. */
+  category: ControlCategory;
 }
 
 export interface DumpMarkerOptions {
@@ -165,6 +169,27 @@ function stringsOf(node: DumpNode): string[] {
 
 const fraction = (value: number): number => Number(value.toFixed(6));
 
+/**
+ * The control kind a device node declares through its Android widget class.
+ *
+ * A capture is the platform's own read of a running screen — there is no caller to ask — so the
+ * category comes from the widget type `uiautomator dump` reports (`Button`, `EditText`, `Switch`…),
+ * and a clickable text view is a button, which is what it is on screen.
+ */
+function categoryOf(node: DumpNode, text: string): ControlCategory {
+  const cls = node.className;
+  if (/(EditText|AutoCompleteTextView)/.test(cls)) return 'input';
+  if (/(CheckBox|Switch|ToggleButton|RadioButton)/.test(cls)) return 'label';
+  if (/(Button)/.test(cls)) return 'button';
+  if (/(TabLayout)/.test(cls)) return 'tabs';
+  if (/(Toolbar|ActionBar|NavigationBar|BottomNavigation)/.test(cls)) return 'nav';
+  return classifyControlCategory({
+    component: cls,
+    text,
+    role: node.clickable && /(TextView|ImageView)$/.test(cls) ? 'button' : null,
+  });
+}
+
 export function markersFromDump(nodes: readonly DumpNode[], options: DumpMarkerOptions): DumpMarkerResult {
   const { width, height, namespace = '' } = options;
   const skipped = { empty: 0, degenerate: 0, offImage: 0, duplicate: 0 };
@@ -258,6 +283,7 @@ export function markersFromDump(nodes: readonly DumpNode[], options: DumpMarkerO
       y: fraction(box.top / height),
       width: fraction((box.right - box.left) / width),
       height: fraction((box.bottom - box.top) / height),
+      category: categoryOf(node, text),
     };
   });
 

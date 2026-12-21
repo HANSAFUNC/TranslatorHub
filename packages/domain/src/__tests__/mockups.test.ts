@@ -220,7 +220,8 @@ describe('resolveMockupInput', () => {
 describe('the frame a replica is drawn in', () => {
   const box = (left: number, top: number, width: number, height: number) =>
     `<div style="position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;background:#eee"></div>`;
-  const page = (body: string) => `<html><body><div data-key="home.title">我的</span>${body}</body></html>`;
+  const page = (body: string) =>
+    `<html><body><div data-key="home.title" data-control="label">我的</span>${body}</body></html>`;
 
   it('takes the canvas from the platform, not from the caller', () => {
     // `width`/`height` are not a way to widen the frame: a replica is shown at the size the screen is.
@@ -253,7 +254,7 @@ describe('the frame a replica is drawn in', () => {
   });
 
   it('refuses a page that declares a canvas of its own', () => {
-    const declaring = `<html><head><style>.screen{position:relative;width:412px;height:1371px;background:#fff}</style></head><body><div class="screen" data-key="home.title">我的</div></body></html>`;
+    const declaring = `<html><head><style>.screen{position:relative;width:412px;height:1371px;background:#fff}</style></head><body><div class="screen" data-key="home.title" data-control="label">我的</div></body></html>`;
     expect(() => resolveMockupInput({ document: declaring, platform: 'android' })).toThrow(/412×1371/);
   });
 
@@ -271,7 +272,7 @@ describe('the frame a replica is drawn in', () => {
     const decoration = 'position:absolute;left:-11px;top:-52px;width:421px;height:236px;';
     const html =
       `<html><body><div style="${card}">` +
-      `<img data-clipped-by-parent="1" src="data:image/svg+xml;base64,AA" data-key="home.title" style="${decoration}"/></div></body></html>`;
+      `<img data-clipped-by-parent="1" src="data:image/svg+xml;base64,AA" data-key="home.title" data-control="label" style="${decoration}"/></div></body></html>`;
 
     expect(resolveMockupInput({ document: html, platform: 'ios' }).width).toBe(390);
     // The same page without the mark is the ordinary refusal.
@@ -288,7 +289,7 @@ describe('the frame a replica is drawn in', () => {
     // to be `ios`, because the web frame is 1280×800 and the page has a box down at y=820.
     const html =
       '<html><head><style>body{width:390px;height:844px}</style></head><body>' +
-      '<div data-key="home.title" style="position:absolute;left:16px;top:120px;width:200px;height:24px">我的</div>' +
+      '<div data-key="home.title" data-control="label" style="position:absolute;left:16px;top:120px;width:200px;height:24px">我的</div>' +
       '<div style="position:absolute;left:16px;top:820px;width:200px;height:24px">底部</div>' +
       '</body></html>';
     const resolved = resolveMockupInput({ document: html, platform: 'web' });
@@ -316,7 +317,7 @@ describe('the frame a replica is drawn in', () => {
     // 412-wide screen at 824.
     const doubled =
       '<html><head><style>.screen{width:824px;height:1830px}</style></head><body>' +
-      '<div data-key="home.title" style="position:absolute;left:16px;top:1600px;width:200px;height:24px">我的</div>' +
+      '<div data-key="home.title" data-control="label" style="position:absolute;left:16px;top:1600px;width:200px;height:24px">我的</div>' +
       '</body></html>';
     expect(() => resolveMockupInput({ document: doubled, platform: 'android' })).toThrow(/412×915/);
   });

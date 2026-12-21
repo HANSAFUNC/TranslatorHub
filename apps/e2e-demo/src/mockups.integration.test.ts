@@ -141,6 +141,7 @@ async function uploadSketch(
         width: 0.4,
         height: 0.04,
         text: key,
+        category: 'label',
       })),
       replace: options.replace ?? true,
     },
@@ -162,7 +163,7 @@ async function uploadSketchRaw(
       platform: 'web',
       locale: 'en-US',
       imageBase64: base64(SKETCH),
-      markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+      markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
       replace: options.replace,
     },
   });
@@ -325,8 +326,8 @@ describe('screen mockups', () => {
           imageBase64: PNG_1080_1920.toString('base64'),
           mimeType: 'image/png',
           markers: [
-            { key: 'checkout.title', x: 0.05, y: 0.3, width: 0.4, height: 0.04, text: 'Checkout' },
-            { key: 'checkout.pay', x: 0.2, y: 0.88, width: 0.6, height: 0.05, text: 'Pay now' },
+            { key: 'checkout.title', x: 0.05, y: 0.3, width: 0.4, height: 0.04, text: 'Checkout', category: 'title' },
+            { key: 'checkout.pay', x: 0.2, y: 0.88, width: 0.6, height: 0.05, text: 'Pay now', category: 'button' },
           ],
         },
       },
@@ -457,7 +458,7 @@ describe('screen mockups', () => {
         platform: 'web',
         locale: 'en-US',
         image_base64: base64(SKETCH),
-        markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+        markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
         replace: false,
       },
     });
@@ -474,7 +475,7 @@ describe('screen mockups', () => {
         platform: 'ios',
         locale: 'en-US',
         image_base64: base64('<svg onload="alert(1)"><rect width="10" height="10"/></svg>'),
-        markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+        markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
         replace: true,
       },
     });
@@ -491,7 +492,7 @@ describe('screen mockups', () => {
         platform: 'ios',
         locale: 'en-US',
         image_base64: base64(SKETCH),
-        markers: [{ key: 'checkout.title', x: 24, y: 96 }],
+        markers: [{ key: 'checkout.title', x: 24, y: 96, category: 'label' }],
         replace: true,
       },
     });
@@ -507,7 +508,7 @@ describe('screen mockups', () => {
         platform: 'web',
         locale: 'en-US',
         imageBase64: base64(SKETCH),
-        markers: [{ key: 'checkout.title', x: 0.1, y: 0.2, width: 0.3, height: 0.05 }],
+        markers: [{ key: 'checkout.title', x: 0.1, y: 0.2, width: 0.3, height: 0.05, category: 'label' }],
         replace: true,
       },
     });
@@ -565,9 +566,9 @@ describe('screen mockups', () => {
     // serves it under a policy that makes it a picture rather than a program.
     const html = `<!doctype html><html lang="en"><head><style>.card{background:#f8fafc;border-radius:12px}</style></head>
       <body><div class="card" data-component="policy-card">
-        <h1 data-key="checkout.title">Checkout</h1>
+        <h1 data-key="checkout.title" data-control="title">Checkout</h1>
         <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" alt="">
-        <button data-key="checkout.pay">Pay now</button>
+        <button data-key="checkout.pay" data-control="button">Pay now</button>
         <script>window.tracked = true</script>
       </div></body></html>`;
     const response = await call<UploadResult>(`/projects/${projectId}/mockups`, {
@@ -680,10 +681,10 @@ describe('screen mockups', () => {
     // buttons together, headings together — so an agent can show one kind or translate only one kind.
     const html =
       '<!doctype html><html><body>' +
-      '<h1 data-key="checkout.title" style="position:absolute;left:20px;top:10px;width:200px;height:24px;color:#111111">Checkout</h1>' +
-      '<input data-key="checkout.search" style="position:absolute;left:20px;top:50px;width:200px;height:32px" />' +
+      '<h1 data-key="checkout.title" data-control="title" style="position:absolute;left:20px;top:10px;width:200px;height:24px;color:#111111">Checkout</h1>' +
+      '<input data-key="checkout.search" data-control="input" style="position:absolute;left:20px;top:50px;width:200px;height:32px" />' +
       '<div data-component="PrimaryButton" style="position:absolute;left:20px;top:100px;width:160px;height:40px;background:#1f2937;border-radius:8px"></div>' +
-      '<div data-key="checkout.pay" style="position:absolute;left:20px;top:100px;width:160px;height:40px;text-align:center;color:#ffffff">Pay now</div>' +
+      '<div data-key="checkout.pay" data-control="button" style="position:absolute;left:20px;top:100px;width:160px;height:40px;text-align:center;color:#ffffff">Pay now</div>' +
       '<div data-key="checkout.badge" data-control="badge" style="position:absolute;left:20px;top:160px;width:60px;height:20px;color:#111111">New</div>' +
       '</body></html>';
     const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
@@ -718,6 +719,62 @@ describe('screen mockups', () => {
     expect(buttons.markers.map((marker) => marker.key)).toEqual(['checkout.pay']);
   }, 60_000);
 
+  it('refuses copy whose control category was not declared', async () => {
+    // The upload classifies its own copy: the platform cannot tell whether 「去开启」 is a button or a
+    // paragraph, and a wrong guess is trusted downstream. A document without `data-control` and a
+    // hand-drawn marker without `category` are both refused, naming what is missing.
+    const page =
+      '<!doctype html><html><body>' +
+      '<h1 data-key="checkout.title" data-control="title">Checkout</h1>' +
+      '<p data-key="checkout.empty">Your cart is empty</p>' +
+      '</body></html>';
+    const refused = await call<unknown>(`/projects/${projectId}/mockups`, {
+      method: 'POST',
+      token: session.token,
+      body: { name: 'undeclared', platform: 'web', locale: 'en-US', document: page, replace: true },
+    });
+    expect(refused.status).toBe(422);
+    const error = refused.body.error as { message: string; details?: { unclassified?: { key: string }[] } };
+    expect(error.message).toContain('data-control');
+    expect(error.message).toContain('title 标题');
+    expect(error.details?.unclassified?.map((row) => row.key)).toEqual(['checkout.empty']);
+
+    // The component wrapper carries the declaration for its subtree — classifying a component
+    // classifies its copy.
+    const wrapped =
+      '<!doctype html><html><body>' +
+      '<div data-component="IMUIShareButton" data-control="button">' +
+      '<span data-key="checkout.pay">Pay now</span>' +
+      '</div></body></html>';
+    const allowed = await call<UploadResult>(`/projects/${projectId}/mockups`, {
+      method: 'POST',
+      token: session.token,
+      body: { name: 'declared-on-component', platform: 'web', locale: 'en-US', document: wrapped, replace: true },
+    });
+    expect(allowed.status, JSON.stringify(allowed.body.error)).toBe(201);
+    const detail = await call<{ markers: { key: string; category: string }[] }>(
+      `/projects/${projectId}/mockups/${allowed.body.data!.mockupId}`,
+      { token: session.token },
+    );
+    expect(detail.body.data!.markers[0]?.category).toBe('button');
+
+    // Hand-drawn markers: `category` is required by the schema, through MCP and through REST.
+    const missing = await client!.callTool({
+      name: 'upload_screen_mockup',
+      arguments: {
+        project_id: projectId,
+        name: 'undeclared-markers',
+        platform: 'web',
+        locale: 'en-US',
+        image_base64: base64(SKETCH),
+        markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+        replace: true,
+      },
+    });
+    expect(missing.isError).toBe(true);
+    expect(JSON.stringify(missing.content).toLowerCase()).toContain('category');
+  }, 60_000);
+
   it('tells the editor which UI screens show each key', async () => {
     // The entry list's per-row 「UI」 link needs to know, for the keys on this page, which screens
     // carry them — otherwise the reader has to open the dialog and hunt through the screen list.
@@ -739,7 +796,7 @@ describe('screen mockups', () => {
     expect(imported.isError, JSON.stringify(imported.content)).toBeFalsy();
 
     const html =
-      '<!doctype html><html><body><div data-key="checkout.title" style="position:absolute;left:16px;top:100px;width:200px;height:24px;color:#111111">Checkout</div></body></html>';
+      '<!doctype html><html><body><div data-key="checkout.title" data-control="label" style="position:absolute;left:16px;top:100px;width:200px;height:24px;color:#111111">Checkout</div></body></html>';
     const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
       method: 'POST',
       token: session.token,
@@ -775,7 +832,7 @@ describe('screen mockups', () => {
     const html = `<!doctype html><html lang="en"><head><style>.banner{background:#E8ECF5;height:96px}</style></head>
       <body><div class="banner"></div>
       <svg viewBox="0 0 24 24"><path d="M0 0h4v4H0z" fill="#A9B4C7"/></svg>
-      <p data-key="checkout.title">Checkout</p></body></html>`;
+      <p data-key="checkout.title" data-control="label">Checkout</p></body></html>`;
     const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
       method: 'POST',
       token: session.token,
@@ -823,7 +880,7 @@ describe('screen mockups', () => {
     // unreachable and could not be used as a delivery gate. The declaration has to survive a re-read,
     // because a page's report is recomputed on every read.
     const html = `<!doctype html><html lang="en"><head><style>.dialog{background:#fff;border-radius:12px;color:#333}</style></head>
-      <body><div class="dialog" data-component="ConfirmDialog" data-key="checkout.title">Delete this file?</div></body></html>`;
+      <body><div class="dialog" data-component="ConfirmDialog" data-key="checkout.title" data-control="label">Delete this file?</div></body></html>`;
 
     const plain = await call<UploadResult>(`/projects/${projectId}/mockups`, {
       method: 'POST',
@@ -862,8 +919,8 @@ describe('screen mockups', () => {
     // many of each one's strings point at a key the project does not have, when each was last touched.
     // `qa/issues` is about translations and never covered the screens.
     const html = `<!doctype html><html><body><div data-component="Card">
-      <span data-key="checkout.title">Checkout</span>
-      <span data-key="not.imported.anywhere">Nothing</span></div></body></html>`;
+      <span data-key="checkout.title" data-control="label">Checkout</span>
+      <span data-key="not.imported.anywhere" data-control="label">Nothing</span></div></body></html>`;
     const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
       method: 'POST',
       token: session.token,
@@ -896,7 +953,7 @@ describe('screen mockups', () => {
       '<!doctype html><html><body>' +
       `<div class="screen" ${extra} style="position:absolute;left:0px;top:0px;width:390px;height:844px;background:#ffffff">` +
       '<div style="position:absolute;left:0px;top:24px;width:390px;height:44px;background:#edf0f5"></div>' +
-      '<span data-key="checkout.title" style="position:absolute;left:150px;top:36px;width:90px;height:20px;color:#333333">Checkout</span>' +
+      '<span data-key="checkout.title" data-control="title" style="position:absolute;left:150px;top:36px;width:90px;height:20px;color:#333333">Checkout</span>' +
       '</div></body></html>';
     const upload = (name: string, document: string) =>
       call<UploadResult>(`/projects/${projectId}/mockups`, {
@@ -954,7 +1011,7 @@ describe('screen mockups', () => {
     const page = (image: string): string =>
       '<!doctype html><html><body>' +
       image +
-      '<div data-key="checkout.title" style="position:absolute;left:20px;top:118px;width:90px;height:16px;color:#FF7744">1200/2000</div>' +
+      '<div data-key="checkout.title" data-control="label" style="position:absolute;left:20px;top:118px;width:90px;height:16px;color:#FF7744">1200/2000</div>' +
       '</body></html>';
     const cutOut =
       '<img src="data:image/png;base64,AA" width="358" height="138" style="position:absolute;left:16px;top:100px">';
@@ -1003,7 +1060,7 @@ describe('screen mockups', () => {
 
     const html =
       '<!doctype html><html><body>' +
-      `<div data-key="${written}" style="position:absolute;left:16px;top:100px;width:240px;height:40px">Learn and improve</div>` +
+      `<div data-key="${written}" data-control="label" style="position:absolute;left:16px;top:100px;width:240px;height:40px">Learn and improve</div>` +
       '</body></html>';
     const uploaded = await call<UploadResult>(`/projects/${projectId}/mockups`, {
       method: 'POST',
@@ -1209,7 +1266,7 @@ describe('screen mockups', () => {
         locale: 'en-US',
         html: '<div><p>Checkout</p></div>',
         imageBase64: base64(SKETCH),
-        markers: [{ key: 'checkout.title', x: 0.1, y: 0.2 }],
+        markers: [{ key: 'checkout.title', x: 0.1, y: 0.2, category: 'label' }],
         replace: true,
       },
     });
@@ -1230,7 +1287,7 @@ describe('screen mockups', () => {
         platform: 'web',
         locale: 'en-US',
         imageBase64: base64(padded),
-        markers: [{ key: 'checkout.title', x: 0.1, y: 0.2, width: 0.3, height: 0.05 }],
+        markers: [{ key: 'checkout.title', x: 0.1, y: 0.2, width: 0.3, height: 0.05, category: 'label' }],
         replace: true,
       },
     });
@@ -1268,7 +1325,7 @@ describe('screen mockups', () => {
           platform: 'ios',
           locale: 'en-US',
           image_base64: base64(SKETCH),
-          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
           replace: true,
         },
       });
@@ -1349,7 +1406,7 @@ describe('screen mockups', () => {
           name: 'squat',
           locale: 'en-US',
           imageBase64: base64(SKETCH),
-          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
         },
       });
       expect(attempt.status, JSON.stringify(attempt.body)).toBe(404);
@@ -1378,7 +1435,7 @@ describe('screen mockups', () => {
           name: 'nowhere',
           locale: 'en-US',
           imageBase64: base64(SKETCH),
-          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
         },
       });
       expect(attempt.status, JSON.stringify(attempt.body)).toBe(404);
@@ -1393,7 +1450,7 @@ describe('screen mockups', () => {
           platform: 'web',
           locale: 'en-US',
           image_base64: base64(SKETCH),
-          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+          markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
           replace: true,
         },
       });
@@ -1602,7 +1659,7 @@ describe('screen mockups', () => {
         name: 'both',
         locale: 'en-US',
         imageBase64: base64(SKETCH),
-        markers: [{ key: 'checkout.title', x: 0.1, y: 0.1 }],
+        markers: [{ key: 'checkout.title', x: 0.1, y: 0.1, category: 'label' }],
         ui: { name: 'both', root: { type: 'screen', children: [{ type: 'text', text: 'x' }] } },
       },
     });

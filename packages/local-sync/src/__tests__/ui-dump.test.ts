@@ -15,7 +15,10 @@ import { markersFromDump, parseUiDump, type DumpNode } from '../ui-dump';
  */
 
 /** One `<node …>` tag, spelled the way a device spells it. */
-function node(attrs: Partial<Record<'text' | 'resource-id' | 'class' | 'content-desc', string>> & { bounds: string }, children = ''): string {
+function node(
+  attrs: Partial<Record<'text' | 'resource-id' | 'class' | 'content-desc' | 'clickable', string>> & { bounds: string },
+  children = '',
+): string {
   const all: Record<string, string> = {
     index: '0',
     text: '',
@@ -197,5 +200,27 @@ describe('markersFromDump', () => {
 
     expect(markers[0]!.key).toBe('confirm.ok');
     expect(ambiguous).toEqual([{ text: '确定', keys: ['confirm.ok', 'dialog.ok'] }]);
+  });
+
+  it('classifies each marker by the Android widget the device reports', () => {
+    // A capture is the platform's own read of a running screen, so the category comes from the
+    // widget class — an upload from MCP has to declare it, a device dump already did.
+    const nodes = parsed(
+      hierarchy(
+        node({ text: '确认支付', class: 'android.widget.Button', bounds: '[40,40][400,100]' }) +
+          node({ text: '请输入手机号', class: 'android.widget.EditText', bounds: '[40,120][400,180]' }) +
+          node({ text: '记住我', class: 'android.widget.CheckBox', bounds: '[40,200][400,260]' }) +
+          node({ text: '查看详情', class: 'android.widget.TextView', clickable: 'true', bounds: '[40,280][400,340]' }) +
+          node({ text: '订单号', class: 'android.widget.TextView', bounds: '[40,360][400,420]' }),
+      ),
+    );
+    const { markers } = markersFor(nodes);
+    expect(markers.map((marker) => [marker.text, marker.category])).toEqual([
+      ['确认支付', 'button'],
+      ['请输入手机号', 'input'],
+      ['记住我', 'label'],
+      ['查看详情', 'button'],
+      ['订单号', 'other'],
+    ]);
   });
 });

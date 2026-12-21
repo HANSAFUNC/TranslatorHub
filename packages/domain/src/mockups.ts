@@ -1,6 +1,6 @@
 import { Prisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
-import { analyseClips, classifyControlCategory, documentMarkerCategories, effectiveFrame, ErrorCode, isControlCategory, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, spellingNote, spellingVariants, spellingVariantsOf, type ControlCategory, type KeySpellingNote, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
+import { analyseClips, CONTROL_CATEGORIES, classifyControlCategory, documentDeclaredControls, documentMarkerCategories, effectiveFrame, ErrorCode, isControlCategory, LocaleHubError, MAX_MARKERS_PER_MOCKUP, MAX_MOCKUP_BYTES, MAX_MOCKUP_DIMENSION, MockupExpectations, analyzeDocument, analyzeRasterImage, analyzeSketch, canonicalizeLocaleTag, defaultViewport, detectImageType, documentFrameFit, documentMarkers, extractUiSpec, imageDimensions, isFullDocument, isValidLocaleTag, normalizeDocument, normalizeMarker, renderUiSketch, spellingNote, spellingVariants, spellingVariantsOf, type ControlCategory, type KeySpellingNote, type MockupDocument, type MockupImageType, type MockupMarkerInput, type MockupReport, type PlatformName, type ReviewStatus, type UiLegendItem, type UiSpec, type UiTheme, uiSpecIssues, unsafeSvgReasons } from '@localehub/contracts';
 import { createHash } from 'node:crypto';
 
 /**
@@ -204,7 +204,7 @@ export function renderMockupSpec(spec: UiSpec): { image: DecodedMockupImage; mar
       // first, and lists and highlights by the second.
       ...(marker.frame ? { frame: marker.frame } : {}),
       ...(marker.component ? { component: marker.component } : {}),
-      ...(marker.category ? { category: marker.category } : {}),
+      category: marker.category,
     })),
     legend: rendered.legend,
   };
@@ -326,6 +326,39 @@ function resolveDocumentInput(
       '这一页里没有一处 data-key（或 data-i18n-key）：复刻的页面靠元素上的 key 属性把译文挂到界面上，' +
         '至少给一个元素写上 data-key="checkout.pay"。',
       422,
+    );
+  }
+  // Upload must classify its own copy. The platform cannot tell whether 「去开启」 is a button or a
+  // paragraph, and a guess that is wrong is trusted downstream — by the read-back grouping and by the
+  // AI category filter — so every keyed element, or the component wrapper above it, has to say
+  // `data-control="…"`. Pages stored before this requirement keep their inferred categories; a new
+  // upload without one is refused rather than guessed at.
+  const declared = documentDeclaredControls(document);
+  const unclassified = markers.filter(
+    (marker) =>
+      !declared.has(`${marker.frame ?? ''}\u0000${marker.namespace}\u0000${marker.key}`) &&
+      !declared.has(`${marker.namespace}\u0000${marker.key}`),
+  );
+  if (unclassified.length) {
+    const samples = unclassified
+      .slice(0, 5)
+      .map((marker) => `「${(marker.text || marker.key).slice(0, 14)}」${marker.component ? `（${marker.component}）` : ''}`)
+      .join('、');
+    throw new LocaleHubError(
+      ErrorCode.VALIDATION_ERROR,
+      `上传要求明确控件分类：${unclassified.length} 个带 key 的元素没有写 data-control（${samples}${unclassified.length > 5 ? ' 等' : ''}）。` +
+        `在元素本身或它所在的 data-component 容器上写 data-control="…"：${CONTROL_CATEGORIES.map((entry) => `${entry.id} ${entry.label}`).join(' / ')}。` +
+        '例如 <div data-component="IMUIShareButton" data-control="button">。',
+      422,
+      {
+        unclassified: unclassified.slice(0, 20).map((marker) => ({
+          key: marker.key,
+          namespace: marker.namespace,
+          frame: marker.frame ?? null,
+          component: marker.component ?? null,
+          text: marker.text ?? null,
+        })),
+      },
     );
   }
   // The legend of a replica is its components, numbered in first-appearance order like a drawn board.
@@ -583,9 +616,8 @@ export function resolveMockupInput(input: {
   const markers: MockupMarkerInput[] = (input.markers ?? []).map((marker) => ({
     ...marker,
     namespace: marker.namespace ?? '',
-    // A caller that named the control keeps its answer; otherwise the component name and the words
-    // are all there is to go on.
-    category: marker.category ?? classifyControlCategory({ component: marker.component ?? null, text: marker.text ?? null }),
+    // The caller's own classification, required by the schema — the platform does not guess it.
+    category: marker.category,
   }));
   if (!markers.length) {
     throw new LocaleHubError(

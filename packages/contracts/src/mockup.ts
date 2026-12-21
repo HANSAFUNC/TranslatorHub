@@ -108,10 +108,15 @@ export const markerSchema = z
     /** The component the marked element belongs to (`PrimaryButton`, `card`), matching the legend. */
     component: z.string().max(64).optional(),
     /**
-     * What kind of control the words sit on. The platform infers it when omitted (tag, class,
-     * component name, shape); a caller that knows says so here, and `get_screen_mockup` groups by it.
+     * What kind of control the words sit on — **required on upload**. The user's interface is
+     * theirs: only the caller knows whether a string is a button, a heading or a placeholder, so
+     * every upload states it explicitly (see `CONTROL_CATEGORIES`) rather than leaving the platform
+     * to infer. `get_screen_mockup` groups by it and AI translation can be limited to categories.
      */
-    category: controlCategorySchema.optional(),
+    category: controlCategorySchema.describe(
+      '这一条文案所在控件的分类（必填）：button 按钮 / title 标题 / input 输入框 / label 标签 / hint 提示 / ' +
+        'nav 导航 / tabs 标签页 / listItem 列表项 / badge 角标 / other 其他；上传必须明确写出，平台不替你猜',
+    ),
     note: z.string().max(1000).optional(),
   })
   .refine((marker) => marker.width === undefined || marker.x + marker.width <= 1.0001, {

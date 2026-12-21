@@ -24,33 +24,37 @@ import { jpeg, jpegBare, png } from './image-fixtures';
  */
 
 describe('marker geometry', () => {
-  it('accepts a point inside the image', () => {
-    expect(markerSchema.safeParse({ key: 'checkout.title', x: 0.5, y: 0.1 }).success).toBe(true);
+  it('accepts a point inside the image, and requires the control category', () => {
+    expect(markerSchema.safeParse({ key: 'checkout.title', x: 0.5, y: 0.1, category: 'title' }).success).toBe(true);
+    // The upload requires every piece of copy to be classified by its caller.
+    expect(markerSchema.safeParse({ key: 'checkout.title', x: 0.5, y: 0.1 }).success).toBe(false);
+    expect(markerSchema.safeParse({ key: 'checkout.title', x: 0.5, y: 0.1, category: 'buttons' }).success).toBe(false);
   });
 
   it('rejects a rectangle that runs off the right edge', () => {
-    const result = markerSchema.safeParse({ key: 'a', x: 0.9, y: 0.1, width: 0.2 });
+    const result = markerSchema.safeParse({ key: 'a', x: 0.9, y: 0.1, width: 0.2, category: 'label' });
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.issues[0]!.message).toContain('0..1');
   });
 
   it('rejects a rectangle that runs off the bottom', () => {
-    expect(markerSchema.safeParse({ key: 'a', x: 0.1, y: 0.95, height: 0.2 }).success).toBe(false);
+    expect(markerSchema.safeParse({ key: 'a', x: 0.1, y: 0.95, height: 0.2, category: 'label' }).success).toBe(false);
   });
 
   it('rejects pixel coordinates, the mistake a caller makes when it measured the image', () => {
     // 240 is a perfectly ordinary x in pixels; as a fraction it is off the screen.
-    expect(markerSchema.safeParse({ key: 'a', x: 240, y: 88 }).success).toBe(false);
+    expect(markerSchema.safeParse({ key: 'a', x: 240, y: 88, category: 'label' }).success).toBe(false);
   });
 
   it('normalises absent optionals to null, so the stored shape is the same either way', () => {
-    expect(normalizeMarker({ key: 'a', x: 0.1, y: 0.2, namespace: '' })).toEqual({
+    expect(normalizeMarker({ key: 'a', x: 0.1, y: 0.2, namespace: '', category: 'label' })).toEqual({
       key: 'a',
       namespace: '',
       x: 0.1,
       y: 0.2,
       width: null,
       height: null,
+      category: 'label',
     });
   });
 

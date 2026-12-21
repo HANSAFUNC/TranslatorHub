@@ -426,8 +426,8 @@ export interface MarkerGeometry {
   frame?: string;
   /** The component the element belongs to, matching the canvas legend. */
   component?: string;
-  /** What kind of control the words sit on (button, title, input…), inferred from the node. */
-  category?: ControlCategory;
+  /** What kind of control the words sit on (button, title, input…) — the node type is the classification. */
+  category: ControlCategory;
   /** Fractions of the image, which is what an upload stores. */
   x: number;
   y: number;

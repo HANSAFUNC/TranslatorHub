@@ -261,7 +261,7 @@ class（含 Tailwind）/ inline style / \`<style>\` 规则还原。用在没有�
   "platform": "ios",            // 这个 UI 页面的端，默认 web
   "locale": "zh-CN",            // 图里文字的语言，通常就是 sourceLocale
   "namespace": "Localizable",   // 可选；分表的项目必填，整棵树继承
-  "html": "<div class='card'><h1>练习</h1><button data-key='exam.next'>下一步</button></div>"
+  "html": "<div class='card'><h1>练习</h1><button data-key='exam.next' data-control='button'>下一步</button></div>"
 }
 \`\`\`
 
@@ -273,7 +273,7 @@ class（含 Tailwind）/ inline style / \`<style>\` 规则还原。用在没有�
   "name": "保单列表",
   "platform": "web",
   "locale": "zh-CN",
-  "document": "<!doctype html><html><head><style>body{background:#f6f7f9}</style></head><body>\\n    <div class=\\"policy-card\\" data-component=\\"policy-card\\">\\n      <h1 data-key=\\"policy.title\\">我的保单</h1>\\n      <img src=\\"data:image/svg+xml;base64,PHN2Zy8+\\" alt=\\"\\" />\\n      <button data-key=\\"policy.view\\">查看详情</button>\\n    </div>\\n  </body></html>"
+  "document": "<!doctype html><html><head><style>body{background:#f6f7f9}</style></head><body>\\n    <div class=\\"policy-card\\" data-component=\\"policy-card\\">\\n      <h1 data-key=\\"policy.title\\" data-control=\\"title\\">我的保单</h1>\\n      <img src=\\"data:image/svg+xml;base64,PHN2Zy8+\\" alt=\\"\\" />\\n      <button data-key=\\"policy.view\\" data-control=\\"button\\">查看详情</button>\\n    </div>\\n  </body></html>"
 }
 \`\`\`
 
@@ -284,6 +284,13 @@ class（含 Tailwind）/ inline style / \`<style>\` 规则还原。用在没有�
 **HTML 里的文案怎么对上 key**：给元素加 \`data-key="checkout.pay"\`（或 i18next 的 \`data-i18n-key\`）——HTML 没有
 \`t('…')\` 这样的调用。片段 / \`ui\` 这条路不写 key 时以文案本身为 key（只有按源文命名的项目才对得上）；
 整页复刻必须挂 \`data-key\`——一处都没有会被直接拒绝（\`NO_KEYS\` / 422），因为平台重画不出文字的位置。
+
+**每个带 key 的元素还必须明确控件分类：\`data-control="…"\`**（写在元素本身，或写在它所在的 \`data-component\`
+容器上让整个组件一起分类——「组件分类」）。十个取值：\`button\` 按钮 / \`title\` 标题 / \`input\` 输入框 / \`label\` 标签 /
+\`hint\` 提示 / \`nav\` 导航 / \`tabs\` 标签页 / \`listItem\` 列表项 / \`badge\` 角标 / \`other\` 其他。上传时平台**不再替你猜**：
+有任何一个带 key 的元素没分类，上传会被拒（422，消息里点名是哪些元素、有哪些取值）。手画图
+（\`image_base64\` + \`markers\`）则在每条标记上写 \`category\`（必填，同一个枚举）。\`ui\` 描述的节点类型本身就是分类
+（\`button\` / \`input\` / \`badge\` / \`tabs\` / \`nav\` / \`text\` + \`role\`），不用另写。
 
 ### 不管源码是什么技术栈，都先转成 HTML
 
@@ -630,11 +637,9 @@ info 那些是平台说一声——脚本不会跑、素材在网络上、这一
 **按控件分类读一屏。** \`get_screen_mockup\` 除了扁平的 \`markers\`，还给一份 \`categories\`：把这一屏的文案按
 **控件类型**分组——\`button\` 按钮 / \`title\` 标题 / \`input\` 输入框 / \`label\` 标签 / \`hint\` 提示 / \`nav\` 导航 /
 \`tabs\` 标签页 / \`listItem\` 列表项 / \`badge\` 角标 / \`other\` 其他。每个分组带 \`category\`、\`label\`（中文名）、
-\`count\` 与组内 \`markers\`；每条标记也带 \`category\` 与 \`categoryLabel\`。分类是**自动推断**的：看元素的标签
-（\`button\`/\`input\`/\`h1\`/\`label\`/\`li\`…）、组件名与 class（\`IMUIShareButton\` → 按钮，\`IMUIAppBarLayout\` → 导航，
-\`CommonInputView\` → 输入框）、文字下方的圆角实底盒子（按钮的形状）、字号字重，最后才是措辞（\`请输入…\` → 输入框、
-以冒号结尾 → 标签）。**想让平台别猜**：在文档里的元素（或祖先）上写 \`data-control="button"\`（值就是上面十个 id）；
-手画图（\`image_base64\` + \`markers\`）时在标记上写 \`category\`。分类只是辅助读屏与筛译文，不会让报告多出或少掉
+\`count\` 与组内 \`markers\`；每条标记也带 \`category\` 与 \`categoryLabel\`。分类是**上传时由你声明的**（见 §1：
+文档里每个带 key 的元素或它的 \`data-component\` 容器上写 \`data-control\`，手画图的每条标记写 \`category\`；\`ui\`
+描述的节点类型本身就是分类）——平台不猜，没声明就拒收。分类只是辅助读屏与筛译文，不会让报告多出或少掉
 finding。
 
 ## 8. 整页复刻：什么时候用、素材怎么跟着走

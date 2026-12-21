@@ -119,7 +119,7 @@ try {
     platform: 'ios',
     locale: 'zh-CN',
     document: page(
-      `<div class="k" style="top:120px" data-key="course.title">我的课程</div>` +
+      `<div class="k" style="top:120px" data-key="course.title" data-control="title">我的课程</div>` +
         `<div class="k" style="top:160px">结业考试</div>` +
         `<div class="k" style="top:200px" data-not-copy="1">共 3 门课程</div>`,
     ),
@@ -158,8 +158,8 @@ try {
   const box = (top) => `position:absolute;left:24px;top:${top}px;width:200px;height:24px;color:#101828;background-color:#ffffff`;
   const mobilePage = (canvas) =>
     `<!doctype html><html><head><style>${canvas}</style></head><body>` +
-    `<div style="${box(120)}" data-key="course.title">我的课程</div>` +
-    `<div style="${box(820)}" data-key="course.progress">底部</div>` +
+    `<div style="${box(120)}" data-key="course.title" data-control="title">我的课程</div>` +
+    `<div style="${box(820)}" data-key="course.progress" data-control="label">底部</div>` +
     `</body></html>`;
   const declared = await tool('upload_screen_mockup', {
     project_id: project.id,

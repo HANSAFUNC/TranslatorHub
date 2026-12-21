@@ -185,6 +185,11 @@ UI 页面是「这个 Key 的文字在界面上出现在哪」：一张 SVG/PNG/
 指向平台尚未导入的 Key 的标记会照常保存并在响应里列为 `markers.unmatched` —— UI 页面通常画在导入
 之前，编辑器把它显示为「平台没有这个 Key」，而不是假装那处不存在。
 
+**上传必须明确控件分类。** 文档（`document` / `html` 整页 / `frames`）里每个带 `data-key` 的元素都要在自身或它的
+`data-component` 容器上写 `data-control="…"`（`button` / `title` / `input` / `label` / `hint` / `nav` / `tabs` /
+`listItem` / `badge` / `other`）；`imageBase64` 的每条 `markers[]` 必填 `category`（同一枚举）。缺了会被拒（422，
+消息里点名哪些元素、列出取值）。平台不再为上传的内容推断分类（存量屏幕保留上传时/回填的分类）。
+
 上传时还可以带 **`expect_no_images: true`**：这一屏确实没有任何图片/图标时，报告不再报 `NO_PICTURES`。
 这个 finding 本来抓的是「素材没跟上来」，但一个只有文字和圆角的弹窗本来就该没有图——它的 advice 一直写着
 「如果确实没有图可以忽略」，而**忽略不掉的 finding 会让 `clean` 永远为 false**，调用端就没法拿「没有 findings」

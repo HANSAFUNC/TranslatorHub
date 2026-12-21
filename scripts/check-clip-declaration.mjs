@@ -50,7 +50,7 @@ const page = (body) => `<!doctype html><html><body>${body}</body></html>`;
 const marked = (decorated = true) =>
   page(
     `<div style="${CARD}">` +
-      `<img ${decorated ? 'data-clipped-by-parent="1" ' : ''}src="${ASSET}" data-key="course.title" style="${DECOR}"/>` +
+      `<img ${decorated ? 'data-clipped-by-parent="1" ' : ''}src="${ASSET}" data-key="course.title" data-control="label" style="${DECOR}"/>` +
       `</div>`,
   );
 
@@ -111,7 +111,7 @@ try {
 
   // 3. A mark the platform cannot verify changes nothing either: with no clipping container the
   //    decoration would simply be drawn outside the frame, which is what the refusal is about.
-  const unbacked = await upload(page(`<div style="${CARD.replace('overflow:hidden;', '')}"><img data-clipped-by-parent="1" src="${ASSET}" data-key="course.title" style="${DECOR}"/></div>`), '没有收口容器');
+  const unbacked = await upload(page(`<div style="${CARD.replace('overflow:hidden;', '')}"><img data-clipped-by-parent="1" src="${ASSET}" data-key="course.title" data-control="label" style="${DECOR}"/></div>`), '没有收口容器');
   check(unbacked.status === 422, '没有收口容器的标记不作数', `status ${unbacked.status}`);
 
   // 4. The warning the mark must not silence: a clipping box that holds copy as well keeps it, even
@@ -119,8 +119,8 @@ try {
   const withCopy = await upload(
     page(
       `<div style="${CARD}">` +
-        `<img data-clipped-by-parent="1" src="${ASSET}" data-key="course.title" style="${DECOR}"/>` +
-        `<span data-key="course.row" style="position:absolute;left:20px;top:20px;width:180px;height:20px;">已完成 3 门</span>` +
+        `<img data-clipped-by-parent="1" src="${ASSET}" data-key="course.title" data-control="label" style="${DECOR}"/>` +
+        `<span data-key="course.row" data-control="label" style="position:absolute;left:20px;top:20px;width:180px;height:20px;">已完成 3 门</span>` +
         `</div>`,
     ),
     '收口盒子里还有文案',

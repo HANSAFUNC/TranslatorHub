@@ -47,6 +47,7 @@ import {
   remoteSketchPrompt,
   CONTROL_CATEGORIES,
   controlCategoryLabel,
+  type ControlCategory,
   resolveLocaleTag,
   spellingNote,
   spellingVariants,
@@ -1460,6 +1461,9 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
       '原生界面（iOS/安卓/Flutter/RN）的布局数值和图片都在工程里（Auto Layout 约束、layout_*、Flutter 的 padding、资源目录），' +
       '照抄数值、把图内联上来——逐栈对照表见资源 localehub://screen-sketch-guide 的 §9。' +
       'key 从元素上的 data-key / data-i18n-key 来，整页的标记位置由浏览器实测、不用你给坐标；' +
+      '**上传必须明确控件分类**：文档里每个带 key 的元素（或它所在的 data-component 容器）写 data-control="…"' +
+      '（button / title / input / label / hint / nav / tabs / listItem / badge / other），手画图的每条标记写 category；' +
+      '缺了会被拒（422，消息里点名哪些元素）——平台不替你猜。' +
       'key 还没导入也照存，会在返回值里以 markers.unmatched 报告，而不是拒绝。同名屏幕再传一次是整体替换（没有 dry run）。' +
       '返回值里的 report 是平台看过这一页之后的结论（stats 里 pictures 是页面带来的图、shapes 是手画的形状，findings 每条带 advice），' +
       'CLIPPED_BOX / DRAWN_SHAPES / FLOW_LAYOUT / NO_PICTURES / ASSETS_NOT_INLINED / NO_STYLE / NO_SOURCE_COLOURS / IDENTICAL_FRAMES 都说明还没还原到位，' +
@@ -1500,6 +1504,10 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
         width?: number;
         height?: number;
         text?: string;
+        /** Required by the schema: the uploader classifies each piece of copy itself. */
+        category: ControlCategory;
+        component?: string;
+        frame?: string;
         note?: string;
       }[];
       replace: boolean;
