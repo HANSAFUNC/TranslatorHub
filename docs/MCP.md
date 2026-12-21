@@ -197,6 +197,7 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
   `style` 选语气（`concise` 简短 / `playful` 幽默 / `formal` 正式 / `custom:<说明>`），
   一次返回至少 3 条候选（`options` 3–5），第一条写成草稿；挑好后用 `chosen: "<候选>"` + `write_drafts: true`
   按那条写回（不会再调模型），或照常用 `update_translation_draft`；
+  项目设置里按控件分类配置的固定 AI 翻译条件会自动带进提示词，每条结果在 `results[].conditions` 回显（见下文「AI 翻译配置」）；
 - `review_translation_entries` 需要 `REVIEWER` 角色，且不能批准 `STALE` 译文；
 - 任何工具都不提供本地文件访问。
 
@@ -625,6 +626,13 @@ AI 翻译从一个按钮变成了菜单：**先选语气**（默认 / 简短 / �
 「采用」哪条就写哪条（采用走编辑器自己的草稿保存，所以和人手写的草稿同一条路径）。还没有译文的 Key 也能用——
 请求按 `keys` 发，写的时候才创建条目。批量补齐用编辑器列表头的「一键翻译缺失」：服务端只挑没有译文（或值为空）的，
 每次 3 条、界面循环并显示进度、可随时停止；已有译文的一律不动。
+
+**AI 翻译配置（按控件分类设固定条件）**：项目设置页的「AI 翻译配置」可以给十类控件各写一条固定的翻译条件
+（例如 `button`：不超过 8 个字，动词开头；`title`：名词短语，不加句号；每类最多 200 字，留空即不附加）。
+条件存在项目上（`PATCH /projects/:id` 的 `aiPolicy.categoryConditions`），**所有 AI 翻译入口都会自动带上**：
+编辑器「一键翻译缺失」、UI 页面上的 AI 翻译、MCP 的 `translate_entries`——一个 Key 出现在哪类控件上，就带那几类
+的条件（多类命中就都带；没有 UI 页面标记的 Key 不带）。每条结果的 `conditions` 回显实际带上的条件。
+配置属于项目设置，只有人能在网页里改（MCP Token 改不了项目配置）。
 
 **只有一个 provider：`pi`**——这台机器自己的那份安装，用它自己的供应商与凭据，不用再发一把 key。
 

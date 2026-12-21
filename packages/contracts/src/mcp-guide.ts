@@ -58,6 +58,7 @@ export const REMOTE_MCP_INSTRUCTIONS = [
   '  挑好之后用 chosen="<那一条>" + write_drafts=true 写进草稿（不会再调模型），或者照常用 update_translation_draft。',
   '  还可以按控件分类限制：categories=["button"]（或 title / input / label / hint / nav / tabs / listItem / badge / other）——',
   '  只翻译出现在这些控件上的 Key（分类看 get_screen_mockup 的 categories 与 markers[].category）；同一 Key 挂在多类控件下任一命中即算，没有 UI 页面的 Key 在过滤打开时不翻。',
+  '  项目设置里给各控件分类配置的固定 AI 翻译条件会自动带进提示词，每条结果在 results[].conditions 里回显；那是项目配置，只能在网页「AI 翻译配置」里改，agent 没有工具改它。',
   '其余写工具（review_translation_entries、update_translation_draft、submit_review、create_project、upload_screen_mockup、',
   'glossary 的 upsert_glossary_terms 与 import_glossary_terms）一调即写，没有预演。',
   '**注意 scope**：默认签发的 token 只有 project.read / repository.scan / sync.preview / sync.push / translation.read / translation.pull / glossary.read / qa.execute——',

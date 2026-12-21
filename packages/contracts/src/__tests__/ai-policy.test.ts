@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AI_CONDITION_MAX,
+  aiPolicySchema,
+  categoryConditionLines,
+  normalizeAiPolicy,
+  parseAiPolicy,
+} from '../ai-policy';
+
+/**
+ * The project's standing AI conditions, one per control category.
+ *
+ * The conditions are a setting: written once, applied to every AI translation of copy on that kind
+ * of control. What has to hold is that an unknown category or an over-long condition is refused
+ * where it is saved (a typo must not sit on the project looking configured), and that a prompt gets
+ * the conditions for exactly the categories a string sits on, in a stable order.
+ */
+describe('aiPolicySchema', () => {
+  it('accepts a condition per known control category', () => {
+    const parsed = aiPolicySchema.parse({
+      categoryConditions: { button: '不超过 8 个字，动词开头', title: '名词短语' },
+    });
+    expect(parsed.categoryConditions).toEqual({ button: '不超过 8 个字，动词开头', title: '名词短语' });
+    expect(aiPolicySchema.parse({}).categoryConditions).toBeUndefined();
+  });
+
+  it('refuses an unknown category id and an over-long condition', () => {
+    expect(aiPolicySchema.safeParse({ categoryConditions: { buttons: '短一点' } }).success).toBe(false);
+    expect(aiPolicySchema.safeParse({ categoryConditions: { button: '长'.repeat(AI_CONDITION_MAX + 1) } }).success).toBe(false);
+    expect(aiPolicySchema.safeParse({ categoryConditions: { button: '长'.repeat(AI_CONDITION_MAX) } }).success).toBe(true);
+  });
+
+  it('refuses an unknown top-level field rather than silently dropping it', () => {
+    expect(aiPolicySchema.safeParse({ categories: { button: 'x' } }).success).toBe(false);
+  });
+});
+
+describe('normalise and read tolerantly', () => {
+  it('collapses whitespace, drops empty conditions, and keeps only known categories', () => {
+    expect(
+      normalizeAiPolicy({
+        categoryConditions: { button: '  短一点\n  不超过 8 个字  ', title: '   ', unknown: 'x' } as never,
+      }),
+    ).toEqual({ categoryConditions: { button: '短一点 不超过 8 个字' } });
+    expect(normalizeAiPolicy({ categoryConditions: {} })).toEqual({});
+    expect(normalizeAiPolicy(null)).toEqual({});
+  });
+
+  it('reads junk stored on the row as no policy instead of throwing on read', () => {
+    expect(parseAiPolicy(null)).toEqual({});
+    expect(parseAiPolicy('not json')).toEqual({});
+    expect(parseAiPolicy({ categoryConditions: { button: '按原文语气', bogus: 'x' } })).toEqual({
+      categoryConditions: { button: '按原文语气' },
+    });
+    expect(parseAiPolicy({ categoryConditions: { button: '按原文语气' } })).toEqual({
+      categoryConditions: { button: '按原文语气' },
+    });
+  });
+});
+
+describe('categoryConditionLines', () => {
+  const policy = {
+    categoryConditions: {
+      title: '名词短语',
+      button: '不超过 8 个字',
+      badge: '单词或缩写',
+      hint: '完整句子',
+    },
+  };
+
+  it('returns only the configured conditions for the categories the string sits on, in taxonomy order', () => {
+    expect(categoryConditionLines(policy, ['hint', 'button', 'label'])).toEqual([
+      'For button (按钮) controls: 不超过 8 个字',
+      'For hint (提示) controls: 完整句子',
+    ]);
+  });
+
+  it('gives nothing for a category without a condition, a string with no category, or no policy', () => {
+    expect(categoryConditionLines(policy, ['input', 'label'])).toEqual([]);
+    expect(categoryConditionLines(policy, [])).toEqual([]);
+    expect(categoryConditionLines(null, ['button'])).toEqual([]);
+    expect(categoryConditionLines({}, ['button'])).toEqual([]);
+  });
+});

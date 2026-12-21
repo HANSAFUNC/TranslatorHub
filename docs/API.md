@@ -313,6 +313,12 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 | POST   | `/projects/:projectId/ai/translate-missing` | 一键增量翻译：只翻这个语言里**没有条目或值为空**的 Key（选择在服务端做），每次最多 20 条，返回 `{ translated, failed, remaining }`；编辑器按批循环并显示进度。可带 `categories` 限定控件分类（`remaining` 也按该过滤计） |
 | POST   | `/projects/:projectId/ai/review`    | AI 审核建议（只读，advisory） |
 
+**AI 翻译配置**：`PATCH /projects/:projectId` 的 `aiPolicy.categoryConditions` 是按控件分类设置的固定 AI 翻译条件
+（`{ button?: string, title?: string, … }`，每类最多 200 字，空白折叠、空串丢弃；未知分类或超长 → 422；传 `aiPolicy: null` 清空）。
+`POST /ai/translate`、`POST /ai/translate-missing` 以及 MCP `translate_entries` 都会把 Key 所在控件分类对应的条件带进
+模型提示词，结果 `results[].conditions` 回显实际带上的条件（`For button (按钮) controls: …`）。这是项目配置，
+MCP Token 不能修改（`PATCH /projects/:id` 拒绝非用户身份）。
+
 ### 6.1 导入导出格式
 
 `GET /projects/:projectId/export` 的 `format` 接受**同步格式 + `csv` + `xlsx`**：

@@ -1104,7 +1104,8 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
       'formal 正式 / default 默认 / custom:<说明>；每次至少返回 3 条候选（options 3–5），第 1 条写成草稿，' +
       '其余在 results[].options 里供人挑——挑好后用 update_translation_draft 写入你选的那一条。' +
       '可以按控件分类限制：categories = [button, title, input, label, hint, nav, tabs, listItem, badge, other]' +
-      '（分类见 get_screen_mockup 的 categories），只译出现在这些控件上的 Key',
+      '（分类见 get_screen_mockup 的 categories），只译出现在这些控件上的 Key。' +
+      '项目设置里按控件分类配置的固定 AI 翻译条件会自动带进提示词，每条结果在 results[].conditions 里回显（配置只能由人在网页里改）',
     async (input: {
       project_id: string;
       entry_ids?: string[];

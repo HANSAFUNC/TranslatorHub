@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { CheckCheck, ChevronLeft, ChevronRight, GitBranch, Languages, Monitor, Search, Send, Sparkles, Square, Undo2, Wand2 } from 'lucide-react';
+import { CheckCheck, ChevronLeft, ChevronRight, GitBranch, Languages, Monitor, Search, Send, Settings2, Sparkles, Square, Undo2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Badge } from '@/components/ui/badge';
@@ -33,6 +33,8 @@ import { cn } from '@/lib/utils';
 const STATUS_FILTERS = ['ALL', 'UNTRANSLATED', 'DRAFT', 'PENDING_REVIEW', 'APPROVED', 'STALE', 'REJECTED'] as const;
 /** One shared empty list: a fresh `[]` on every render would churn the dialog's effect deps. */
 const NO_LOCALES: { code: string; name: string }[] = [];
+/** The tooltip for the settings link beside the AI controls (a runtime prop, so not page copy). */
+const AI_CONFIG_TITLE = 'AI 翻译配置：按控件分类设置固定的翻译条件';
 const PAGE_SIZES = [50, 100, 200] as const;
 
 /** The entry's UI screens, when it has any: one click to the screen that shows this copy. */
@@ -428,6 +430,17 @@ export default function TranslationsPage() {
                 </CardDescription>
               </div>
               <div className="flex items-center gap-2" data-ai-missing>
+                {/* Per-category fixed conditions live on the project settings page; this is the
+                    way there from where AI translation is used. */}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => router.push(`/projects/${projectId}#ai-config`)}
+                  title={AI_CONFIG_TITLE}
+                >
+                  <Settings2 data-icon="inline-start" />
+                  AI 配置
+                </Button>
                 {/* Shown even before a locale is picked, disabled: the reader has to see where the
                     action is before they know it wants a language, or it simply is not there. */}
                 <Select value={aiStyle} onValueChange={setAiStyle} disabled={aiRunning || filters.locale === 'ALL'}>

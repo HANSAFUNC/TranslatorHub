@@ -106,4 +106,17 @@ describe('translationOptionsPrompt', () => {
     expect(user).toContain('院制课 => academy course');
     expect(user).toContain('去学习');
   });
+
+  it('includes the project\'s fixed control conditions alongside the style', () => {
+    const { system } = translationOptionsPrompt({
+      text: '去学习',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'en-US',
+      count: 3,
+      style: resolveTranslationStyle('default')!,
+      glossary: '',
+      conditions: ['For button (按钮) controls: 不超过 8 个字'],
+    });
+    expect(system).toContain('Requirements: For button (按钮) controls: 不超过 8 个字');
+  });
 });

@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { ErrorCode, LocaleHubError, Role, canonicalizeLocaleTag, isValidLocaleTag, localeDisplayName, resolveLocaleTag } from '@localehub/contracts';
+import { ErrorCode, LocaleHubError, Role, canonicalizeLocaleTag, isValidLocaleTag, localeDisplayName, normalizeAiPolicy, resolveLocaleTag, type AiPolicy } from '@localehub/contracts';
 import { assertHumanConfiguration, assertRole, highestRole, type ActorContext } from '@localehub/permissions';
 import { createProject, emitProjectEvent, slugify } from '@localehub/domain';
+import { Prisma } from '@localehub/database';
 import { PrismaService } from '../../common/prisma.service';
 
 @Injectable()
@@ -101,7 +102,7 @@ export class ProjectsService {
       name?: string;
       description?: string | null;
       defaultPlatform?: string;
-      aiPolicy?: unknown;
+      aiPolicy?: AiPolicy | null;
       platforms?: string[];
       sourceLocale?: string;
     },
@@ -187,7 +188,14 @@ export class ProjectsService {
           ...(input.name ? { name: input.name } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.defaultPlatform ? { defaultPlatform: input.defaultPlatform as never } : {}),
-          ...(input.aiPolicy !== undefined ? { aiPolicy: input.aiPolicy as never } : {}),
+          ...(input.aiPolicy !== undefined
+            ? {
+                aiPolicy:
+                  input.aiPolicy === null
+                    ? Prisma.DbNull
+                    : (normalizeAiPolicy(input.aiPolicy) as unknown as Prisma.InputJsonValue),
+              }
+            : {}),
           ...(input.sourceLocale ? { sourceLocale: canonicalizeLocaleTag(input.sourceLocale) } : {}),
         },
       });

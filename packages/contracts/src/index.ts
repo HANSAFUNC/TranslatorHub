@@ -12,6 +12,7 @@ export * from './mockup-document';
 export * from './mockup-layout';
 export * from './mockup-clip';
 export * from './mockup-control';
+export * from './ai-policy';
 export * from './key-spelling';
 export * from './translation-style';
 export * from './ui-spec';

@@ -55,6 +55,10 @@
     "./mockup-control": {
       "types": "./dist/mockup-control.d.ts",
       "default": "./dist/mockup-control.js"
+    },
+    "./ai-policy": {
+      "types": "./dist/ai-policy.d.ts",
+      "default": "./dist/ai-policy.js"
     }
   }
 }

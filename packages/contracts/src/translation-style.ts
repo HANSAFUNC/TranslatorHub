@@ -188,6 +188,12 @@ export function translationOptionsPrompt(input: {
   count: number;
   style: ResolvedTranslationStyle;
   glossary: string;
+  /**
+   * The project's fixed conditions for the control categories this string appears on (see
+   * `categoryConditionLines`). Pasted after the style: the style says how this run should read,
+   * the conditions say what this kind of control requires — both bind the model.
+   */
+  conditions?: readonly string[];
 }): { system: string; user: string } {
   const system =
     'You are a professional software localisation engine. ' +
@@ -196,7 +202,8 @@ export function translationOptionsPrompt(input: {
     'Every candidate must preserve every placeholder and markup token exactly as it appears in the source ' +
     '(%s, %1$s, {name}, {{name}}, <b>…</b>), and no candidate may repeat another. ' +
     'Candidates should differ in wording, not in meaning.' +
-    (input.style.instruction ? ` Style: ${input.style.instruction}` : '');
+    (input.style.instruction ? ` Style: ${input.style.instruction}` : '') +
+    (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : '');
   const user =
     `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n` +
     (input.glossary ? `Glossary:\n${input.glossary}\n` : '') +
@@ -212,6 +219,7 @@ export function translationTopUpPrompt(input: {
   count: number;
   style: ResolvedTranslationStyle;
   glossary: string;
+  conditions?: readonly string[];
   already: readonly string[];
 }): { system: string; user: string } {
   const { system, user } = translationOptionsPrompt(input);

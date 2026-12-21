@@ -3753,6 +3753,42 @@ typecheck 17、build 通过；迁移已应用到本地库；api/worker/mcp-remot
 「未声明分类被拒 + 组件容器声明可继承 + 手画标记缺 category 被拒」，并把原有 fixture 的文档与标记补上声明；
 ai-translate 12 条）；`pnpm lint` 0、typecheck 17、build 通过；部署镜像 `62cb765407ac`。
 
+
+### 1.108 AI 翻译配置：按控件分类设置固定条件
+
+项目设置新增「AI 翻译配置」：给十类控件（`button` / `title` / `input` / `label` / `hint` / `nav` / `tabs` / `listItem` / `badge` / `other`）
+各写一条固定的 AI 翻译条件（例如按钮「不超过 8 个字，动词开头」），保存后所有 AI 翻译入口在翻到该控件上的文案时自动带上，
+不必每次请求重述。
+
+**规则**
+- 配置存在项目上：`PATCH /projects/:projectId` 的 `aiPolicy.categoryConditions`（`{ button?: string, … }`，每类最多 200 字）。
+  空白折叠成一行、空串丢弃；未知分类 id、未知顶层字段或超长 → 422；传 `aiPolicy: null` 清空。属于项目配置，
+  只有人能改（MCP Token 的 `PATCH` 仍被 `assertHumanConfiguration` 拒绝）。
+- 生效范围：`POST /ai/translate`、`POST /ai/translate-missing`（编辑器「一键翻译缺失」）、UI 页面的 AI 翻译、MCP `translate_entries`
+  —— 同一个 `AiService.draftTranslations`。一个 Key 出现在哪几类控件上（按屏幕标记的 `category`），就带那几类的条件；
+  多类命中就都带，按分类表顺序；没有 UI 页面标记的 Key 不带。
+- 条件以 `Requirements: For <id> (<中文名>) controls: <条件>` 与本次 `style` 并列进提示词；每条结果 `results[].conditions`
+  回显实际带上的条件（`chosen` 走采用路径不调模型，也照样回显）。
+- 网页：项目设置页新增「AI 翻译配置」卡片（十类输入框 + 保存/还原，`#ai-config`）；翻译编辑器 AI 控件旁加「AI 配置」入口跳过去。
+
+**实现**
+- `packages/contracts/src/ai-policy.ts`：`aiPolicySchema`、`AI_CONDITION_MAX = 200`、`normalizeAiPolicy`、`parseAiPolicy`
+  （读存量容错：未知分类/非字符串忽略，不因一条脏数据丢整份配置）、`categoryConditionLines`（只取该文案所在分类、按分类表顺序）。
+  `translation-style.ts` 的 `translationOptionsPrompt` / `translationTopUpPrompt` 增加 `conditions`，追加到 system。
+- `packages/domain/src/ai.ts`：`draftTranslations` 读项目 `aiPolicy`，有配置时载入控件分类索引（`controlCategoryIndex`），
+  为每个 target 计算 `conditions` 并传给 `provider.translateOptions`（`translate` 兜底也带）；结果带 `conditions`。
+  `translateMissing` 复用同一路径自动生效。
+- `apps/api/src/modules/projects/projects.controller.ts`：`PATCH /projects/:id` 的 `aiPolicy` 由自由 JSON 改为 `aiPolicySchema.nullable()`
+  校验；`projects.service.ts` 用 `normalizeAiPolicy` 存、`null` 写 `Prisma.DbNull`。
+- Web：`apps/web/src/app/projects/[projectId]/page.tsx` 加卡片与保存（未改动时保存按钮禁用）；`translations/page.tsx` 加「AI 配置」按钮。
+- 文档与工具描述：`docs/MCP.md`（「AI 翻译配置」段、`results[].conditions`）、`docs/API.md`、`docs/openapi.json`（重新生成）、
+  `mcp-guide.ts`、`mcp-remote` 的 `translate_entries` 描述。
+
+**测试**：单元 **769**（+9：`ai-policy.test.ts` 7 条 schema/归一/读取/提示词行，`translation-style.test.ts` 1 条提示词含条件，
+`ai-pi.test.ts` 1 条条件进首轮与补问两次提示）；集成 **228**（+2：配置保存/读回/未知分类与超长 422 且原配置不被写坏；
+按控件分类把条件挂到各结果并在 REST 与 MCP 回显）；`pnpm lint` 0、typecheck 17、build 通过；部署镜像 `8a5df9a50b61`（api/mcp）与
+`f9ede303ff7a`（web）；无头 Chrome 实测：项目设置卡片 10 个输入框、保存后刷新回显、翻译编辑器有「AI 配置」入口。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

@@ -8,9 +8,11 @@ import {
   MIN_TRANSLATION_OPTIONS,
   Role,
   CONTROL_CATEGORY_IDS,
+  categoryConditionLines,
   classifyControlCategory,
   comparePlaceholders,
   isControlCategory,
+  parseAiPolicy,
   parseTranslationOptions,
   resolveTranslationStyle,
   translationOptionsPrompt,
@@ -102,6 +104,8 @@ export interface AiProvider {
      * provider ever saw — which quietly turned a rule with conditions into an unconditional one.
      */
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
+    /** The project's fixed conditions for the control categories this string sits on. */
+    conditions?: readonly string[];
   }): Promise<{ text: string; provider: string; confidence: number }>;
   /**
    * Several ways to say the same thing, in one call.
@@ -118,6 +122,8 @@ export interface AiProvider {
     count: number;
     style: ResolvedTranslationStyle;
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
+    /** The project's fixed conditions for the control categories this string sits on. */
+    conditions?: readonly string[];
   }): Promise<{ options: string[]; provider: string }>;
   review(input: { source: string; target: string; targetLocale: string }): Promise<{ issues: { code: string; message: string; severity: 'ERROR' | 'WARNING' | 'INFO' }[]; provider: string }>;
 }
@@ -291,10 +297,17 @@ export class PiProvider implements AiProvider {
     }
   }
 
-  async translate(input: { text: string; sourceLocale: string; targetLocale: string; glossary?: { term: string; translation: string }[] }) {
+  async translate(input: {
+    text: string;
+    sourceLocale: string;
+    targetLocale: string;
+    glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
+    conditions?: readonly string[];
+  }) {
     const glossary = formatGlossary(input.glossary ?? []);
     const text = await this.complete(
-      'You are a professional software localisation engine. Return only the translated string, preserving every placeholder and markup token exactly.',
+      'You are a professional software localisation engine. Return only the translated string, preserving every placeholder and markup token exactly.' +
+        (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : ''),
       `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n${glossary ? `Glossary:\n${glossary}\n` : ''}\n${input.text}`,
     );
     return { text, provider: this.id, confidence: 0.75 };
@@ -316,6 +329,7 @@ export class PiProvider implements AiProvider {
     count: number;
     style: ResolvedTranslationStyle;
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
+    conditions?: readonly string[];
   }): Promise<{ options: string[]; provider: string }> {
     const glossary = formatGlossary(input.glossary ?? []);
     const ask = { ...input, glossary };
@@ -342,6 +356,7 @@ export class PiProvider implements AiProvider {
         sourceLocale: input.sourceLocale,
         targetLocale: input.targetLocale,
         glossary: input.glossary,
+        conditions: input.conditions,
       });
       if (single.text) options = [single.text];
     }
@@ -504,6 +519,8 @@ export class AiService {
       locale: string;
       source: string;
       sourceVersionId: string | null;
+      /** The project's fixed conditions for the controls this key's copy sits on, prompt-ready. */
+      conditions: string[];
     }
 
     // Read, model, write — three separate transactions, and the middle one is deliberately outside any.
@@ -513,7 +530,14 @@ export class AiService {
     // twelve (an agent runtime, not a completion), and the write at the end then failed with "A commit
     // cannot be executed on an expired transaction" — after the model had already been paid for.
     const context = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
-      const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { sourceLocale: true } });
+      const project = await tx.project.findUniqueOrThrow({
+        where: { id: projectId },
+        select: { sourceLocale: true, aiPolicy: true },
+      });
+      // The standing per-category conditions are a project setting: applied to every request, and
+      // read here in the same transaction as the keys so a save mid-request cannot half-apply.
+      const aiPolicy = parseAiPolicy(project.aiPolicy);
+      const hasConditions = Object.keys(aiPolicy.categoryConditions ?? {}).length > 0;
       const targets: Target[] = [];
 
       if (input.entryIds?.length) {
@@ -538,6 +562,7 @@ export class AiService {
               locale,
               source: entry.key.sourceVersions[0]?.value ?? '',
               sourceVersionId: entry.key.sourceVersions[0]?.id ?? null,
+              conditions: [],
             });
           }
         }
@@ -545,7 +570,7 @@ export class AiService {
 
       // A category filter needs to know which control each key appears under. Read in the same
       // transaction as the keys themselves so the two cannot answer from different states.
-      const categoryIndex = categoryFilter ? await controlCategoryIndex(tx, projectId) : null;
+      const categoryIndex = categoryFilter || hasConditions ? await controlCategoryIndex(tx, projectId) : null;
 
       if (input.keys?.length) {
         const wanted = new Set(input.keys.map((entry) => `${entry.namespace ?? ''}\u0000${entry.key}`));
@@ -575,6 +600,7 @@ export class AiService {
               locale,
               source: row.sourceVersions[0]?.value ?? '',
               sourceVersionId: row.sourceVersions[0]?.id ?? null,
+              conditions: [],
             });
           }
         }
@@ -583,9 +609,17 @@ export class AiService {
       // Through the resolver, so a project term overrides the organisation's rather than being offered
       // alongside it — a model given both readings of one word picks whichever it prefers.
       const glossary = await resolveGlossary(tx, { organizationId: actor.organizationId, projectId });
+      // Attach the standing conditions before filtering: a key can sit on several kinds of control
+      // across screens, and every configured one applies to the string.
+      const annotated = targets.map((target) => {
+        const categories = categoryIndex
+          ? [...(categoryIndex.get(`${target.namespace}\u0000${target.key}`) ?? [])]
+          : [];
+        return { ...target, conditions: categoryConditionLines(aiPolicy, categories) };
+      });
       const kept = categoryFilter
-        ? targets.filter((target) => inCategories(categoryIndex!, categoryFilter, target))
-        : targets;
+        ? annotated.filter((target) => inCategories(categoryIndex!, categoryFilter, target))
+        : annotated;
       return { sourceLocale: project.sourceLocale, targets: kept, glossary };
     });
 
@@ -599,6 +633,8 @@ export class AiService {
       options: string[];
       provider: string;
       style: string;
+      /** The project's fixed conditions applied to this string, when it sits on configured controls. */
+      conditions: string[];
       written: boolean;
       /** Why this one produced nothing, when it did. One refused string must not sink the request. */
       error?: string;
@@ -615,6 +651,7 @@ export class AiService {
           options: [],
           provider: provider.id,
           style: style.id,
+          conditions: target.conditions,
           written: false,
           error: '这条 Key 没有源文案，AI 无从翻译（先导入原文，或用 update_translation_draft 手写）',
         });
@@ -635,6 +672,7 @@ export class AiService {
             options: [],
             provider: provider.id,
             style: style.id,
+            conditions: target.conditions,
             written: false,
             error: `选中的这条丢了占位符：${mismatch.missing.join(', ')}——原样写进去会运行时报错，换一条或手改`,
           });
@@ -652,6 +690,7 @@ export class AiService {
             targetLocale: target.locale,
             count: requested,
             style,
+            conditions: target.conditions,
             glossary: context.glossary
               .map((term) => ({ term, translation: termTarget(term, target.locale) }))
               .filter((pair): pair is { term: (typeof context.glossary)[number]; translation: string } => pair.translation !== null)
@@ -671,6 +710,7 @@ export class AiService {
             options: [],
             provider: provider.id,
             style: style.id,
+            conditions: target.conditions,
             written: false,
             error: error instanceof Error ? error.message : String(error),
           });
@@ -725,6 +765,7 @@ export class AiService {
         options,
         provider: provider.id,
         style: style.id,
+        conditions: target.conditions,
         written,
       });
     }

@@ -217,6 +217,27 @@ describe('translation candidates', () => {
     expect(result.options).toEqual(['%d items in your cart', 'Your cart has %d things']);
   });
 
+  it('puts the project\'s fixed control conditions into the prompt, on the first call and the follow-up', async () => {
+    const captured: Captured = {};
+    const sdk = fakeSdk(captured, ['["Go learn"]', '["Start learning", "Begin now"]']);
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => sdk,
+    });
+    await provider.translateOptions({
+      text: '去学习',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'en-US',
+      count: 3,
+      style: style('default'),
+      conditions: ['For button (按钮) controls: 不超过 8 个字'],
+    });
+    expect(captured.prompts).toHaveLength(2);
+    expect(captured.prompts![0]).toContain('Requirements: For button (按钮) controls: 不超过 8 个字');
+    expect(captured.prompts![1]).toContain('Requirements: For button (按钮) controls: 不超过 8 个字');
+  });
+
   it('falls back to one value when the model will not produce a list', async () => {
     const captured: Captured = {};
     const provider = new PiProvider({

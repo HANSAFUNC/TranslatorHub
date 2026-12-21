@@ -2472,8 +2472,38 @@
                     ]
                   },
                   "aiPolicy": {
-                    "type": "object",
-                    "additionalProperties": {}
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "categoryConditions": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string",
+                              "maxLength": 200
+                            },
+                            "propertyNames": {
+                              "enum": [
+                                "button",
+                                "title",
+                                "input",
+                                "label",
+                                "hint",
+                                "nav",
+                                "tabs",
+                                "listItem",
+                                "badge",
+                                "other"
+                              ]
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "platforms": {
                     "type": "array",

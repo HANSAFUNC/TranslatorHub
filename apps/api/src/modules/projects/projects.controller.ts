@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { Role, platformSchema, localeTagSchema } from '@localehub/contracts';
+import { Role, aiPolicySchema, platformSchema, localeTagSchema } from '@localehub/contracts';
 import { z } from 'zod';
 import { Actor, RequireRole, type ActorContext } from '../../common/auth';
 import { zodBody } from '../../common/zod.pipe';
@@ -20,7 +20,12 @@ const updateProjectSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   description: z.string().max(2000).nullable().optional(),
   defaultPlatform: platformSchema.optional(),
-  aiPolicy: z.record(z.unknown()).optional(),
+  /**
+   * The AI translation configuration: per-control-category fixed conditions. Validated here rather
+   * than stored as free-form JSON — a misspelt category id would otherwise sit on the project
+   * looking configured while never matching anything.
+   */
+  aiPolicy: aiPolicySchema.nullable().optional(),
   /**
    * The project's platforms, as a set. Sent whole rather than added one at a time so the settings
    * form is one save rather than a request per checkbox.

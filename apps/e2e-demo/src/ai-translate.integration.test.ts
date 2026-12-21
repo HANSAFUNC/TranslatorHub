@@ -371,3 +371,98 @@ describe('limiting AI translation by control category', () => {
     expect(none.body.data).toEqual({ translated: [], failed: [], remaining: 0 });
   }, 30_000);
 });
+
+
+/**
+ * AI 翻译配置：按控件分类设置固定条件.
+ *
+ * The conditions are a project setting, not a request parameter: a project knows that its buttons
+ * want short verbs and its headings want noun phrases, and every AI translation of copy on that
+ * control should carry that without the caller retyping it. The model is not called here (`chosen`
+ * is the caller's own candidate) — what is pinned is that the setting saves and validates, and that
+ * each result carries the conditions of the controls its key actually sits on, over REST and MCP.
+ */
+describe('AI translation configuration per control category', () => {
+  it('saves and reads per-category conditions, refusing unknown categories and over-long text', async () => {
+    const saved = await call<{ aiPolicy: { categoryConditions: Record<string, string> } }>(`/projects/${projectId}`, {
+      method: 'PATCH',
+      token: session.token,
+      body: { aiPolicy: { categoryConditions: { button: ' 不超过 8 个字 ', title: '名词短语' } } },
+    });
+    expect(saved.status, JSON.stringify(saved.body.error)).toBe(200);
+    // Whitespace is collapsed on save, the way a custom style is.
+    expect(saved.body.data!.aiPolicy.categoryConditions).toEqual({ button: '不超过 8 个字', title: '名词短语' });
+
+    const read = await call<{ aiPolicy: { categoryConditions: Record<string, string> } }>(`/projects/${projectId}`, {
+      token: session.token,
+    });
+    expect(read.body.data!.aiPolicy.categoryConditions).toEqual({ button: '不超过 8 个字', title: '名词短语' });
+
+    const unknown = await call(`/projects/${projectId}`, {
+      method: 'PATCH',
+      token: session.token,
+      body: { aiPolicy: { categoryConditions: { buttons: '短一点' } } },
+    });
+    expect(unknown.status).toBe(422);
+    const tooLong = await call(`/projects/${projectId}`, {
+      method: 'PATCH',
+      token: session.token,
+      body: { aiPolicy: { categoryConditions: { button: '长'.repeat(201) } } },
+    });
+    expect(tooLong.status).toBe(422);
+    // The refusals wrote nothing: the earlier valid conditions are still what the project holds.
+    const after = await call<{ aiPolicy: { categoryConditions: Record<string, string> } }>(`/projects/${projectId}`, {
+      token: session.token,
+    });
+    expect(after.body.data!.aiPolicy.categoryConditions).toEqual({ button: '不超过 8 个字', title: '名词短语' });
+  }, 30_000);
+
+  it('rides the configured conditions on each result according to the controls its key sits on', async () => {
+    interface Translated {
+      results: { key: string; conditions: string[] }[];
+    }
+    const translated = await call<Translated>(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        keys: [{ key: 'cart.count' }, { key: 'cart.bind' }],
+        targetLocales: ['ja-JP'],
+        writeDrafts: false,
+        chosen: '全%d 件',
+      },
+    });
+    expect(translated.status, JSON.stringify(translated.body.error)).toBe(201);
+    const byKey = new Map(translated.body.data!.results.map((row) => [row.key, row.conditions]));
+    expect(byKey.get('cart.count')).toEqual(['For title (标题) controls: 名词短语']);
+    expect(byKey.get('cart.bind')).toEqual(['For button (按钮) controls: 不超过 8 个字']);
+
+    // A key no screen shows has no control category, so no condition applies to it.
+    const unshown = await call<Translated>(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        keys: [{ key: 'cart.done' }],
+        targetLocales: ['ja-JP'],
+        writeDrafts: false,
+        chosen: '已翻译',
+      },
+    });
+    expect(unshown.status, JSON.stringify(unshown.body.error)).toBe(201);
+    expect(unshown.body.data!.results[0]!.conditions).toEqual([]);
+
+    // The same conditions come back over MCP: the configuration is the project's, not the surface's.
+    const viaMcp = await client!.callTool({
+      name: 'translate_entries',
+      arguments: {
+        project_id: projectId,
+        keys: [{ key: 'cart.count' }],
+        target_locales: ['ja-JP'],
+        write_drafts: false,
+        chosen: '全%d 件',
+      },
+    });
+    expect(viaMcp.isError, JSON.stringify(viaMcp.content)).toBeFalsy();
+    const parsed = JSON.parse((viaMcp.content as { text: string }[])[0]!.text) as Translated;
+    expect(parsed.results[0]!.conditions).toEqual(['For title (标题) controls: 名词短语']);
+  }, 60_000);
+});
