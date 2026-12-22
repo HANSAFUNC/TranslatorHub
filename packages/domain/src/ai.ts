@@ -388,7 +388,14 @@ export class PiProvider implements AiProvider {
           }
           const errorMessage = typeof lastAssistant?.errorMessage === 'string' ? lastAssistant.errorMessage.trim() : '';
           if (lastAssistant?.stopReason === 'error' || errorMessage) {
-            const detail = errorMessage.replace(/\s+/g, ' ').slice(0, 500) || 'provider returned an error without a message';
+            const rawDetail = errorMessage.replace(/\s+/g, ' ').slice(0, 500) || 'provider returned an error without a message';
+            // pi's OpenAI-compatible client raises this when the stream closes without any
+            // `finish_reason` chunk. The usual cause is not the model but the URL: a baseUrl missing
+            // its API path (e.g. `/v1`) lands on the gateway's HTML dashboard, which is a 200 with no
+            // SSE events. Name that here, where the caller sees the failure.
+            const detail = /stream ended without finish_reason/i.test(rawDetail)
+              ? `${rawDetail} — the endpoint did not return an OpenAI-compatible SSE stream: check that PI_BASE_URL includes the API path (often /v1), and that PI_API matches the endpoint (anthropic-messages vs openai-completions)`
+              : rawDetail;
             throw new LocaleHubError(
               ErrorCode.INTERNAL_ERROR,
               `The AI model did not answer: ${detail}`,

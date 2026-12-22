@@ -3917,6 +3917,32 @@ reject 时退回到点击手势内的离屏 `<textarea>` + `document.execCommand
 `/pi-agent` 不存在 + 环境 key 正常返回 3 条候选，错误 key 返回 `The AI model did not answer: 401 ... Invalid token`；
 ai-translate 集成 14 条通过；`pnpm lint` 0、typecheck、build 通过；部署镜像 `6fb44ff4f623`。
 
+
+### 1.114 「The AI model did not answer: Stream ended without finish_reason」——服务端 baseUrl 少了协议路径
+
+现象：部署到服务器后 AI 翻译报 `The AI model did not answer: Stream ended without finish_reason`。
+
+**根因**
+- 这个报错来自 pi-ai 的 **OpenAI 兼容流**解析（`openai-completions.js`：流结束时没有任何带 `finish_reason` 的
+  chunk → `Stream ended without finish_reason`）。也就是说服务端走的是 `PI_API=openai-completions`（或挂载的
+  models.json 里该 provider 的 `api` 是它），并且 `PI_BASE_URL=https://io.immchina.cn` 没有带 OpenAI 兼容接口的
+  路径 `/v1`。
+- 不带 `/v1` 时请求打到 `https://io.immchina.cn/chat/completions`，返回的是网关（New API）自己的 HTML 首页
+  （`200 text/html`，1707 字节），不是 SSE；OpenAI 客户端读不到任何 chunk/finish_reason，于是抛此错误。
+- 复现对照（同一 key）：`baseUrl=https://io.immchina.cn` + `openai-completions` → 报该错；`baseUrl=https://io.immchina.cn/v1`
+  → 正常返回候选；`baseUrl=https://io.immchina.cn` + `PI_API=anthropic-messages`（默认）→ 正常返回候选。
+
+**处理与提示**
+- 服务端二选一：保持 OpenAI 兼容协议 → 设 `PI_BASE_URL=https://io.immchina.cn/v1`；或按网关的 Anthropic 协议 →
+  去掉 `PI_API=openai-completions`（默认 `anthropic-messages`，baseUrl 不带 `/v1`）。
+- `packages/domain/src/ai.ts`：当 provider 的错误是 `Stream ended without finish_reason` 时，错误文案追加
+  「endpoint did not return an OpenAI-compatible SSE stream: check that PI_BASE_URL includes the API path (often /v1),
+  and that PI_API matches the endpoint (anthropic-messages vs openai-completions)」。
+- `env.example` / `docs/MCP.md` 补 `PI_BASE_URL` 的协议路径说明（OpenAI 兼容要带 `/v1`，Anthropic 协议用裸主机）。
+
+**验证**：单元 **778**（+1：finish_reason 错误带路径/协议提示）；真实调用：错误 baseUrl 报带提示的 500，`/v1` 与默认
+Anthropic 协议均返回 3 条候选；ai-translate 集成 14 条通过；lint / typecheck / build 通过；部署镜像 `db35ce448868`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

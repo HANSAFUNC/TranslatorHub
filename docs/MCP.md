@@ -648,6 +648,10 @@ PI_BASE_URL=                    # 模型端点 baseUrl（末尾斜杠会去掉�
 # PI_TIMEOUT_MS=90000
 ```
 
+**`PI_BASE_URL` 要带对协议路径**：OpenAI 兼容协议（`PI_API=openai-completions`）下网关的 baseUrl 通常要带 `/v1`
+（如 `https://io.immchina.cn/v1`）；少了它请求会打到网关首页 HTML（200，但不是 SSE），pi 报
+`Stream ended without finish_reason`。Anthropic 协议（默认 `PI_API=anthropic-messages`）用不带 `/v1` 的主机地址。
+
 `PI_API_KEY` / `PI_BASE_URL` 每次调用时用 pi 的 `registerProvider` 注册到内存，优先于 `models.json` / `auth.json`，
 不会写回 pi 的凭据文件；不设则沿用机器上的 pi 配置。设了环境凭据时不需要挂 `~/.pi/agent`：pi 的凭据存储改用一次性的
 可写临时目录（缺省或不存在的 `PI_AGENT_DIR` 不会再报 `EACCES: /pi-agent/auth.json`），`models.json` 可读才用来读模型

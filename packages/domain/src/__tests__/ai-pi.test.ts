@@ -187,6 +187,20 @@ describe('the pi provider', () => {
     ).rejects.toThrow(/Invalid token/);
   });
 
+  it('hints at the endpoint protocol/path when the stream ends without finish_reason', async () => {
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () =>
+        fakeSdk({}, [''], ['test-provider'], [
+          { role: 'assistant', stopReason: 'error', errorMessage: 'Stream ended without finish_reason' },
+        ]),
+    });
+    await expect(
+      provider.translateOptions({ text: '确定', sourceLocale: 'zh-CN', targetLocale: 'en-US', count: 3, style: resolveTranslationStyle('default')! }),
+    ).rejects.toThrow(/PI_BASE_URL includes the API path/);
+  });
+
   it('names itself and the install command when the SDK is not there', async () => {
     const provider = new PiProvider({
       load: async () => {
