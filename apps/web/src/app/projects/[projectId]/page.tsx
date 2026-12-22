@@ -24,6 +24,7 @@ import { StatCard } from '@/components/stat-card';
 import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
 import { del, get, patch, post } from '@/lib/api';
+import { copyText } from '@/lib/clipboard';
 import { canDeleteProject } from '@/lib/project-access';
 import { localeDisplayName } from '@localehub/contracts/locale';
 import { CONTROL_CATEGORIES } from '@localehub/contracts/mockup-control';
@@ -255,8 +256,8 @@ export default function ProjectPage() {
               type="button"
               className="bg-muted/60 hover:bg-muted flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px]"
               onClick={async () => {
-                await navigator.clipboard.writeText(projectId);
-                toast.success('已复制 project_id');
+                if (await copyText(projectId)) toast.success('已复制 project_id');
+                else toast.error('复制失败：请手动选中 project_id 复制');
               }}
               aria-label="复制 project_id"
             >

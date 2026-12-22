@@ -20,6 +20,7 @@ import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { useAsync } from '@/components/use-async';
 import { get, type Me, type ProjectSummary } from '@/lib/api';
+import { copyText } from '@/lib/clipboard';
 import type { McpTools, ToolDescriptor } from '@/lib/mcp-tools';
 import { toast } from 'sonner';
 
@@ -364,8 +365,8 @@ function CopyableValue({ value, label }: { value: string; label: string }) {
       aria-label={label}
       className="bg-muted/60 hover:bg-muted flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px]"
       onClick={async () => {
-        await navigator.clipboard.writeText(value);
-        toast.success('已复制');
+        if (await copyText(value)) toast.success('已复制');
+        else toast.error('复制失败：请手动选中文本复制');
       }}
     >
       <Copy className="size-3" />

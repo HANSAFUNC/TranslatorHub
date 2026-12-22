@@ -3821,6 +3821,28 @@ provider 缺 `PI_API` 被拒、`piModelEnv` 读取与 `_FILE`）；集成 **228*
 空 agent 目录 + 仅环境变量调用模型返回 3 条候选（「确定」→ OK / Confirm / Accept），部署栈 `/ai/translate` 实调返回
 `['Course exam', 'Course test', 'Course assessment']`。
 
+
+### 1.110 局域网 HTTP 部署下复制按钮失效（不是被拒，是没有 Clipboard API）
+
+现象：部署后的服务（经 `http://192.168.200.172:3000` 打开）点「复制」按钮没反应或提示「浏览器拒绝了剪贴板访问」。
+
+**根因**：`navigator.clipboard` 只在**安全上下文**（HTTPS 或 localhost）里存在。局域网 IP 的明文 HTTP 页面
+`window.isSecureContext === false`，`navigator.clipboard` 是 `undefined`。四处复制按钮里三处（项目页复制 project_id、
+MCP 页 CopyableValue、Token 一次性展示页）直接 `await navigator.clipboard.writeText(...)`，点击时同步抛
+`TypeError: Cannot read properties of undefined (reading 'writeText')`，没有任何提示；`CodeBlock` 有 try/catch，把
+`undefined` 当成「被拒」弹了误导性的「浏览器拒绝了剪贴板访问」toast。与权限无关，也不是服务端拒绝。
+（生产 nginx 走 HTTPS 时是安全上下文；直接暴露 web 的 3000 端口或用 IP 访问就是明文 HTTP。HTTPS 下若页面失焦，
+Clipboard API 也可能 reject。）
+
+**修复**：新增 `apps/web/src/lib/clipboard.ts` 的 `copyText(text)`：优先 `navigator.clipboard.writeText`，不存在或
+reject 时退回到点击手势内的离屏 `<textarea>` + `document.execCommand('copy')`（HTTP 也可用），返回是否成功。
+四处复制入口（`code-block.tsx`、项目设置页 project_id、`mcp/page.tsx` CopyableValue、`developers/tokens` 的 Token）
+统一改用它，失败时才提示手动选中复制。
+
+**验证**：无头 Chrome 实测 `http://192.168.200.172:3000/mcp`：`isSecureContext=false`、`navigator.clipboard=undefined`，
+点 project_id 复制与 CodeBlock 复制均弹出「已复制」且无 pageerror；`http://localhost:3000` 仍走 Clipboard API 成功。
+单元 774、typecheck、lint、web build 通过；web 部署镜像 `3156cfc46170`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

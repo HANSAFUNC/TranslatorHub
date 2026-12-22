@@ -21,6 +21,7 @@ import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
 import { del, get, post, type Me, type ProjectSummary, type TokenRecord } from '@/lib/api';
+import { copyText } from '@/lib/clipboard';
 
 const SCOPES = [
   { scope: 'project.read', hint: '读取项目与语言配置' },
@@ -135,8 +136,8 @@ export default function TokensPage() {
                 variant="outline"
                 size="icon"
                 onClick={async () => {
-                  await navigator.clipboard.writeText(issued.token);
-                  toast.success('已复制');
+                  if (await copyText(issued.token)) toast.success('已复制');
+                  else toast.error('复制失败：请手动选中 Token 复制');
                 }}
                 aria-label="复制 Token"
               >
