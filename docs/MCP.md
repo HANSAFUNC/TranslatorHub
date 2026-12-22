@@ -649,7 +649,9 @@ PI_BASE_URL=                    # 模型端点 baseUrl（末尾斜杠会去掉�
 ```
 
 `PI_API_KEY` / `PI_BASE_URL` 每次调用时用 pi 的 `registerProvider` 注册到内存，优先于 `models.json` / `auth.json`，
-不会写回 pi 的凭据文件；不设则沿用机器上的 pi 配置。provider 不在 pi 目录里（没有 `models.json` 定义它）时，平台用
+不会写回 pi 的凭据文件；不设则沿用机器上的 pi 配置。设了环境凭据时不需要挂 `~/.pi/agent`：pi 的凭据存储改用一次性的
+可写临时目录（缺省或不存在的 `PI_AGENT_DIR` 不会再报 `EACCES: /pi-agent/auth.json`），`models.json` 可读才用来读模型
+元数据，否则按环境变量定义 provider。provider 不在 pi 目录里（没有 `models.json` 定义它）时，平台用
 `PI_MODEL` 定义一个单模型 provider（128k 上下文 / 16k 输出），协议取 `PI_API`，**默认 `anthropic-messages`**（端点用
 OpenAI 兼容协议时设 `PI_API=openai-completions`）。只设了 key/baseUrl 却没设 `PI_PROVIDER` + `PI_MODEL` 会得到指名道姓的
 500，而不是悄悄退回机器上的旧凭据。

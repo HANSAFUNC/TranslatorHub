@@ -27,7 +27,7 @@ import { upsertTranslation } from './translation-core';
 import type { PrismaClient } from '@prisma/client';
 import { TenantPrisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -270,15 +270,7 @@ export class PiProvider implements AiProvider {
         { provider: 'pi', cause: cause instanceof Error ? cause.message : String(cause) },
       );
     });
-    const agentDir = this.options.agentDir;
-    const runtime = await sdk.ModelRuntime.create({
-      refreshOnCreate: false,
-      ...(agentDir ? { authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json') } : {}),
-    });
 
-    // The model credential and endpoint from the environment. Registered on the runtime before the
-    // model is looked up, so it applies to this call — and never persisted: the key stays in the
-    // process's environment, not copied into the mounted auth.json.
     const { provider: providerId, model: modelId, apiKey, baseUrl } = this.options;
     // The protocol only matters when the provider has to be defined from the environment; it is
     // optional there too, defaulting to the Anthropic-messages protocol this platform's model uses.
@@ -292,92 +284,127 @@ export class PiProvider implements AiProvider {
         { provider: providerId ?? null, model: modelId ?? null },
       );
     }
-    if (providerId && configured && modelId) {
-      // A provider pi's catalogue already knows (models.json) keeps its model metadata and only gets
-      // the key / endpoint overridden. One it does not know is defined here: a single model named
-      // by PI_MODEL, with the default protocol unless PI_API names another. This is the whole
-      // configuration for an environment that has no pi agent directory to mount.
-      const knownProvider = Boolean(runtime.getProvider(providerId));
-      runtime.registerProvider(providerId, {
-        ...(baseUrl ? { baseUrl } : {}),
-        ...(apiKey ? { apiKey } : {}),
-        ...(!knownProvider
-          ? {
-              api,
-              models: [
-                {
-                  id: modelId,
-                  name: modelId,
-                  reasoning: false,
-                  input: ['text'],
-                  contextWindow: 128_000,
-                  maxTokens: 16_384,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                },
-              ],
-            }
-          : {}),
-      });
-    }
 
-    const model =
-      this.options.provider && this.options.model
-        ? runtime.getModel(this.options.provider, this.options.model)
-        : (await runtime.getAvailable())[0];
-    if (!model) {
-      throw new LocaleHubError(
-        ErrorCode.INTERNAL_ERROR,
-        this.options.provider && this.options.model
-          ? `pi has no model ${this.options.provider}/${this.options.model}. Check \`pi list\`, models.json, or PI_BASE_URL / PI_API_KEY with PI_PROVIDER and PI_MODEL (PI_API defaults to ${DEFAULT_PI_API}).`
-          : `pi has no model with usable credentials. Set PI_PROVIDER and PI_MODEL (and PI_API_KEY / PI_BASE_URL for an endpoint from the environment; PI_API defaults to ${DEFAULT_PI_API}), or run \`pi auth login\`.`,
-        502,
-      );
-    }
-
-    // A directory with nothing in it, so no project resource can reach the model.
-    const cwd = mkdtempSync(join(tmpdir(), 'localehub-pi-'));
+    const agentDir = this.options.agentDir?.trim() || undefined;
+    // A directory that does not exist is not a credential store: pointing pi at it fails with EACCES
+    // on `/pi-agent/auth.json` before any env credential is read. That is the normal state of a
+    // server deployment with no pi agent mount and PI_AGENT_DIR still carried over from the dev env.
+    const usableAgentDir = agentDir && existsSync(agentDir) ? agentDir : undefined;
+    let tempAgentDir: string | null = null;
     try {
-      const { session } = await sdk.createAgentSession({
-        cwd,
-        model,
-        modelRuntime: runtime,
-        noTools: 'all',
-        sessionManager: sdk.SessionManager.inMemory(cwd),
-      });
-      try {
-        await withDeadline(
-          session.prompt(`${system}\n\n${user}`, { expandPromptTemplates: false }),
-          this.options.timeoutMs ?? 90_000,
+      // Credential store and catalogue paths for this call.
+      //
+      // With key/baseUrl coming from the environment, pi's credential files are not needed — but
+      // the runtime still opens auth.json (and takes a lock beside it) at startup. Point it at a
+      // throwaway writable directory so it can never fail on an unwritable or absent PI_AGENT_DIR,
+      // and never writes the env key to disk. The catalogue is still read from the configured
+      // PI_AGENT_DIR when it has a models.json (model metadata, reasoning flags), otherwise an
+      // empty catalogue is used and the provider is defined through PI_API + PI_MODEL.
+      const runtimeOptions: Record<string, unknown> = { refreshOnCreate: false };
+      if (configured) {
+        tempAgentDir = mkdtempSync(join(tmpdir(), 'localehub-pi-agent-'));
+        const configuredModels = usableAgentDir ? join(usableAgentDir, 'models.json') : null;
+        const modelsPath = configuredModels && readable(configuredModels) ? configuredModels : join(tempAgentDir, 'models.json');
+        runtimeOptions.authPath = join(tempAgentDir, 'auth.json');
+        runtimeOptions.modelsPath = modelsPath;
+      } else if (usableAgentDir) {
+        runtimeOptions.authPath = join(usableAgentDir, 'auth.json');
+        runtimeOptions.modelsPath = join(usableAgentDir, 'models.json');
+      }
+      const runtime = await sdk.ModelRuntime.create(runtimeOptions);
+
+      // The model credential and endpoint from the environment. Registered on the runtime before the
+      // model is looked up, so it applies to this call — and never persisted: the key stays in the
+      // process's environment, not copied into the mounted auth.json.
+      if (providerId && configured && modelId) {
+        // A provider pi's catalogue already knows (models.json) keeps its model metadata and only gets
+        // the key / endpoint overridden. One it does not know is defined here: a single model named
+        // by PI_MODEL, with the default protocol unless PI_API names another. This is the whole
+        // configuration for an environment that has no pi agent directory to mount.
+        const knownProvider = Boolean(runtime.getProvider(providerId));
+        runtime.registerProvider(providerId, {
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(apiKey ? { apiKey } : {}),
+          ...(!knownProvider
+            ? {
+                api,
+                models: [
+                  {
+                    id: modelId,
+                    name: modelId,
+                    reasoning: false,
+                    input: ['text'],
+                    contextWindow: 128_000,
+                    maxTokens: 16_384,
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  },
+                ],
+              }
+            : {}),
+        });
+      }
+
+      const model =
+        this.options.provider && this.options.model
+          ? runtime.getModel(this.options.provider, this.options.model)
+          : (await runtime.getAvailable())[0];
+      if (!model) {
+        throw new LocaleHubError(
+          ErrorCode.INTERNAL_ERROR,
+          this.options.provider && this.options.model
+            ? `pi has no model ${this.options.provider}/${this.options.model}. Check \`pi list\`, models.json, or PI_BASE_URL / PI_API_KEY with PI_PROVIDER and PI_MODEL (PI_API defaults to ${DEFAULT_PI_API}).`
+            : `pi has no model with usable credentials. Set PI_PROVIDER and PI_MODEL (and PI_API_KEY / PI_BASE_URL for an endpoint from the environment; PI_API defaults to ${DEFAULT_PI_API}), or run \`pi auth login\`.`,
+          502,
         );
-        // An API error does not reject `prompt`: the agent runtime records an assistant message with
-        // `stopReason: 'error'` and an `errorMessage` (a 401 invalid token, a rate limit, a bad
-        // endpoint). Reading only the text left that as an empty answer — which surfaced as 「AI 没有
-        // 返回译文（这条 Key 可能还没有原文）」 instead of naming what the model actually said.
-        const transcript = session.state?.messages ?? session.messages ?? [];
-        let lastAssistant: { stopReason?: unknown; errorMessage?: unknown } | undefined;
-        for (let index = transcript.length - 1; index >= 0; index -= 1) {
-          const message = transcript[index] as { role?: unknown; stopReason?: unknown; errorMessage?: unknown } | null;
-          if (message && typeof message === 'object' && message.role === 'assistant') {
-            lastAssistant = message;
-            break;
-          }
-        }
-        const errorMessage = typeof lastAssistant?.errorMessage === 'string' ? lastAssistant.errorMessage.trim() : '';
-        if (lastAssistant?.stopReason === 'error' || errorMessage) {
-          const detail = errorMessage.replace(/\s+/g, ' ').slice(0, 500) || 'provider returned an error without a message';
-          throw new LocaleHubError(
-            ErrorCode.INTERNAL_ERROR,
-            `The AI model did not answer: ${detail}`,
-            502,
-            { provider: 'pi', stopReason: typeof lastAssistant?.stopReason === 'string' ? lastAssistant.stopReason : 'error' },
+      }
+
+      // A directory with nothing in it, so no project resource can reach the model.
+      const cwd = mkdtempSync(join(tmpdir(), 'localehub-pi-'));
+      try {
+        const { session } = await sdk.createAgentSession({
+          cwd,
+          model,
+          modelRuntime: runtime,
+          noTools: 'all',
+          sessionManager: sdk.SessionManager.inMemory(cwd),
+        });
+        try {
+          await withDeadline(
+            session.prompt(`${system}\n\n${user}`, { expandPromptTemplates: false }),
+            this.options.timeoutMs ?? 90_000,
           );
+          // An API error does not reject `prompt`: the agent runtime records an assistant message with
+          // `stopReason: 'error'` and an `errorMessage` (a 401 invalid token, a rate limit, a bad
+          // endpoint). Reading only the text left that as an empty answer — which surfaced as 「AI 没有
+          // 返回译文（这条 Key 可能还没有原文）」 instead of naming what the model actually said.
+          const transcript = session.state?.messages ?? session.messages ?? [];
+          let lastAssistant: { stopReason?: unknown; errorMessage?: unknown } | undefined;
+          for (let index = transcript.length - 1; index >= 0; index -= 1) {
+            const message = transcript[index] as { role?: unknown; stopReason?: unknown; errorMessage?: unknown } | null;
+            if (message && typeof message === 'object' && message.role === 'assistant') {
+              lastAssistant = message;
+              break;
+            }
+          }
+          const errorMessage = typeof lastAssistant?.errorMessage === 'string' ? lastAssistant.errorMessage.trim() : '';
+          if (lastAssistant?.stopReason === 'error' || errorMessage) {
+            const detail = errorMessage.replace(/\s+/g, ' ').slice(0, 500) || 'provider returned an error without a message';
+            throw new LocaleHubError(
+              ErrorCode.INTERNAL_ERROR,
+              `The AI model did not answer: ${detail}`,
+              502,
+              { provider: 'pi', stopReason: typeof lastAssistant?.stopReason === 'string' ? lastAssistant.stopReason : 'error' },
+            );
+          }
+          return (session.getLastAssistantText() ?? '').trim();
+        } finally {
+          session.dispose();
         }
-        return (session.getLastAssistantText() ?? '').trim();
       } finally {
-        session.dispose();
+        rmSync(cwd, { recursive: true, force: true });
       }
     } finally {
-      rmSync(cwd, { recursive: true, force: true });
+      if (tempAgentDir) rmSync(tempAgentDir, { recursive: true, force: true });
     }
   }
 
@@ -517,6 +544,16 @@ export function piModelEnv(env: NodeJS.ProcessEnv = process.env): {
     api: env.PI_API?.trim() || undefined,
     ...(env.PI_TIMEOUT_MS ? { timeoutMs: Number(env.PI_TIMEOUT_MS) } : {}),
   };
+}
+
+/** Whether a path exists and this process may read it. */
+function readable(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** A secret from `<NAME>` or from the file named by `<NAME>_FILE` (spec §13.3). */

@@ -24,6 +24,8 @@ interface Captured {
   prompts?: string[];
   /** Provider registrations the runtime received — the env credential/endpoint path. */
   providerRegistrations?: { providerId: string; config: Record<string, unknown> }[];
+  /** The options ModelRuntime.create was called with (authPath / modelsPath). */
+  runtimeOptions?: Record<string, unknown>;
 }
 
 function fakeSdk(
@@ -55,16 +57,19 @@ function fakeSdk(
       };
     },
     ModelRuntime: {
-      create: async () => ({
-        getModel: (provider: string, model: string) => ({ provider, id: model }),
-        getProvider: (providerId: string) =>
-          knownProviders.includes(providerId) || registered.has(providerId) ? { id: providerId } : undefined,
-        registerProvider: (providerId: string, config: Record<string, unknown>) => {
-          captured.providerRegistrations!.push({ providerId, config });
-          registered.add(providerId);
-        },
-        getAvailable: async () => [],
-      }),
+      create: async (options?: Record<string, unknown>) => {
+        captured.runtimeOptions = options;
+        return {
+          getModel: (provider: string, model: string) => ({ provider, id: model }),
+          getProvider: (providerId: string) =>
+            knownProviders.includes(providerId) || registered.has(providerId) ? { id: providerId } : undefined,
+          registerProvider: (providerId: string, config: Record<string, unknown>) => {
+            captured.providerRegistrations!.push({ providerId, config });
+            registered.add(providerId);
+          },
+          getAvailable: async () => [],
+        };
+      },
     },
     SessionManager: { inMemory: () => ({}) },
   };
@@ -130,6 +135,22 @@ describe('the pi provider', () => {
     expect(registration.config.models).toEqual([
       expect.objectContaining({ id: 'glm-test', name: 'glm-test', input: ['text'] }),
     ]);
+  });
+
+  it('keeps env credentials away from an absent PI_AGENT_DIR (no EACCES on /pi-agent/auth.json)', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'gpt-61-sol',
+      model: 'ctyun/glm-5.3-flash',
+      apiKey: 'sk-env-secret',
+      baseUrl: 'https://io.example.test',
+      agentDir: '/definitely-not-mounted-pi-agent',
+      load: async () => fakeSdk(captured, ['Start learning'], ['gpt-61-sol']),
+    });
+    await provider.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' });
+    // A throwaway writable credential store is used instead of the configured-but-absent directory.
+    expect(String(captured.runtimeOptions?.authPath)).not.toContain('definitely-not-mounted-pi-agent');
+    expect(String(captured.runtimeOptions?.authPath)).toContain('localehub-pi-agent-');
   });
 
   it('refuses env overrides without a provider and model', async () => {

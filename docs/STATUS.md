@@ -3895,6 +3895,28 @@ reject 时退回到点击手势内的离屏 `<textarea>` + `document.execCommand
 部署后重试：若仍失败，界面会直接显示模型返回的真实原因（例如 401 Invalid token / 限流），据此核对部署环境的
 `PI_API_KEY` 与 `PI_BASE_URL`。
 
+
+### 1.113 环境凭据下缺 `PI_AGENT_DIR` 报 `EACCES: /pi-agent/auth.json`
+
+现象：在另一台服务器用正式镜像部署（`pnpm install` 已自动装好 pi SDK），环境里配置了 `PI_API_KEY` /
+`PI_BASE_URL`，调用 AI 报 `Credential store read failed for gpt-61-sol: EACCES: permission denied, open
+'/pi-agent/auth.json'`。
+
+**根因**：`PI_AGENT_DIR=/pi-agent` 是从本机开发配置带过去的，但那台服务器没有挂载 `/pi-agent`。`PiProvider.complete`
+在创建 `ModelRuntime` 时就传了 `authPath: /pi-agent/auth.json`，pi 启动时先读凭据文件并尝试在旁建锁文件，在
+环境 key 生效之前就以 EACCES 失败——环境凭据路径本来根本不需要凭据文件。
+
+**修复**（`packages/domain/src/ai.ts`）
+- 配置了环境模型（`PI_API_KEY` / `PI_BASE_URL` / `PI_API`）时：每次调用建一个一次性可写临时目录作为凭据存储
+  （`authPath` 在临时目录里），不再碰 `PI_AGENT_DIR`/`~/.pi/agent` 的 auth.json，也绝不把环境 key 写盘。
+- `PI_AGENT_DIR/models.json` 仅在可读（`accessSync R_OK`）时用作模型目录（保留模型元数据/推理配置）；否则用空目录 +
+  环境变量定义 provider（`PI_API` 默认 `anthropic-messages`）。不存在或不可读的 `PI_AGENT_DIR` 不再导致 EACCES。
+- 临时目录在 `finally` 里删除；`env.example` / `docs/MCP.md` 说明设了环境凭据后不需要挂 `~/.pi/agent`。
+
+**验证**：单元 **777**（+1：`agentDir` 指向不存在的目录 + 环境 key 时 `authPath` 落在临时目录而非该目录）；真实调用：
+`/pi-agent` 不存在 + 环境 key 正常返回 3 条候选，错误 key 返回 `The AI model did not answer: 401 ... Invalid token`；
+ai-translate 集成 14 条通过；`pnpm lint` 0、typecheck、build 通过；部署镜像 `6fb44ff4f623`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
