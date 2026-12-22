@@ -157,6 +157,9 @@ interface PiSdk {
     session: {
       prompt(text: string, options?: Record<string, unknown>): Promise<void>;
       getLastAssistantText(): string | undefined;
+      /** The transcript, including an assistant message that stopped with an error. */
+      state?: { messages?: readonly unknown[] };
+      messages?: readonly unknown[];
       dispose(): void;
     };
   }>;
@@ -346,6 +349,29 @@ export class PiProvider implements AiProvider {
           session.prompt(`${system}\n\n${user}`, { expandPromptTemplates: false }),
           this.options.timeoutMs ?? 90_000,
         );
+        // An API error does not reject `prompt`: the agent runtime records an assistant message with
+        // `stopReason: 'error'` and an `errorMessage` (a 401 invalid token, a rate limit, a bad
+        // endpoint). Reading only the text left that as an empty answer — which surfaced as 「AI 没有
+        // 返回译文（这条 Key 可能还没有原文）」 instead of naming what the model actually said.
+        const transcript = session.state?.messages ?? session.messages ?? [];
+        let lastAssistant: { stopReason?: unknown; errorMessage?: unknown } | undefined;
+        for (let index = transcript.length - 1; index >= 0; index -= 1) {
+          const message = transcript[index] as { role?: unknown; stopReason?: unknown; errorMessage?: unknown } | null;
+          if (message && typeof message === 'object' && message.role === 'assistant') {
+            lastAssistant = message;
+            break;
+          }
+        }
+        const errorMessage = typeof lastAssistant?.errorMessage === 'string' ? lastAssistant.errorMessage.trim() : '';
+        if (lastAssistant?.stopReason === 'error' || errorMessage) {
+          const detail = errorMessage.replace(/\s+/g, ' ').slice(0, 500) || 'provider returned an error without a message';
+          throw new LocaleHubError(
+            ErrorCode.INTERNAL_ERROR,
+            `The AI model did not answer: ${detail}`,
+            502,
+            { provider: 'pi', stopReason: typeof lastAssistant?.stopReason === 'string' ? lastAssistant.stopReason : 'error' },
+          );
+        }
         return (session.getLastAssistantText() ?? '').trim();
       } finally {
         session.dispose();
@@ -813,6 +839,22 @@ export class AiService {
           });
           continue;
         }
+      }
+
+      if (!options.length) {
+        results.push({
+          entryId: target.entryId,
+          key: target.key,
+          locale: target.locale,
+          value: '',
+          options: [],
+          provider: provider.id,
+          style: style.id,
+          conditions: target.conditions,
+          written: false,
+          error: 'AI 没有返回译文（模型返回为空）',
+        });
+        continue;
       }
 
       const text = options[0] ?? '';

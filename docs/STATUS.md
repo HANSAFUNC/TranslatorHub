@@ -3867,6 +3867,34 @@ reject 时退回到点击手势内的离屏 `<textarea>` + `document.execCommand
 去掉旧的「未知 provider 缺 `PI_API` 拒绝」）；真实调用验证：空 agent 目录 + 仅 `PI_PROVIDER/PI_MODEL/PI_API_KEY/PI_BASE_URL`
 （不传 `api`）调模型返回 3 条候选；ai-translate 集成 14 条通过；`pnpm lint` 0、typecheck 通过；部署镜像 `6bb2d9a05b55`。
 
+
+### 1.112 「AI 没有返回译文（这条 Key 可能还没有原文）」——模型错误被吞成空结果
+
+现象：在 UI 页面对某条文案点「AI 翻译」，提示「AI 没有返回译文（这条 Key 可能还没有原文）」。
+
+**根因**
+- 这句话来自 `screen-mockup-dialog.tsx`：`draftWithAi` 在 `/ai/translate` 返回的 `results` 为空、或 `options` 与
+  `value` 都为空且无 `error` 时返回 `null`，UI 把它统一解释成「可能还没有原文」。
+- 而模型调用失败时正好落入「无 error 的空结果」：pi SDK 的 `session.prompt` 遇到 API 错误（401 Invalid token、
+  key/baseUrl 不对、协议不匹配、限流等）**不抛异常**，而是把一条 `stopReason: 'error'`、带 `errorMessage` 的
+  assistant 消息写进 transcript；`getLastAssistantText()` 返回 `undefined`。`PiProvider.complete` 只读文本，
+  于是 `translateOptions` 返回 `options: []`，`draftTranslations` 落了一行没有 `error` 的空结果。
+- 另一条路径：Key 在项目里找不到（已归档或 namespace 不一致）时 `results` 为空，也显示同一句。
+
+**修复**
+- `packages/domain/src/ai.ts`：`PiProvider.complete` 在 prompt 结束后检查 transcript 最后一条 assistant 消息，
+  `stopReason === 'error'` 或带 `errorMessage` 时抛 `LocaleHubError`（502，`The AI model did not answer: <原错误，
+  截断 500 字>`，details 带 `provider` / `stopReason`）；`draftTranslations` 对「无 options 且无异常」的结果补
+  `error: 'AI 没有返回译文（模型返回为空）'`，不再出现静默空行。
+- `apps/web/src/components/screen-mockup-dialog.tsx`：`results` 为空时抛「平台里找不到这条 Key（可能已归档或不属于当前项目）」，
+  不再一律归因于「没有原文」。
+
+**验证**：单元 **776**（+1：fake SDK 的 assistant 错误消息让 `translateOptions` 以 `Invalid token` 拒绝）；用错误 key
+实调返回 `The AI model did not answer: 401 ... Invalid token`，正确 key 仍返回 3 条候选；ai-translate 集成 14 条通过；
+`pnpm lint` 0、typecheck、build 通过；部署镜像 `4ef11fac2cee`（api / worker / mcp-remote）与 `afb7faf07f3f`（web）。
+部署后重试：若仍失败，界面会直接显示模型返回的真实原因（例如 401 Invalid token / 限流），据此核对部署环境的
+`PI_API_KEY` 与 `PI_BASE_URL`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

@@ -26,7 +26,12 @@ interface Captured {
   providerRegistrations?: { providerId: string; config: Record<string, unknown> }[];
 }
 
-function fakeSdk(captured: Captured, answers: string[] = ['  Start learning  '], knownProviders: string[] = []) {
+function fakeSdk(
+  captured: Captured,
+  answers: string[] = ['  Start learning  '],
+  knownProviders: string[] = [],
+  transcript: unknown[] = [],
+) {
   // One answer per `prompt` call, so a test can pin "it asked again because the first answer was short".
   captured.prompts = [];
   captured.providerRegistrations = [];
@@ -42,6 +47,7 @@ function fakeSdk(captured: Captured, answers: string[] = ['  Start learning  '],
             captured.prompts!.push(text);
           },
           getLastAssistantText: () => answers[Math.min(index++, answers.length - 1)] ?? '',
+          state: { messages: transcript },
           dispose: () => {
             captured.disposed = true;
           },
@@ -144,6 +150,20 @@ describe('the pi provider', () => {
     });
     await provider.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' });
     expect(captured.providerRegistrations![0]!.config).toMatchObject({ api: 'anthropic-messages' });
+  });
+
+  it('reports the model\'s own error instead of treating it as an empty answer', async () => {
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () =>
+        fakeSdk({}, [''], ['test-provider'], [
+          { role: 'assistant', stopReason: 'error', errorMessage: '401 {"error":{"message":"Invalid token"}}' },
+        ]),
+    });
+    await expect(
+      provider.translateOptions({ text: '确定', sourceLocale: 'zh-CN', targetLocale: 'en-US', count: 3, style: resolveTranslationStyle('default')! }),
+    ).rejects.toThrow(/Invalid token/);
   });
 
   it('names itself and the install command when the SDK is not there', async () => {

@@ -305,7 +305,7 @@ export function ScreenMockupDialog({
         options: MIN_TRANSLATION_OPTIONS,
       });
       const row = result.results?.[0];
-      if (!row) return null;
+      if (!row) throw new Error('平台里找不到这条 Key（可能已归档或不属于当前项目）');
       if (row.error && !row.options?.length) throw new Error(row.error);
       const options = (row.options?.length ? row.options : [row.value]).filter(Boolean);
       return options.length ? { options, styleLabel: result.styleLabel } : null;
