@@ -69,6 +69,17 @@ services:
       # work. The production overlay sets it back to "false" explicitly, because Compose merges
       # environment maps and a value only set here would otherwise be inherited there.
       ALLOW_INSECURE_HTTP: "true"
+      # AI model from the environment (optional): when set they configure the model without pi's own
+      # credential files. PI_API_KEY_FILE follows the secret-file convention.
+      PI_PROVIDER: ${PI_PROVIDER:-}
+      PI_MODEL: ${PI_MODEL:-}
+      PI_API_KEY: ${PI_API_KEY:-}
+      PI_API_KEY_FILE: ${PI_API_KEY_FILE:-}
+      PI_BASE_URL: ${PI_BASE_URL:-}
+      PI_API: ${PI_API:-}
+      PI_AGENT_DIR: ${PI_AGENT_DIR:-}
+      PI_SDK_PATH: ${PI_SDK_PATH:-}
+      PI_TIMEOUT_MS: ${PI_TIMEOUT_MS:-}
     ports:
       - "3001:3001"
     depends_on:
@@ -96,6 +107,17 @@ services:
       REDIS_URL: redis://redis:6379
       AUTH_SECRET: ${AUTH_SECRET:-dev-only-auth-secret-change-me}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-only-encryption-key-change-me}
+      # AI model from the environment (optional): when set they configure the model without pi's own
+      # credential files. PI_API_KEY_FILE follows the secret-file convention.
+      PI_PROVIDER: ${PI_PROVIDER:-}
+      PI_MODEL: ${PI_MODEL:-}
+      PI_API_KEY: ${PI_API_KEY:-}
+      PI_API_KEY_FILE: ${PI_API_KEY_FILE:-}
+      PI_BASE_URL: ${PI_BASE_URL:-}
+      PI_API: ${PI_API:-}
+      PI_AGENT_DIR: ${PI_AGENT_DIR:-}
+      PI_SDK_PATH: ${PI_SDK_PATH:-}
+      PI_TIMEOUT_MS: ${PI_TIMEOUT_MS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -116,6 +138,17 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:-dev-only-auth-secret-change-me}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-only-encryption-key-change-me}
       MCP_REMOTE_ENABLED: "true"
+      # AI model from the environment (optional): when set they configure the model without pi's own
+      # credential files. PI_API_KEY_FILE follows the secret-file convention.
+      PI_PROVIDER: ${PI_PROVIDER:-}
+      PI_MODEL: ${PI_MODEL:-}
+      PI_API_KEY: ${PI_API_KEY:-}
+      PI_API_KEY_FILE: ${PI_API_KEY_FILE:-}
+      PI_BASE_URL: ${PI_BASE_URL:-}
+      PI_API: ${PI_API:-}
+      PI_AGENT_DIR: ${PI_AGENT_DIR:-}
+      PI_SDK_PATH: ${PI_SDK_PATH:-}
+      PI_TIMEOUT_MS: ${PI_TIMEOUT_MS:-}
     ports:
       - "3003:3003"
     depends_on:

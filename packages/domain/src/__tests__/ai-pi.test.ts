@@ -126,21 +126,24 @@ describe('the pi provider', () => {
     ]);
   });
 
-  it('refuses env overrides without a provider and model, and an unknown provider without PI_API', async () => {
+  it('refuses env overrides without a provider and model', async () => {
     const missingTarget = new PiProvider({ apiKey: 'sk-env-secret', load: async () => fakeSdk({}) });
     await expect(
       missingTarget.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' }),
     ).rejects.toThrow(/PI_PROVIDER and PI_MODEL/);
+  });
 
-    const unknown = new PiProvider({
+  it('defines an unknown provider with the default api when PI_API is not set', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
       provider: 'not-in-catalogue',
       model: 'm1',
       baseUrl: 'https://gateway.example.test',
-      load: async () => fakeSdk({}, ['ok'], []),
+      apiKey: 'sk-env-secret',
+      load: async () => fakeSdk(captured, ['ok'], []),
     });
-    await expect(
-      unknown.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' }),
-    ).rejects.toThrow(/PI_API/);
+    await provider.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' });
+    expect(captured.providerRegistrations![0]!.config).toMatchObject({ api: 'anthropic-messages' });
   });
 
   it('names itself and the install command when the SDK is not there', async () => {

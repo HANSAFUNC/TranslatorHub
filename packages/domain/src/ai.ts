@@ -243,7 +243,10 @@ export class PiProvider implements AiProvider {
        */
       apiKey?: string;
       baseUrl?: string;
-      /** The wire protocol (`anthropic-messages` / `openai-completions`…) when env defines the provider. */
+      /**
+       * The wire protocol (`anthropic-messages` / `openai-completions`…) when env defines the provider.
+       * Defaults to `anthropic-messages`, the protocol this platform's model speaks.
+       */
       api?: string;
       timeoutMs?: number;
       /** Injected by tests, so the missing-SDK path is exercised without uninstalling anything. */
@@ -273,8 +276,11 @@ export class PiProvider implements AiProvider {
     // The model credential and endpoint from the environment. Registered on the runtime before the
     // model is looked up, so it applies to this call — and never persisted: the key stays in the
     // process's environment, not copied into the mounted auth.json.
-    const { provider: providerId, model: modelId, apiKey, baseUrl, api } = this.options;
-    const configured = Boolean(apiKey || baseUrl || api);
+    const { provider: providerId, model: modelId, apiKey, baseUrl } = this.options;
+    // The protocol only matters when the provider has to be defined from the environment; it is
+    // optional there too, defaulting to the Anthropic-messages protocol this platform's model uses.
+    const api = this.options.api ?? DEFAULT_PI_API;
+    const configured = Boolean(apiKey || baseUrl || this.options.api);
     if (configured && (!providerId || !modelId)) {
       throw new LocaleHubError(
         ErrorCode.INTERNAL_ERROR,
@@ -284,20 +290,15 @@ export class PiProvider implements AiProvider {
       );
     }
     if (providerId && configured && modelId) {
+      // A provider pi's catalogue already knows (models.json) keeps its model metadata and only gets
+      // the key / endpoint overridden. One it does not know is defined here: a single model named
+      // by PI_MODEL, with the default protocol unless PI_API names another. This is the whole
+      // configuration for an environment that has no pi agent directory to mount.
       const knownProvider = Boolean(runtime.getProvider(providerId));
-      if (!knownProvider && !api) {
-        throw new LocaleHubError(
-          ErrorCode.INTERNAL_ERROR,
-          `PI_PROVIDER "${providerId}" is not in pi's catalogue (no models.json defines it). ` +
-            'Set PI_API (e.g. anthropic-messages or openai-completions) so the platform can define the provider from the environment.',
-          500,
-          { provider: providerId },
-        );
-      }
       runtime.registerProvider(providerId, {
         ...(baseUrl ? { baseUrl } : {}),
         ...(apiKey ? { apiKey } : {}),
-        ...(!knownProvider && api
+        ...(!knownProvider
           ? {
               api,
               models: [
@@ -324,8 +325,8 @@ export class PiProvider implements AiProvider {
       throw new LocaleHubError(
         ErrorCode.INTERNAL_ERROR,
         this.options.provider && this.options.model
-          ? `pi has no model ${this.options.provider}/${this.options.model}. Check \`pi list\`, models.json, or PI_BASE_URL / PI_API_KEY / PI_API with PI_PROVIDER and PI_MODEL.`
-          : 'pi has no model with usable credentials. Set PI_PROVIDER and PI_MODEL (and PI_API_KEY / PI_BASE_URL / PI_API for an endpoint from the environment), or run `pi auth login`.',
+          ? `pi has no model ${this.options.provider}/${this.options.model}. Check \`pi list\`, models.json, or PI_BASE_URL / PI_API_KEY with PI_PROVIDER and PI_MODEL (PI_API defaults to ${DEFAULT_PI_API}).`
+          : `pi has no model with usable credentials. Set PI_PROVIDER and PI_MODEL (and PI_API_KEY / PI_BASE_URL for an endpoint from the environment; PI_API defaults to ${DEFAULT_PI_API}), or run \`pi auth login\`.`,
         502,
       );
     }
@@ -464,10 +465,14 @@ function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
  * The model this process calls, from the environment.
  *
  * `PI_PROVIDER` and `PI_MODEL` named the catalogue entry; `PI_API_KEY` and `PI_BASE_URL` let a
- * deployment hand over the credential and endpoint without a pi agent directory to mount, and
- * `PI_API` names the wire protocol when no models.json defines the provider. `_FILE` variants follow
- * the platform's secret convention (`PI_API_KEY_FILE=/run/secrets/pi_api_key`).
+ * deployment hand over the credential and endpoint without a pi agent directory to mount. When no
+ * models.json defines the provider, the platform defines it from these values; `PI_API` names the
+ * wire protocol for that and defaults to `anthropic-messages`. `_FILE` variants follow the platform's
+ * secret convention (`PI_API_KEY_FILE=/run/secrets/pi_api_key`).
  */
+/** The protocol used when PI_API is unset and the provider has to be defined from the environment. */
+export const DEFAULT_PI_API = 'anthropic-messages';
+
 export function piModelEnv(env: NodeJS.ProcessEnv = process.env): {
   provider?: string;
   model?: string;

@@ -3843,6 +3843,30 @@ reject 时退回到点击手势内的离屏 `<textarea>` + `document.execCommand
 点 project_id 复制与 CodeBlock 复制均弹出「已复制」且无 pageerror；`http://localhost:3000` 仍走 Clipboard API 成功。
 单元 774、typecheck、lint、web build 通过；web 部署镜像 `3156cfc46170`。
 
+
+### 1.111 只设 key/baseUrl 重新部署仍报「not in pi's catalogue」——`PI_API` 不该是必填
+
+现象：部署方按 §1.109 设了 `PI_PROVIDER` / `PI_MODEL` / `PI_API_KEY` / `PI_BASE_URL`，重新部署后 AI 翻译报
+`PI_PROVIDER "gpt-61-sol" is not in pi's catalogue (no models.json defines it). Set PI_API …`。
+
+**根因**：部署环境没有挂 `~/.pi/agent/models.json`，provider 需要由环境变量定义；§1.109 的实现要求此时必须再设
+`PI_API`，没设就抛这条 500。`PI_API` 只写进了本机 gitignored 的 `localehub.env`，没有进任何可提交的部署配置，所以
+重新部署的环境只带 key/baseUrl 时仍然失败。另：基础 `compose.yaml` 没把 `PI_*` 透传进容器（只有本机
+`compose.override.yaml` 有），用生产 overlay / 普通 compose 部署时宿主环境里的值也到不了容器。
+
+**修复**
+- `packages/domain/src/ai.ts`：`PI_API` 改为可选，默认 `DEFAULT_PI_API = 'anthropic-messages'`（当前模型的协议）——
+  未知 provider 总能由 `PI_PROVIDER` / `PI_MODEL` / `PI_API_KEY` / `PI_BASE_URL` 定义出单模型 provider；端点说
+  OpenAI 兼容协议时再设 `PI_API=openai-completions`。只缺 `PI_PROVIDER` + `PI_MODEL` 仍报明确的 500。
+- `compose.yaml`：api / worker / mcp-remote 的 environment 透传 `PI_PROVIDER` / `PI_MODEL` / `PI_API_KEY` /
+  `PI_API_KEY_FILE` / `PI_BASE_URL` / `PI_API` / `PI_AGENT_DIR` / `PI_SDK_PATH` / `PI_TIMEOUT_MS`（默认空），
+  生产 overlay 与普通 `docker compose` 部署都能从宿主环境带入；本机 `compose.override.yaml` 仍覆盖默认值。
+- `env.example`、`docs/MCP.md` 说明默认协议与各变量可省略。
+
+**测试**：单元 **775**（`ai-pi.test.ts` 20 条：新增「未知 provider 不设 `PI_API` 时按默认 `anthropic-messages` 定义」，
+去掉旧的「未知 provider 缺 `PI_API` 拒绝」）；真实调用验证：空 agent 目录 + 仅 `PI_PROVIDER/PI_MODEL/PI_API_KEY/PI_BASE_URL`
+（不传 `api`）调模型返回 3 条候选；ai-translate 集成 14 条通过；`pnpm lint` 0、typecheck 通过；部署镜像 `6bb2d9a05b55`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
