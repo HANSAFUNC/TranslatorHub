@@ -27,7 +27,7 @@ import { upsertTranslation } from './translation-core';
 import type { PrismaClient } from '@prisma/client';
 import { TenantPrisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -163,6 +163,8 @@ interface PiSdk {
   ModelRuntime: {
     create(options?: Record<string, unknown>): Promise<{
       getModel(providerId: string, modelId: string): unknown;
+      getProvider(providerId: string): unknown;
+      registerProvider(providerId: string, config: Record<string, unknown>): void;
       getAvailable(): Promise<readonly unknown[]>;
     }>;
   };
@@ -234,6 +236,15 @@ export class PiProvider implements AiProvider {
       model?: string;
       /** Where pi keeps `auth.json` / `models.json`. Defaults to pi's own (`~/.pi/agent`). */
       agentDir?: string;
+      /**
+       * The model's credential and endpoint, from the environment (`PI_API_KEY` / `PI_BASE_URL`).
+       * They override whatever models.json / auth.json say — the operator who sets an env var is the
+       * one configuring this process — and are registered in memory, never written back to pi's files.
+       */
+      apiKey?: string;
+      baseUrl?: string;
+      /** The wire protocol (`anthropic-messages` / `openai-completions`…) when env defines the provider. */
+      api?: string;
       timeoutMs?: number;
       /** Injected by tests, so the missing-SDK path is exercised without uninstalling anything. */
       load?: () => Promise<PiSdk>;
@@ -259,6 +270,52 @@ export class PiProvider implements AiProvider {
       ...(agentDir ? { authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json') } : {}),
     });
 
+    // The model credential and endpoint from the environment. Registered on the runtime before the
+    // model is looked up, so it applies to this call — and never persisted: the key stays in the
+    // process's environment, not copied into the mounted auth.json.
+    const { provider: providerId, model: modelId, apiKey, baseUrl, api } = this.options;
+    const configured = Boolean(apiKey || baseUrl || api);
+    if (configured && (!providerId || !modelId)) {
+      throw new LocaleHubError(
+        ErrorCode.INTERNAL_ERROR,
+        'PI_API_KEY / PI_BASE_URL / PI_API are set but there is no model to apply them to: set PI_PROVIDER and PI_MODEL too.',
+        500,
+        { provider: providerId ?? null, model: modelId ?? null },
+      );
+    }
+    if (providerId && configured && modelId) {
+      const knownProvider = Boolean(runtime.getProvider(providerId));
+      if (!knownProvider && !api) {
+        throw new LocaleHubError(
+          ErrorCode.INTERNAL_ERROR,
+          `PI_PROVIDER "${providerId}" is not in pi's catalogue (no models.json defines it). ` +
+            'Set PI_API (e.g. anthropic-messages or openai-completions) so the platform can define the provider from the environment.',
+          500,
+          { provider: providerId },
+        );
+      }
+      runtime.registerProvider(providerId, {
+        ...(baseUrl ? { baseUrl } : {}),
+        ...(apiKey ? { apiKey } : {}),
+        ...(!knownProvider && api
+          ? {
+              api,
+              models: [
+                {
+                  id: modelId,
+                  name: modelId,
+                  reasoning: false,
+                  input: ['text'],
+                  contextWindow: 128_000,
+                  maxTokens: 16_384,
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                },
+              ],
+            }
+          : {}),
+      });
+    }
+
     const model =
       this.options.provider && this.options.model
         ? runtime.getModel(this.options.provider, this.options.model)
@@ -267,8 +324,8 @@ export class PiProvider implements AiProvider {
       throw new LocaleHubError(
         ErrorCode.INTERNAL_ERROR,
         this.options.provider && this.options.model
-          ? `pi has no model ${this.options.provider}/${this.options.model}. Check \`pi list\` or the models.json it reads.`
-          : 'pi has no model with usable credentials. Set PI_PROVIDER and PI_MODEL, or run `pi auth login`.',
+          ? `pi has no model ${this.options.provider}/${this.options.model}. Check \`pi list\`, models.json, or PI_BASE_URL / PI_API_KEY / PI_API with PI_PROVIDER and PI_MODEL.`
+          : 'pi has no model with usable credentials. Set PI_PROVIDER and PI_MODEL (and PI_API_KEY / PI_BASE_URL / PI_API for an endpoint from the environment), or run `pi auth login`.',
         502,
       );
     }
@@ -403,6 +460,46 @@ function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
  * `kind` survives for the request-level override; anything but `pi` is refused by name rather than
  * quietly served by a different model.
  */
+/**
+ * The model this process calls, from the environment.
+ *
+ * `PI_PROVIDER` and `PI_MODEL` named the catalogue entry; `PI_API_KEY` and `PI_BASE_URL` let a
+ * deployment hand over the credential and endpoint without a pi agent directory to mount, and
+ * `PI_API` names the wire protocol when no models.json defines the provider. `_FILE` variants follow
+ * the platform's secret convention (`PI_API_KEY_FILE=/run/secrets/pi_api_key`).
+ */
+export function piModelEnv(env: NodeJS.ProcessEnv = process.env): {
+  provider?: string;
+  model?: string;
+  agentDir?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  api?: string;
+  timeoutMs?: number;
+} {
+  return {
+    provider: env.PI_PROVIDER?.trim() || undefined,
+    model: env.PI_MODEL?.trim() || undefined,
+    agentDir: env.PI_AGENT_DIR?.trim() || undefined,
+    apiKey: envSecret('PI_API_KEY', env),
+    baseUrl: env.PI_BASE_URL?.trim().replace(/\/+$/, '') || undefined,
+    api: env.PI_API?.trim() || undefined,
+    ...(env.PI_TIMEOUT_MS ? { timeoutMs: Number(env.PI_TIMEOUT_MS) } : {}),
+  };
+}
+
+/** A secret from `<NAME>` or from the file named by `<NAME>_FILE` (spec §13.3). */
+function envSecret(name: string, env: NodeJS.ProcessEnv): string | undefined {
+  const file = env[`${name}_FILE`]?.trim();
+  if (file) {
+    if (!existsSync(file)) {
+      throw new LocaleHubError(ErrorCode.INTERNAL_ERROR, `${name}_FILE points at ${file}, which does not exist.`, 500);
+    }
+    return readFileSync(file, 'utf8').trim() || undefined;
+  }
+  return env[name]?.trim() || undefined;
+}
+
 export function createProvider(kind?: string): AiProvider {
   const requested = kind ?? 'pi';
   if (requested !== 'pi') {
@@ -413,12 +510,7 @@ export function createProvider(kind?: string): AiProvider {
       { provider: requested },
     );
   }
-  return new PiProvider({
-    provider: process.env.PI_PROVIDER,
-    model: process.env.PI_MODEL,
-    agentDir: process.env.PI_AGENT_DIR,
-    ...(process.env.PI_TIMEOUT_MS ? { timeoutMs: Number(process.env.PI_TIMEOUT_MS) } : {}),
-  });
+  return new PiProvider(piModelEnv());
 }
 
 export class AiService {

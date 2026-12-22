@@ -3789,6 +3789,38 @@ ai-translate 12 条）；`pnpm lint` 0、typecheck 17、build 通过；部署镜
 按控件分类把条件挂到各结果并在 REST 与 MCP 回显）；`pnpm lint` 0、typecheck 17、build 通过；部署镜像 `8a5df9a50b61`（api/mcp）与
 `f9ede303ff7a`（web）；无头 Chrome 实测：项目设置卡片 10 个输入框、保存后刷新回显、翻译编辑器有「AI 配置」入口。
 
+
+### 1.109 模型 key 与 baseUrl 改为环境变量
+
+AI 模型的凭据与端点不再只能从 pi 的 `~/.pi/agent/auth.json` / `models.json` 读：`PI_API_KEY`、`PI_BASE_URL`（可选 `PI_API`）
+由环境变量给出，优先级高于 `models.json` / `auth.json`，只在内存里注册（`ModelRuntime.registerProvider`），不写回 pi 的
+凭据文件。
+
+**规则**
+- `PI_API_KEY` / `PI_BASE_URL` 设置后覆盖 `PI_PROVIDER` 对应 provider 的 apiKey / baseUrl；不设则沿用机器上的 pi 配置。
+  `PI_API_KEY_FILE` 沿用平台 `*_FILE` 秘密文件约定（`PI_API_KEY_FILE=/run/secrets/pi_api_key`）。
+- `PI_PROVIDER` 不在 pi 目录（没有 `models.json` 定义它）时，设 `PI_API`（`anthropic-messages` / `openai-completions` /
+  `openai-responses` …）即由环境变量定义该 provider：单模型（`PI_MODEL`），128k 上下文 / 16k 输出 / 无推理 / 0 费用
+  （`cost` 必须给，缺了 pi 运行时报 `reading 'tiers'`）。
+- 只设了 `PI_API_KEY` / `PI_BASE_URL` / `PI_API` 却没设 `PI_PROVIDER` + `PI_MODEL`，或 provider 未知又没设 `PI_API` →
+  500，消息指名道姓，不会悄悄退回机器上的旧凭据。
+- `PI_PROVIDER` / `PI_MODEL` / `PI_AGENT_DIR` / `PI_TIMEOUT_MS` / `PI_SDK_PATH` 不变。环境变量只进提示词之外的请求，
+  key 不会被写进提示词或日志。
+
+**实现**
+- `packages/domain/src/ai.ts`：新增 `piModelEnv(env = process.env)` 统一读取 `PI_*`（去空白、baseUrl 去尾斜杠、
+  `PI_API_KEY` 支持 `_FILE`，文件缺失抛 LocaleHubError）与 `envSecret`；`PiProvider` 选项新增 `apiKey` / `baseUrl` / `api`，
+  `complete()` 在 `ModelRuntime.create` 后按需 `registerProvider`（已知 provider 只覆盖 baseUrl/apiKey，未知 provider 且给
+  `PI_API` 时连同单模型定义注册）；`createProvider()` 改用 `piModelEnv()`；无模型错误文案提示这些变量。
+- `env.example`（AI 小节说明与占位）、本机 `localehub.env`（写入实际 `PI_API_KEY` / `PI_BASE_URL` / `PI_API`）与本机
+  `compose.override.yaml`（api/worker/mcp-remote 透传三个变量；两者均 gitignored）、`docs/MCP.md` 同步。
+
+**测试**：单元 **774**（+5：`PiProvider` 注册 env 覆盖且 key 不进提示词、env-only 定义 provider、缺 provider/model 或未知
+provider 缺 `PI_API` 被拒、`piModelEnv` 读取与 `_FILE`）；集成 **228** 通过；`pnpm lint` 0、typecheck 17、build 通过；
+部署镜像 `91a05c83dd1c`（api / worker / mcp-remote，容器内 `PI_API_KEY` / `PI_BASE_URL` / `PI_API` 已注入）；真实调用验证：
+空 agent 目录 + 仅环境变量调用模型返回 3 条候选（「确定」→ OK / Confirm / Accept），部署栈 `/ai/translate` 实调返回
+`['Course exam', 'Course test', 'Course assessment']`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

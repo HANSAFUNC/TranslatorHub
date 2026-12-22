@@ -634,15 +634,25 @@ AI 翻译从一个按钮变成了菜单：**先选语气**（默认 / 简短 / �
 的条件（多类命中就都带；没有 UI 页面标记的 Key 不带）。每条结果的 `conditions` 回显实际带上的条件。
 配置属于项目设置，只有人能在网页里改（MCP Token 改不了项目配置）。
 
-**只有一个 provider：`pi`**——这台机器自己的那份安装，用它自己的供应商与凭据，不用再发一把 key。
+**只有一个 provider：`pi`**——这台机器自己的那份安装；模型、key 与 baseUrl 都可以由环境变量给出
+（key/baseUrl 覆盖 pi 自己的配置，只在内存里注册，不写回任何文件）。
 
 ```bash
 # localehub.env
-PI_PROVIDER=gpt-61-sol          # pi 目录里的供应商名（pi list 或 ~/.pi/agent/models.json）
+PI_PROVIDER=gpt-61-sol          # 供应商名（pi list 或 ~/.pi/agent/models.json）
 PI_MODEL=ctyun/glm-5.3-flash
+PI_API_KEY=                     # 模型 key；也支持 PI_API_KEY_FILE=/run/secrets/pi_api_key
+PI_BASE_URL=                    # 模型端点 baseUrl（末尾斜杠会去掉）
+# PI_API=anthropic-messages     # 仅当 models.json 里没有这个 provider 时需要：按环境变量定义它
 # PI_AGENT_DIR=                 # pi 的 auth.json/models.json 在哪，默认 ~/.pi/agent
 # PI_TIMEOUT_MS=90000
 ```
+
+`PI_API_KEY` / `PI_BASE_URL` 每次调用时用 pi 的 `registerProvider` 注册到内存，优先于 `models.json` / `auth.json`，
+不会写回 pi 的凭据文件；不设则沿用机器上的 pi 配置。provider 不在 pi 目录里（没有 `models.json` 定义它）时再设
+`PI_API`（`anthropic-messages` / `openai-completions` / `openai-responses` …），平台会用 `PI_MODEL` 定义一个单模型
+provider（默认 128k 上下文 / 16k 输出）；只设了 key/baseUrl 却没设 `PI_PROVIDER` + `PI_MODEL`、或 provider 未知又没设
+`PI_API`，都会得到一个指名道姓的 500，而不是悄悄退回机器上的旧凭据。
 
 `anthropic`、`ollama` 和那个离线 `heuristic` **都删掉了**，不是藏起来：新增一把要分发的 key、一份要解释的账单，
 换来的东西并不比已有的多；而 heuristic 更糟——它会返回"把术语替换过的原文"，看着像译文。现在没有 pi 的部署会拿到

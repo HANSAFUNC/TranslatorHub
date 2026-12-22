@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { createProvider, piSdkSpecifier, PiProvider } from '../ai';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createProvider, piModelEnv, piSdkSpecifier, PiProvider } from '../ai';
 import { resolveTranslationStyle } from '@localehub/contracts';
 
 /**
@@ -19,11 +22,15 @@ interface Captured {
   disposed?: boolean;
   /** Every prompt the provider sent, in order — how a test sees that a second call happened. */
   prompts?: string[];
+  /** Provider registrations the runtime received — the env credential/endpoint path. */
+  providerRegistrations?: { providerId: string; config: Record<string, unknown> }[];
 }
 
-function fakeSdk(captured: Captured, answers: string[] = ['  Start learning  ']) {
+function fakeSdk(captured: Captured, answers: string[] = ['  Start learning  '], knownProviders: string[] = []) {
   // One answer per `prompt` call, so a test can pin "it asked again because the first answer was short".
   captured.prompts = [];
+  captured.providerRegistrations = [];
+  const registered = new Set<string>();
   let index = 0;
   return {
     createAgentSession: async (options: Record<string, unknown>) => {
@@ -44,6 +51,12 @@ function fakeSdk(captured: Captured, answers: string[] = ['  Start learning  '])
     ModelRuntime: {
       create: async () => ({
         getModel: (provider: string, model: string) => ({ provider, id: model }),
+        getProvider: (providerId: string) =>
+          knownProviders.includes(providerId) || registered.has(providerId) ? { id: providerId } : undefined,
+        registerProvider: (providerId: string, config: Record<string, unknown>) => {
+          captured.providerRegistrations!.push({ providerId, config });
+          registered.add(providerId);
+        },
         getAvailable: async () => [],
       }),
     },
@@ -71,6 +84,63 @@ describe('the pi provider', () => {
     expect(captured.disposed).toBe(true);
     // The text is trimmed: a model that pads its answer should not put whitespace into a translation.
     expect(result).toMatchObject({ text: 'Start learning', provider: 'pi' });
+  });
+
+  it('registers PI_API_KEY and PI_BASE_URL over the catalogue, in memory only', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'gpt-61-sol',
+      model: 'ctyun/glm-5.3-flash',
+      apiKey: 'sk-env-secret',
+      baseUrl: 'https://io.example.test',
+      load: async () => fakeSdk(captured, ['Start learning'], ['gpt-61-sol']),
+    });
+    await provider.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' });
+    expect(captured.providerRegistrations).toEqual([
+      { providerId: 'gpt-61-sol', config: { baseUrl: 'https://io.example.test', apiKey: 'sk-env-secret' } },
+    ]);
+    // The key configures the request; it is never pasted into the prompt.
+    expect(captured.prompts![0]).not.toContain('sk-env-secret');
+  });
+
+  it('defines a provider from the environment when pi\'s catalogue does not know it', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'env-only',
+      model: 'glm-test',
+      apiKey: 'sk-env-secret',
+      baseUrl: 'https://gateway.example.test',
+      api: 'openai-completions',
+      load: async () => fakeSdk(captured, ['Start learning'], []),
+    });
+    await provider.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' });
+    const registration = captured.providerRegistrations![0]!;
+    expect(registration.providerId).toBe('env-only');
+    expect(registration.config).toMatchObject({
+      baseUrl: 'https://gateway.example.test',
+      apiKey: 'sk-env-secret',
+      api: 'openai-completions',
+    });
+    expect(registration.config.models).toEqual([
+      expect.objectContaining({ id: 'glm-test', name: 'glm-test', input: ['text'] }),
+    ]);
+  });
+
+  it('refuses env overrides without a provider and model, and an unknown provider without PI_API', async () => {
+    const missingTarget = new PiProvider({ apiKey: 'sk-env-secret', load: async () => fakeSdk({}) });
+    await expect(
+      missingTarget.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' }),
+    ).rejects.toThrow(/PI_PROVIDER and PI_MODEL/);
+
+    const unknown = new PiProvider({
+      provider: 'not-in-catalogue',
+      model: 'm1',
+      baseUrl: 'https://gateway.example.test',
+      load: async () => fakeSdk({}, ['ok'], []),
+    });
+    await expect(
+      unknown.translate({ text: '去学习', sourceLocale: 'zh-CN', targetLocale: 'en-US' }),
+    ).rejects.toThrow(/PI_API/);
   });
 
   it('names itself and the install command when the SDK is not there', async () => {
@@ -255,5 +325,38 @@ describe('translation candidates', () => {
     // One candidate is still a translation; an error would have hidden the value the model did write.
     expect(result.options.length).toBeGreaterThanOrEqual(1);
     expect(result.provider).toBe('pi');
+  });
+});
+
+describe('the model from the environment', () => {
+  it('reads PI_PROVIDER, PI_MODEL, PI_API_KEY, PI_BASE_URL and PI_API, trimming and stripping a trailing slash', () => {
+    expect(
+      piModelEnv({
+        PI_PROVIDER: ' gpt-61-sol ',
+        PI_MODEL: 'ctyun/glm-5.3-flash',
+        PI_API_KEY: ' sk-env-secret ',
+        PI_BASE_URL: 'https://io.example.test/',
+        PI_API: 'anthropic-messages',
+      }),
+    ).toEqual({
+      provider: 'gpt-61-sol',
+      model: 'ctyun/glm-5.3-flash',
+      apiKey: 'sk-env-secret',
+      baseUrl: 'https://io.example.test',
+      api: 'anthropic-messages',
+    });
+    expect(piModelEnv({})).toEqual({ provider: undefined, model: undefined, agentDir: undefined, apiKey: undefined, baseUrl: undefined, api: undefined });
+  });
+
+  it('reads PI_API_KEY from PI_API_KEY_FILE, the platform secret convention, and refuses a missing file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'localehub-pi-env-'));
+    try {
+      const file = join(dir, 'pi_api_key');
+      writeFileSync(file, 'sk-from-file\n');
+      expect(piModelEnv({ PI_API_KEY_FILE: file }).apiKey).toBe('sk-from-file');
+      expect(() => piModelEnv({ PI_API_KEY_FILE: join(dir, 'missing') })).toThrow(/PI_API_KEY_FILE/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
