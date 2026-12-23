@@ -191,6 +191,10 @@ claude mcp add --transport http localehub-remote http://localhost:3003/mcp \
 
 约束：
 
+- `search_translation_memory`（`project.read` / `READONLY`，无 scope）读的是**已审核**的翻译记忆：译文经审核通过、仓库导入/推送、
+  冲突解决写入 `APPROVED` 时自动 upsert（按 `organization + sourceLocale + targetLocale + sha256(source)` 去重；不记源语言
+  自己的行）；按原文或译文包含关键词匹配，限本项目的源语言，按 `usageCount` 降序。`usageCount` 计「复用」而不是查询：
+  编辑器「采用」或在 AI 翻译中模型返回记忆里的译法时 +1。AI 翻译会自动把同源记忆作为参考放进提示词。
 - `translate_entries` 只写 **DRAFT**；输入是 `entry_ids` **或** `keys`（还没有条目的字符串），可再加 `categories`
   （`button`/`title`/`input`/`label`/`hint`/`nav`/`tabs`/`listItem`/`badge`/`other`）只翻译出现在这些控件上的 Key
   ——同一 Key 挂在多类控件下任一命中即算，没有 UI 页面标记的 Key 在过滤打开时不翻；

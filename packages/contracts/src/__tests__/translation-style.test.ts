@@ -107,6 +107,20 @@ describe('translationOptionsPrompt', () => {
     expect(user).toContain('去学习');
   });
 
+  it('puts translation-memory references in the user message', () => {
+    const { user } = translationOptionsPrompt({
+      text: 'Checkout',
+      sourceLocale: 'en-US',
+      targetLocale: 'ja-JP',
+      count: 3,
+      style: resolveTranslationStyle('default')!,
+      glossary: '',
+      memory: ['Checkout => お会計'],
+    });
+    expect(user).toContain('Translation memory');
+    expect(user).toContain('Checkout => お会計');
+  });
+
   it('includes the project\'s fixed control conditions alongside the style', () => {
     const { system } = translationOptionsPrompt({
       text: '去学习',

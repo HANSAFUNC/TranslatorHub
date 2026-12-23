@@ -8,9 +8,11 @@ import {
   MIN_TRANSLATION_OPTIONS,
   Role,
   CONTROL_CATEGORY_IDS,
+  canonicalizeLocaleTag,
   categoryConditionLines,
   classifyControlCategory,
   comparePlaceholders,
+  contentHash,
   isControlCategory,
   parseAiPolicy,
   parseTranslationOptions,
@@ -24,6 +26,7 @@ import {
 import { emitProjectEvent } from './events';
 import { resolveGlossary, termTarget } from './glossary';
 import { upsertTranslation } from './translation-core';
+import { markTranslationMemoryUsed, translationMemoryForTargets } from './translation-memory';
 import type { PrismaClient } from '@prisma/client';
 import { TenantPrisma } from '@localehub/database';
 import type { Prisma as PrismaTypes } from '@localehub/database';
@@ -106,6 +109,8 @@ export interface AiProvider {
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
     /** The project's fixed conditions for the control categories this string sits on. */
     conditions?: readonly string[];
+    /** Same-source lines from the organisation's translation memory, offered as reference. */
+    memory?: readonly string[];
   }): Promise<{ text: string; provider: string; confidence: number }>;
   /**
    * Several ways to say the same thing, in one call.
@@ -124,6 +129,8 @@ export interface AiProvider {
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
     /** The project's fixed conditions for the control categories this string sits on. */
     conditions?: readonly string[];
+    /** Same-source lines from the organisation's translation memory, offered as reference. */
+    memory?: readonly string[];
   }): Promise<{ options: string[]; provider: string }>;
   review(input: { source: string; target: string; targetLocale: string }): Promise<{ issues: { code: string; message: string; severity: 'ERROR' | 'WARNING' | 'INFO' }[]; provider: string }>;
 }
@@ -421,11 +428,13 @@ export class PiProvider implements AiProvider {
     targetLocale: string;
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
     conditions?: readonly string[];
+    memory?: readonly string[];
   }) {
     const glossary = formatGlossary(input.glossary ?? []);
     const text = await this.complete(
       'You are a professional software localisation engine. Return only the translated string, preserving every placeholder and markup token exactly.' +
-        (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : ''),
+        (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : '') +
+        (input.memory?.length ? ` Translation memory (previously approved; prefer when it fits): ${input.memory.join(' | ')}` : ''),
       `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n${glossary ? `Glossary:\n${glossary}\n` : ''}\n${input.text}`,
     );
     return { text, provider: this.id, confidence: 0.75 };
@@ -448,6 +457,7 @@ export class PiProvider implements AiProvider {
     style: ResolvedTranslationStyle;
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
     conditions?: readonly string[];
+    memory?: readonly string[];
   }): Promise<{ options: string[]; provider: string }> {
     const glossary = formatGlossary(input.glossary ?? []);
     const ask = { ...input, glossary };
@@ -475,6 +485,7 @@ export class PiProvider implements AiProvider {
         targetLocale: input.targetLocale,
         glossary: input.glossary,
         conditions: input.conditions,
+        memory: input.memory,
       });
       if (single.text) options = [single.text];
     }
@@ -688,6 +699,8 @@ export class AiService {
       sourceVersionId: string | null;
       /** The project's fixed conditions for the controls this key's copy sits on, prompt-ready. */
       conditions: string[];
+      /** Exact same-source translation from the organisation's memory, when there is one. */
+      memory: { id: string; targetText: string } | null;
     }
 
     // Read, model, write — three separate transactions, and the middle one is deliberately outside any.
@@ -730,6 +743,7 @@ export class AiService {
               source: entry.key.sourceVersions[0]?.value ?? '',
               sourceVersionId: entry.key.sourceVersions[0]?.id ?? null,
               conditions: [],
+              memory: null,
             });
           }
         }
@@ -768,6 +782,7 @@ export class AiService {
               source: row.sourceVersions[0]?.value ?? '',
               sourceVersionId: row.sourceVersions[0]?.id ?? null,
               conditions: [],
+              memory: null,
             });
           }
         }
@@ -776,13 +791,22 @@ export class AiService {
       // Through the resolver, so a project term overrides the organisation's rather than being offered
       // alongside it — a model given both readings of one word picks whichever it prefers.
       const glossary = await resolveGlossary(tx, { organizationId: actor.organizationId, projectId });
-      // Attach the standing conditions before filtering: a key can sit on several kinds of control
-      // across screens, and every configured one applies to the string.
+      // Exact same-source approved translations from the organisation's memory — offered to the
+      // model as reference, and counted when the model returns the remembered wording.
+      const memoryIndex = await translationMemoryForTargets(tx, {
+        organizationId: actor.organizationId,
+        sourceLocale: project.sourceLocale,
+        targets: targets.map((target) => ({ locale: target.locale, source: target.source })),
+      });
+      // Attach the standing conditions and the memory match before filtering: a key can sit on
+      // several kinds of control across screens, and every configured one applies to the string.
       const annotated = targets.map((target) => {
         const categories = categoryIndex
           ? [...(categoryIndex.get(`${target.namespace}\u0000${target.key}`) ?? [])]
           : [];
-        return { ...target, conditions: categoryConditionLines(aiPolicy, categories) };
+        const memory =
+          memoryIndex.get(`${canonicalizeLocaleTag(target.locale)}\u0000${contentHash(target.source)}`) ?? null;
+        return { ...target, conditions: categoryConditionLines(aiPolicy, categories), memory };
       });
       const kept = categoryFilter
         ? annotated.filter((target) => inCategories(categoryIndex!, categoryFilter, target))
@@ -858,6 +882,7 @@ export class AiService {
             count: requested,
             style,
             conditions: target.conditions,
+            memory: target.memory ? [`${target.source} => ${target.memory.targetText}`] : undefined,
             glossary: context.glossary
               .map((term) => ({ term, translation: termTarget(term, target.locale) }))
               .filter((pair): pair is { term: (typeof context.glossary)[number]; translation: string } => pair.translation !== null)
@@ -902,6 +927,12 @@ export class AiService {
       }
 
       const text = options[0] ?? '';
+      if (text && target.memory && text.trim() === target.memory.targetText.trim()) {
+        const memoryId = target.memory.id;
+        await this.tenant.withOrganization(actor.organizationId, (tx) =>
+          markTranslationMemoryUsed(tx, { organizationId: actor.organizationId, id: memoryId }),
+        );
+      }
       let entryId = target.entryId;
       let written = false;
       if (input.writeDrafts && text) {

@@ -689,7 +689,9 @@ export class SyncService {
 
           const value = diff.localValue ?? '';
           let sourceVersionId: string | null = null;
+          let sourceText: string | null = null;
           if (identity.locale === project.sourceLocale) {
+            sourceText = value;
             const source = await upsertSourceVersion(tx, {
               organizationId: actor.organizationId,
               projectId: plan.projectId,
@@ -712,8 +714,12 @@ export class SyncService {
               });
             }
           } else {
-            const key = await tx.translationKey.findUnique({ where: { id: keyId }, select: { sourceVersions: { orderBy: { version: 'desc' }, take: 1, select: { id: true } } } });
+            const key = await tx.translationKey.findUnique({
+              where: { id: keyId },
+              select: { sourceVersions: { orderBy: { version: 'desc' }, take: 1, select: { id: true, value: true } } },
+            });
             sourceVersionId = key?.sourceVersions[0]?.id ?? null;
+            sourceText = key?.sourceVersions[0]?.value ?? null;
           }
 
           const result = await upsertTranslation(tx, {
@@ -729,6 +735,8 @@ export class SyncService {
             authorType: actor.actorType === 'mcp' ? 'mcp' : 'repository',
             comment: 'Imported from repository via CLI',
             repositoryApplied: true,
+            sourceText,
+            sourceLocale: project.sourceLocale,
           });
 
           if (result.changed) {

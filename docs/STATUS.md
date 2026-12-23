@@ -3943,6 +3943,44 @@ ai-translate 集成 14 条通过；`pnpm lint` 0、typecheck、build 通过；�
 **验证**：单元 **778**（+1：finish_reason 错误带路径/协议提示）；真实调用：错误 baseUrl 报带提示的 500，`/v1` 与默认
 Anthropic 协议均返回 3 条候选；ai-translate 集成 14 条通过；lint / typecheck / build 通过；部署镜像 `db35ce448868`。
 
+
+### 1.115 翻译记忆打通：审核/导入写入、编辑器建议、AI 参考与复用计数
+
+此前 TM 只有读接口（REST + MCP），没有任何写入方，表是空的。本轮把读写两侧接上：
+
+**写入**
+- 任何译文进入 `APPROVED` 都 upsert 一条翻译记忆：人工审核通过（`TranslationsService.review` 的 APPROVE）、
+  仓库导入/推送与冲突解决（都会经过 `upsertTranslation`）。身份是 `(organization, sourceLocale, targetLocale,
+  sha256(source))`；同源文重新审核会更新记忆译文但保留 `usageCount`；空译文与源语言自身的行不写入。
+- `upsertTranslation` 增加可选 `sourceText` / `sourceLocale`，sync push 把它已查到的源文传进来，批量导入不再每条
+  多查一次 key/project；其余调用方由 `recordTranslationMemory` 回退查询。
+- 新增 `scripts/backfill-translation-memory.mjs`（默认 dry-run，`--confirm` 写入，`--project` 限项目）给历史已审核
+  条目补行；本机已为 高研院Andriod / Web / iOS 分别回填 6084 / 3296 / 5429 对。
+
+**读取与计数**
+- REST `GET /projects/:id/translation-memory?query=&locale=&limit=` 与 MCP `search_translation_memory` 共用
+  `packages/domain/src/translation-memory.ts` 的 `searchTranslationMemory`：限本项目的源语言，原文或译文包含关键词匹配，
+  排序为「精确原文 > 精确译文 > 包含」再按 `usageCount` / `updatedAt`（子串搜索把「查看我的课程」排在「我的课程」前面
+  的问题由此修掉）。
+- 新增 `POST /projects/:id/translation-memory/:memoryId/use`（`TRANSLATOR`）使 `usageCount + 1`；不存在的 id 404。
+
+**编辑器与 AI**
+- 翻译编辑器详情面板与「未翻译」面板新增「翻译记忆（已审核译文参考）」：显示记忆译文、原文与采用次数，「采用」把
+  记忆译文填入草稿并调用 `/use` 计数（仍要人工点「保存草稿」）。查询用当前行的源文 + 目标语言，无选中行不发请求。
+- `draftTranslations` 在构造目标时按 sourceHash 精确查当前组织的 TM，把同源记忆以 `source => target` 放进翻译选项
+  与补问提示词（`Translation memory (previously approved; prefer this wording when it fits)`）；AI 返回的首条候选
+  恰好等于记忆译文时 `usageCount + 1`（`chosen` 采用路径同样计入）。`translate` 兜底也带记忆参考。
+- 顺带修复编辑器选中行的详情请求：选定语言后列表以 key 为单位，`selected` 是 keyId，但详情接口按 entryId 取，
+  导致选语言后点行/方向键打不开详情（且无提示）。现在详情请求用 `selectedItem.entryId`；`openEntry` 仍直接用 entryId。
+
+**文档**：`docs/API.md`（检索/采用两行）、`docs/MCP.md`（`search_translation_memory` 行为段）、`docs/openapi.json`
+重新生成（87 paths / 106 operations）。
+
+**测试**：单元 **780**（+2：TM 参考进入 options 提示词与 `PiProvider.translateOptions` 提示）；集成 **232**（+4 新文件
+`translation-memory.integration.test.ts`：导入写入且跳过源语言、精确原文排前、MCP 同查、审核通过写入、`/use` 计数与
+AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过；部署镜像 `b1d874f8a4a1`（api / worker / mcp-remote）
+与 `d217e9edae8d`（web）；无头 Chrome 实测编辑器显示 TM 建议、排序精确原文在前、采用填入草稿并更新次数，无报错。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

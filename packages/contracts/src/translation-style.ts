@@ -194,6 +194,12 @@ export function translationOptionsPrompt(input: {
    * the conditions say what this kind of control requires — both bind the model.
    */
   conditions?: readonly string[];
+  /**
+   * Previously approved translations of the same source, as `source => target` lines from the
+   * organisation's translation memory. Offered as reference: the model should prefer the wording
+   * when it still fits, not copy blindly (context or product version can differ).
+   */
+  memory?: readonly string[];
 }): { system: string; user: string } {
   const system =
     'You are a professional software localisation engine. ' +
@@ -206,6 +212,9 @@ export function translationOptionsPrompt(input: {
     (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : '');
   const user =
     `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n` +
+    (input.memory?.length
+      ? `Translation memory (previously approved; prefer this wording when it fits):\n${input.memory.join('\n')}\n`
+      : '') +
     (input.glossary ? `Glossary:\n${input.glossary}\n` : '') +
     `\nThe string to translate:\n${input.text}`;
   return { system, user };
@@ -220,6 +229,7 @@ export function translationTopUpPrompt(input: {
   style: ResolvedTranslationStyle;
   glossary: string;
   conditions?: readonly string[];
+  memory?: readonly string[];
   already: readonly string[];
 }): { system: string; user: string } {
   const { system, user } = translationOptionsPrompt(input);

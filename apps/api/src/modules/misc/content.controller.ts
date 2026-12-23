@@ -8,7 +8,7 @@ import { QueueService, QUEUE_NAMES } from '../../common/queue.service';
 import { AuditService } from '../../common/audit.service';
 import { zodBody } from '../../common/zod.pipe';
 import { TranslationsService } from '../translations/translations.service';
-import { AiService, extractTermCandidates, resolveGlossary } from '@localehub/domain';
+import { AiService, extractTermCandidates, markTranslationMemoryUsed, resolveGlossary, searchTranslationMemory } from '@localehub/domain';
 import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS, controlCategorySchema, localeTagSchema } from '@localehub/contracts';
 
 /**
@@ -358,6 +358,13 @@ export class ContentController {
 
   /* ------------------------------------------------------ translation memory */
 
+  /**
+   * Translation memory: approved source→target pairs matching a substring of either side.
+   *
+   * Scoped to the project's source language (an organisation can hold projects with different
+   * sources) and the optional target locale. Read-only — reuse is counted by `POST .../use` below,
+   * never by looking a list up.
+   */
   @Get('projects/:projectId/translation-memory')
   async searchTm(
     @Actor() actor: ActorContext,
@@ -366,16 +373,30 @@ export class ContentController {
   ) {
     assertRole(actor, projectId, Role.READONLY);
     return this.prisma.tenant.withOrganization(actor.organizationId, (tx) =>
-      tx.translationMemoryEntry.findMany({
-        where: {
-          organizationId: actor.organizationId,
-          ...(query.locale ? { targetLocale: query.locale } : {}),
-          sourceText: { contains: query.query, mode: 'insensitive' },
-        },
-        orderBy: [{ usageCount: 'desc' }, { updatedAt: 'desc' }],
-        take: query.limit ?? 10,
+      searchTranslationMemory(tx, {
+        organizationId: actor.organizationId,
+        projectId,
+        query: query.query,
+        targetLocale: query.locale,
+        limit: query.limit,
       }),
     );
+  }
+
+  /** Count one reuse of a memory entry — an editor adopting it, or the AI returning it. */
+  @Post('projects/:projectId/translation-memory/:memoryId/use')
+  @RequireRole(Role.TRANSLATOR)
+  async useTranslationMemory(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Param('memoryId') memoryId: string,
+  ) {
+    assertRole(actor, projectId, Role.TRANSLATOR);
+    const row = await this.prisma.tenant.withOrganization(actor.organizationId, (tx) =>
+      markTranslationMemoryUsed(tx, { organizationId: actor.organizationId, id: memoryId }),
+    );
+    if (!row) throw new LocaleHubError(ErrorCode.NOT_FOUND, `Translation memory entry ${memoryId} not found`, 404);
+    return row;
   }
 
   /* ------------------------------------------------------------------- AI */

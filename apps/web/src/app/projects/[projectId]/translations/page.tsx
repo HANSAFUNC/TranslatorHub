@@ -24,7 +24,7 @@ import { PageHeader } from '@/components/page-header';
 import { ScreenMockupButton, ScreenMockupDialog } from '@/components/screen-mockup-dialog';
 import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
-import { get, post, type MockupSummary, type TranslationDetail, type TranslationListItem } from '@/lib/api';
+import { get, post, type MockupSummary, type TranslationDetail, type TranslationListItem, type TranslationMemoryEntry } from '@/lib/api';
 import { localeDisplayName } from '@localehub/contracts/locale';
 import { CONTROL_CATEGORIES } from '@localehub/contracts/mockup-control';
 import { TRANSLATION_STYLES } from '@localehub/contracts/translation-style';
@@ -50,6 +50,39 @@ function UiPageJump({ screens, onClick }: { screens?: { name: string }[]; onClic
       <Monitor data-icon="inline-start" />
       UI 页面{screens.length > 1 ? `（${screens.length}）` : ''}
     </Button>
+  );
+}
+
+/** Approved same-source translations from the translation memory, offered for reuse. */
+function TranslationMemoryHints({
+  matches,
+  draft,
+  onAdopt,
+}: {
+  matches: TranslationMemoryEntry[] | null;
+  draft: string;
+  onAdopt: (match: TranslationMemoryEntry) => void;
+}) {
+  if (!matches?.length) return null;
+  return (
+    <div className="rounded-md border p-3" data-translation-memory>
+      <div className="mb-2 text-sm font-medium">翻译记忆（已审核译文参考）</div>
+      <div className="flex flex-col gap-2">
+        {matches.map((match) => (
+          <div key={match.id} className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="break-words text-sm">{match.targetText}</div>
+              <div className="text-muted-foreground truncate text-xs">
+                原文：{match.sourceText} · 采用 {match.usageCount} 次
+              </div>
+            </div>
+            <Button size="sm" variant="outline" disabled={match.targetText === draft} onClick={() => onAdopt(match)}>
+              采用
+            </Button>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -144,9 +177,13 @@ export default function TranslationsPage() {
     loading,
     reload,
   } = useAsync(() => get<EntryPage>(`/projects/${projectId}/translations?${query}`), [projectId, query]);
+  // A key-listed row's selection identity is its key id (so a row without an entry can still be
+  // selected), but the detail endpoint is keyed by the entry id. Resolve through the selected row's
+  // entryId; `openEntry` from the sketch dialog passes an entry id directly and has no row.
+  const detailEntryId = selectedItem ? selectedItem.entryId : selected;
   const { data: detail, reload: reloadDetail } = useAsync(
-    () => (selected ? get<TranslationDetail>(`/projects/${projectId}/translations/${selected}`) : Promise.resolve(null)),
-    [projectId, selected],
+    () => (detailEntryId ? get<TranslationDetail>(`/projects/${projectId}/translations/${detailEntryId}`) : Promise.resolve(null)),
+    [projectId, detailEntryId],
   );
 
   // The count on the button, refreshed when the dialog closes so it reflects a sketch an agent
@@ -156,6 +193,23 @@ export default function TranslationsPage() {
   const { data: mockups } = useAsync(
     () => (mockupOpen ? Promise.resolve(null) : get<MockupSummary[]>(`/projects/${projectId}/mockups`)),
     [projectId, mockupOpen],
+  );
+
+  // Translation memory for the row being edited: approved translations of the same source, shown
+  // beside the editor so a settled wording can be adopted instead of retyped. The query is the
+  // row's source text; nothing is fetched while no row is selected.
+  const tmSource = detail?.source ?? (selectedItem && !selectedItem.entryId ? selectedItem.source : null) ?? '';
+  const tmLocale = detail?.locale ?? (filters.locale !== 'ALL' ? filters.locale : null);
+  const tmQuery = useMemo(() => {
+    if (!tmSource || !tmLocale) return '';
+    return new URLSearchParams({ query: tmSource, locale: tmLocale, limit: '5' }).toString();
+  }, [tmSource, tmLocale]);
+  const { data: tmMatches, reload: reloadTm } = useAsync(
+    () =>
+      tmQuery
+        ? get<TranslationMemoryEntry[]>(`/projects/${projectId}/translation-memory?${tmQuery}`)
+        : Promise.resolve([]),
+    [projectId, tmQuery],
   );
 
   const items = list?.items ?? [];
@@ -246,6 +300,19 @@ export default function TranslationsPage() {
       setAiRunning(false);
       setAiProgress(null);
       await reload();
+    }
+  }
+
+  /** Adopt a translation-memory suggestion into the draft box and count the reuse. */
+  async function adoptMemory(match: TranslationMemoryEntry) {
+    setDraft(match.targetText);
+    setActionError(null);
+    try {
+      await post(`/projects/${projectId}/translation-memory/${match.id}/use`);
+      await reloadTm();
+      toast.success('已填入草稿，确认后点「保存草稿」');
+    } catch (err) {
+      setActionError(err);
     }
   }
 
@@ -669,6 +736,7 @@ export default function TranslationsPage() {
                       />
                     </Field>
                   </FieldGroup>
+                  <TranslationMemoryHints matches={tmMatches} draft={draft} onAdopt={(match) => void adoptMemory(match)} />
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       data-save-new-draft
@@ -732,6 +800,8 @@ export default function TranslationsPage() {
                           />
                         </Field>
                       </FieldGroup>
+
+                      <TranslationMemoryHints matches={tmMatches} draft={draft} onAdopt={(match) => void adoptMemory(match)} />
 
                       {detail.description ? (
                         <Field>

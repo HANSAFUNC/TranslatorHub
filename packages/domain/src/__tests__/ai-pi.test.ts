@@ -345,6 +345,25 @@ describe('translation candidates', () => {
     expect(result.options).toEqual(['%d items in your cart', 'Your cart has %d things']);
   });
 
+  it('passes translation-memory references into the prompt', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => fakeSdk(captured, ['["お会計", "チェックアウト", "精算"]']),
+    });
+    await provider.translateOptions({
+      text: 'Checkout',
+      sourceLocale: 'en-US',
+      targetLocale: 'ja-JP',
+      count: 3,
+      style: style('default'),
+      memory: ['Checkout => お会計'],
+    });
+    expect(captured.prompts![0]).toContain('Translation memory');
+    expect(captured.prompts![0]).toContain('Checkout => お会計');
+  });
+
   it('puts the project\'s fixed control conditions into the prompt, on the first call and the follow-up', async () => {
     const captured: Captured = {};
     const sdk = fakeSdk(captured, ['["Go learn"]', '["Start learning", "Begin now"]']);

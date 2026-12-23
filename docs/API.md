@@ -370,7 +370,8 @@ x-localehub-signature: t=1794381056,v1=cd59e07d…
 | Method   | Path                                             | 说明                                |
 | -------- | ------------------------------------------------ | ----------------------------------- |
 | GET/POST | `/projects/:projectId/glossary`                  | 术语库                              |
-| GET      | `/projects/:projectId/translation-memory?query=` | 翻译记忆检索                        |
+| GET      | `/projects/:projectId/translation-memory?query=&locale=&limit=` | 翻译记忆检索（已审核的原文→译文，原文/译文包含匹配，限本项目源语言，按采用次数排序） |
+| POST     | `/projects/:projectId/translation-memory/:memoryId/use` | 采用一次翻译记忆：`usageCount + 1`（编辑器采用/AI 沿用记忆译文计入） |
 | GET/POST | `/mcp-tokens`                                    | 列出 / 签发 Token（明文仅返回一次） |
 | DELETE   | `/mcp-tokens/:id`                                | 撤销                                |
 | GET      | `/mcp/token-info`                                | Token 自检（CLI 启动校验）          |

@@ -9,7 +9,7 @@ import {
   type ReviewStatus,
 } from '@localehub/contracts';
 import { assertLocaleAllowed, assertRole, type ActorContext } from '@localehub/permissions';
-import { assertPlaceholdersPreserved, emitProjectEvent, upsertTranslation } from '@localehub/domain';
+import { assertPlaceholdersPreserved, emitProjectEvent, recordTranslationMemory, upsertTranslation } from '@localehub/domain';
 import { PrismaService } from '../../common/prisma.service';
 
 export interface ListEntriesFilters {
@@ -476,6 +476,16 @@ export class TranslationsService {
         const nextStatus: ReviewStatus =
           input.decision === 'APPROVE' ? 'APPROVED' : input.decision === 'REJECT' ? 'REJECTED' : 'DRAFT';
         await tx.translationEntry.update({ where: { id: entryId }, data: { status: nextStatus as never, revision: entry.revision + 1 } });
+        if (input.decision === 'APPROVE') {
+          await recordTranslationMemory(tx, {
+            organizationId: actor.organizationId,
+            projectId,
+            keyId: entry.keyId,
+            localeCode: entry.localeCode,
+            value: entry.value,
+            status: 'APPROVED',
+          });
+        }
         await tx.reviewTask.create({
           data: {
             organizationId: actor.organizationId,

@@ -7,6 +7,7 @@ import {
   type PlatformName,
   type ReviewStatus,
 } from '@localehub/contracts';
+import { recordTranslationMemory } from './translation-memory';
 
 export interface KeyIdentityInput {
   organizationId: string;
@@ -153,6 +154,9 @@ export interface UpsertTranslationParams {
   comment?: string | null;
   /** set when the value came from a repository push */
   repositoryApplied?: boolean;
+  /** The key's current source text/locale, when the caller already has them (bulk push avoids a lookup). */
+  sourceText?: string | null;
+  sourceLocale?: string | null;
 }
 
 export interface UpsertTranslationResult {
@@ -213,6 +217,16 @@ export async function upsertTranslation(
       select: { id: true },
     });
     await tx.translationEntry.update({ where: { id: entry.id }, data: { currentVersionId: version.id } });
+    await recordTranslationMemory(tx, {
+      organizationId: params.organizationId,
+      projectId: params.projectId,
+      keyId: params.keyId,
+      localeCode: params.localeCode,
+      value: params.value,
+      status: params.status,
+      sourceText: params.sourceText ?? null,
+      sourceLocale: params.sourceLocale ?? null,
+    });
     return { entryId: entry.id, translationVersionId: version.id, version: 1, changed: true, previousValue: '' };
   }
 
@@ -264,6 +278,16 @@ export async function upsertTranslation(
       appliedToRepoAt: params.repositoryApplied ? new Date() : null,
       appliedToRepoCommit: params.repositoryApplied ? null : null,
     },
+  });
+  await recordTranslationMemory(tx, {
+    organizationId: params.organizationId,
+    projectId: params.projectId,
+    keyId: params.keyId,
+    localeCode: params.localeCode,
+    value: params.value,
+    status: params.status,
+    sourceText: params.sourceText ?? null,
+    sourceLocale: params.sourceLocale ?? null,
   });
   return {
     entryId: existing.id,

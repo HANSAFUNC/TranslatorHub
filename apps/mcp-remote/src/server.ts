@@ -14,6 +14,7 @@ import {
   resolveScreenMarkers,
   recordAudit,
   resolveMockupInput,
+  searchTranslationMemory,
   resolveGlossary,
   setAgentReportStatus,
   termTarget,
@@ -1080,17 +1081,16 @@ export async function buildRemoteMcpServer(actor: ActorContext, prisma: PrismaCl
 
   define(
     'search_translation_memory',
-    '检索翻译记忆：历史上出现过的相似译文，用于保持用词一致',
+    '检索翻译记忆：已审核的「原文 → 译文」历史，按原文或译文包含关键词匹配，按采用次数排序；用于保持用词一致、复用已有译法',
     async (input: { project_id: string; query: string; locale?: string; limit?: number }) => {
       assertRole(actor, input.project_id, Role.READONLY);
       return tenant.withOrganization(actor.organizationId, (tx) =>
-        tx.translationMemoryEntry.findMany({
-          where: {
-            organizationId: actor.organizationId,
-            ...(input.locale ? { targetLocale: input.locale } : {}),
-            sourceText: { contains: input.query, mode: 'insensitive' },
-          },
-          take: Math.min(input.limit ?? 10, 50),
+        searchTranslationMemory(tx, {
+          organizationId: actor.organizationId,
+          projectId: input.project_id,
+          query: input.query,
+          targetLocale: input.locale,
+          limit: input.limit,
         }),
       );
     },

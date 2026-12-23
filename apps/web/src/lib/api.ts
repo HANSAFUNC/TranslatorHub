@@ -172,6 +172,20 @@ export interface TranslationListItem {
   screens?: { id: string; name: string; platform: string }[];
 }
 
+/** One approved source→target pair in the organisation's translation memory. */
+export interface TranslationMemoryEntry {
+  id: string;
+  projectId: string | null;
+  sourceLocale: string;
+  targetLocale: string;
+  sourceHash: string;
+  sourceText: string;
+  targetText: string;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TranslationDetail extends TranslationListItem {
   sourceVersions: { id: string; version: number; value: string; contentHash: string; createdAt: string }[];
   versions: {
