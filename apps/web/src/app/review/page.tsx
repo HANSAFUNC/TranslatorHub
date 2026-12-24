@@ -27,6 +27,14 @@ interface AiReviewIssue {
   severity: string;
 }
 
+/** What the panel shows for one issue: the model's Chinese message, or a Chinese sentence for known codes. */
+function localizedReviewMessage(issue: AiReviewIssue): string {
+  const message = issue.message?.trim();
+  if (message) return message;
+  if (issue.code === 'AI_UNPARSEABLE') return '模型返回的内容无法解析为审核结果';
+  return `发现问题（${issue.code}）`;
+}
+
 interface AiReviewResult {
   entryId: string;
   key: string;
@@ -188,10 +196,9 @@ export default function ReviewPage() {
                                         : 'info'
                                   }
                                 >
-                                  {issue.severity}
+                                  {issue.severity === 'ERROR' ? '错误' : issue.severity === 'WARNING' ? '警告' : '提示'}
                                 </Badge>
-                                <span className="font-mono">{issue.code}</span>
-                                <span>{issue.message}</span>
+                                <span>{localizedReviewMessage(issue)}</span>
                               </li>
                             ))}
                           </ul>

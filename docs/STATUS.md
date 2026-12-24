@@ -4125,6 +4125,20 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 审核建议（0）」，勾选后启用「（1）」，点击后
 真实调用模型返回面板显示 `course.title · en-US · 模型 pi`「模型未发现问题」，条目状态仍为 `PENDING_REVIEW`，0 pageerror。
 
+
+### 1.123 AI 审核建议展示中文
+
+用户要求：「这个审核建议要展示中文」。
+- 模型侧：`PiProvider.review` 的系统提示词改为要求 `message` 全部用简体中文、简洁可操作（必要时引用有问题的措辞），
+  `code` 保持短大写标识、`severity` 仍是 ERROR/WARNING/INFO；解析失败兜底文案改为中文「模型返回的内容无法解析为审核结果：…」。
+- 页面侧：`/review` 的 AI 审核建议面板不再显示英文 rule code，严重级别 Badge 显示 错误 / 警告 / 提示，正文展示模型返回的
+  中文 `message`（空消息时用中文兜底：`AI_UNPARSEABLE` →「模型返回的内容无法解析为审核结果」，其他 →「发现问题（code）」）。
+
+**验证**：单元 **784**（+1：review 提示词要求 Simplified Chinese 且中文 issues 被解析）；typecheck、lint、build 通过；
+部署镜像 API `97aaa53586de`、Web `6ccb84de62e7`；真实 `POST /ai/review` 返回示例：
+`{"code":"SOURCE_IS_KEY","message":"源文显示为键名“course.title”而非实际文案，无法确认译文是否与源文语义一致…","severity":"WARNING"}`；
+无头 Chrome 面板显示「警告 / 提示」+ 中文建议，条目仍为 PENDING_REVIEW，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

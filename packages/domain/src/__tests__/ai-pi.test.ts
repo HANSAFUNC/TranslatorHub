@@ -235,6 +235,19 @@ describe('the pi provider', () => {
     }
   });
 
+  it('asks the review model for Simplified Chinese messages and returns them parsed', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () =>
+        fakeSdk(captured, ['{"issues":[{"code":"NEGATION_LOST","message":"译文遗漏了原文中的否定","severity":"ERROR"}]}']),
+    });
+    const result = await provider.review({ source: 'Do not delete', target: '删除', targetLocale: 'zh-CN' });
+    expect(captured.prompts![0]).toContain('Simplified Chinese');
+    expect(result.issues).toEqual([{ code: 'NEGATION_LOST', message: '译文遗漏了原文中的否定', severity: 'ERROR' }]);
+  });
+
   it('names itself and the install command when the SDK is not there', async () => {
     const provider = new PiProvider({
       load: async () => {

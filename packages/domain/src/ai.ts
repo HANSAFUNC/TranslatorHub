@@ -505,7 +505,10 @@ export class PiProvider implements AiProvider {
 
   async review(input: { source: string; target: string; targetLocale: string }) {
     const raw = await this.complete(
-      'You review software translations. Reply with JSON: {"issues":[{"code":"...","message":"...","severity":"ERROR|WARNING|INFO"}]}.',
+      'You review software translations. Reply with JSON only: ' +
+        '{"issues":[{"code":"...","message":"...","severity":"ERROR|WARNING|INFO"}]}. ' +
+        'Write every message in Simplified Chinese (简体中文), concise and actionable — quote the offending wording when useful. ' +
+        'code is a short uppercase identifier; severity is ERROR (must fix), WARNING or INFO.',
       `Source: ${input.source}\nTarget (${input.targetLocale}): ${input.target}`,
     );
     try {
@@ -517,7 +520,10 @@ export class PiProvider implements AiProvider {
       return { issues: parsed.issues ?? [], provider: this.id };
     } catch {
       // A model that answered in prose is not a review. Said plainly rather than thrown as a parse error.
-      return { issues: [{ code: 'AI_UNPARSEABLE', message: raw.slice(0, 500), severity: 'INFO' as const }], provider: this.id };
+      return {
+        issues: [{ code: 'AI_UNPARSEABLE', message: `模型返回的内容无法解析为审核结果：${raw.slice(0, 500)}`, severity: 'INFO' as const }],
+        provider: this.id,
+      };
     }
   }
 }
