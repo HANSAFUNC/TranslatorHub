@@ -4065,6 +4065,21 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 `{ categoryConditions: { button: "不超过 8 个字，动词开头" } }`，刷新回显，切换项目后条件清空；
 项目设置页源码已无 AI 配置卡片，编辑器「AI 配置」按钮跳到 `/ai-config` 且保持当前项目，0 pageerror。
 
+
+### 1.120 AI 翻译配置页展示提示词预览
+
+用户要求：「配置里面 要加一个把提示词展示出来」。
+- `/ai-config` 页条件卡片下方新增「提示词预览」卡片（`data-prompt-preview`），分 `system` / `user` 两块展示实际发送给模型的
+  文本；直接复用 `@localehub/contracts/translation-style` 的 `translationOptionsPrompt` 与 `ai-policy` 的
+  `categoryConditionLines`，和 provider 拼出的内容一致，不另写模板。
+- 预览用示例文案「确定」、当前项目的源语言与第一个目标语言、默认语气、3 条候选；表单里正在编辑（未保存）的条件实时
+  进入 `Requirements: For <id> (<中文名>) controls: …`。说明写明实际请求还会带本次语气、术语库与同源翻译记忆。
+- 无后端改动。
+
+**验证**：单元 780、typecheck、lint、web build 通过；部署 web 镜像 `b82e4e271b11`；无头 Chrome（390px）实测
+`/ai-config` 有 `[data-prompt-preview]` 两张 `<pre>`，输入 button 条件后 system 立即出现
+`Requirements: For button (按钮) controls: 不超过 8 个字，动词开头`，整页宽 390 无横向溢出，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

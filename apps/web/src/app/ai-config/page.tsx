@@ -17,7 +17,8 @@ import { useSelectedProject } from '@/components/project-context';
 import { useAsync } from '@/components/use-async';
 import { get, patch } from '@/lib/api';
 import { CONTROL_CATEGORIES } from '@localehub/contracts/mockup-control';
-import { AI_CONDITION_MAX } from '@localehub/contracts/ai-policy';
+import { AI_CONDITION_MAX, categoryConditionLines, type AiPolicy } from '@localehub/contracts/ai-policy';
+import { translationOptionsPrompt, resolveTranslationStyle } from '@localehub/contracts/translation-style';
 
 /** Placeholder examples for the AI condition fields: one hint per control kind. */
 const AI_CONDITION_HINTS: Record<string, string> = {
@@ -37,6 +38,7 @@ interface ProjectAiPolicy {
   id: string;
   name: string;
   sourceLocale: string;
+  locales?: { code: string; isSource?: boolean }[];
   aiPolicy?: { categoryConditions?: Record<string, string> } | null;
 }
 
@@ -65,6 +67,34 @@ export default function AiConfigPage() {
 
   const active = detail && detail.id === projectId ? detail : null;
   const current: Record<string, string> = conditions ?? active?.aiPolicy?.categoryConditions ?? {};
+
+  // A live preview of what the model is sent for a string on these controls. Reuse the same
+  // `translationOptionsPrompt` the provider calls, so the text here is exactly the system/user
+  // message a translation request produces — style, glossary and translation memory are filled
+  // per request and omitted in this example.
+  const preview = (() => {
+    if (!active) return null;
+    const sourceLocale = active.sourceLocale;
+    const targetLocale = active.locales?.find((locale) => locale.code !== sourceLocale)?.code ?? 'en-US';
+    const categoryConditions = Object.fromEntries(
+      Object.entries(current)
+        .map(([category, condition]) => [category, condition.replace(/\s+/g, ' ').trim()] as const)
+        .filter(([, condition]) => condition.length > 0),
+    ) as AiPolicy['categoryConditions'];
+    const conditions = categoryConditionLines(
+      { categoryConditions },
+      CONTROL_CATEGORIES.map((category) => category.id),
+    );
+    return translationOptionsPrompt({
+      text: '确定',
+      sourceLocale,
+      targetLocale,
+      count: 3,
+      style: resolveTranslationStyle('default')!,
+      glossary: '',
+      conditions,
+    });
+  })();
 
   async function saveAiConfig() {
     if (!projectId) return;
@@ -111,6 +141,7 @@ export default function AiConfigPage() {
       ) : !active ? (
         <Skeleton className="h-64" />
       ) : (
+        <>
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -158,6 +189,34 @@ export default function AiConfigPage() {
             </div>
           </CardContent>
         </Card>
+
+        {preview ? (
+          <Card data-prompt-preview>
+            <CardHeader>
+              <CardTitle className="text-base">提示词预览</CardTitle>
+              <CardDescription>
+                以当前表单里的条件、示例文案「确定」（{active?.sourceLocale} →{' '}
+                {active?.locales?.find((locale) => locale.code !== active.sourceLocale)?.code ?? 'en-US'}）、默认语气与 3 条候选生成。
+                实际请求还会带上本次选择的语气、项目术语库与同源翻译记忆。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1">
+                <span className="text-muted-foreground font-mono text-xs uppercase">system</span>
+                <pre className="bg-muted/50 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border p-3 font-mono text-xs">
+                  {preview.system}
+                </pre>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-muted-foreground font-mono text-xs uppercase">user</span>
+                <pre className="bg-muted/50 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border p-3 font-mono text-xs">
+                  {preview.user}
+                </pre>
+              </div>
+            </CardContent>
+          </Card>
+        ) : null}
+        </>
       )}
     </>
   );
