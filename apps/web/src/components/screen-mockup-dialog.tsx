@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ExternalLink, ImageIcon, Monitor, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ExternalLink, ImageIcon, ListTodo, Monitor, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
@@ -16,7 +17,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -136,6 +137,30 @@ interface AiTarget {
   namespace: string;
 }
 
+type MockupQueueStatus = 'pending' | 'translating' | 'error';
+
+/** One string the reader picked on a UI page, waiting to be translated together with the others. */
+interface MockupQueueItem {
+  id: string;
+  key: string;
+  namespace: string;
+  locale: string;
+  source: string | null;
+  value: string | null;
+  /** The copy as drawn on the UI page, when it differs from the project's source string. */
+  text: string | null;
+  status: MockupQueueStatus;
+  error: string | null;
+}
+
+/** The same key on two markers, in one locale, is one thing to translate. */
+function queueItemId(locale: string, namespace: string, key: string): string {
+  return JSON.stringify([locale, namespace, key]);
+}
+
+/** Strings per model request: small enough to show progress, large enough not to call per row. */
+const QUEUE_BATCH_SIZE = 3;
+
 export function ScreenMockupDialog({
   projectId,
   open,
@@ -173,8 +198,29 @@ export function ScreenMockupDialog({
   const [deleteTarget, setDeleteTarget] = useState<MockupSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<unknown>(null);
+  // The translation queue picked from the marker rows: held while the reader browses screens, then
+  // translated together as drafts from the 「待翻译」 dialog.
+  const [queue, setQueue] = useState<MockupQueueItem[]>([]);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueStyle, setQueueStyle] = useState<string>('default');
+  const [queueRunning, setQueueRunning] = useState(false);
+  const [queueProgress, setQueueProgress] = useState<{ done: number; total: number } | null>(null);
+  const [queueSummary, setQueueSummary] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState<string | null>(null);
 
   const targetLocales = useMemo(() => locales.filter((entry) => entry.code !== sourceLocale), [locales, sourceLocale]);
+
+  // A queue belongs to the project whose strings were picked; the dialog stays mounted as the page's
+  // project changes, so reset rather than carry another project's keys over.
+  useEffect(() => {
+    setQueue([]);
+    setQueueOpen(false);
+    setQueueStyle('default');
+    setQueueRunning(false);
+    setQueueProgress(null);
+    setQueueSummary(null);
+    setQueueError(null);
+  }, [projectId]);
 
   // Reset on each open: the dialog is opened for a specific entry, and the state from the last visit
   // (a screen the reader has since left, a locale they were comparing) is noise, not a preference.
@@ -342,6 +388,126 @@ export function ScreenMockupDialog({
     },
     [projectId, reloadDetail],
   );
+
+  const queuedIds = useMemo(() => new Set(queue.map((item) => item.id)), [queue]);
+
+  const addToQueue = useCallback((marker: MockupMarker, targetLocale: string) => {
+    if (!targetLocale) return;
+    const id = queueItemId(targetLocale, marker.namespace, marker.key);
+    setQueueSummary(null);
+    setQueueError(null);
+    setQueue((current) =>
+      current.some((item) => item.id === id)
+        ? current
+        : [
+            ...current,
+            {
+              id,
+              key: marker.key,
+              namespace: marker.namespace,
+              locale: targetLocale,
+              source: marker.source,
+              value: marker.entry?.value ?? null,
+              text: marker.text,
+              status: 'pending',
+              error: null,
+            },
+          ],
+    );
+  }, []);
+
+  const removeFromQueue = useCallback((id: string) => {
+    setQueueSummary(null);
+    setQueue((current) => current.filter((item) => item.id !== id));
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    setQueueSummary(null);
+    setQueueError(null);
+    setQueue([]);
+  }, []);
+
+  /**
+   * Translate every queued string together, through the same AI endpoint the row's AI button uses.
+   *
+   * Requests are batched and grouped by locale and namespace: the endpoint takes one set of target
+   * locales and returns a key without its namespace, so one request only answers one pair of them.
+   * Successful strings leave the queue; failures stay with their message so they can be retried.
+   */
+  const translateQueue = useCallback(async () => {
+    if (queueRunning || !queue.length) return;
+    const items = queue;
+    const groups = new Map<string, MockupQueueItem[]>();
+    for (const item of items) {
+      const groupKey = JSON.stringify([item.locale, item.namespace]);
+      const group = groups.get(groupKey);
+      if (group) group.push(item);
+      else groups.set(groupKey, [item]);
+    }
+    setQueueRunning(true);
+    setQueueError(null);
+    setQueueSummary(null);
+    setQueueProgress({ done: 0, total: items.length });
+    setQueue((current) => current.map((item) => ({ ...item, status: 'pending', error: null })));
+    let translated = 0;
+    let failed = 0;
+    let processed = 0;
+    try {
+      for (const group of groups.values()) {
+        for (let index = 0; index < group.length; index += QUEUE_BATCH_SIZE) {
+          const chunk = group.slice(index, index + QUEUE_BATCH_SIZE);
+          const chunkIds = new Set(chunk.map((item) => item.id));
+          setQueue((current) =>
+            current.map((item) => (chunkIds.has(item.id) ? { ...item, status: 'translating', error: null } : item)),
+          );
+          const result = await post<{
+            results: { key: string; locale: string; value: string; written: boolean; error?: string }[];
+          }>(`/projects/${projectId}/ai/translate`, {
+            keys: chunk.map((item) => ({ key: item.key, namespace: item.namespace })),
+            targetLocales: [chunk[0]!.locale],
+            writeDrafts: true,
+            style: queueStyle,
+            options: MIN_TRANSLATION_OPTIONS,
+          });
+          const rows = result.results ?? [];
+          const succeeded = new Set<string>();
+          const failures = new Map<string, string>();
+          for (const item of chunk) {
+            const row = rows.find((candidate) => candidate.key === item.key && candidate.locale === item.locale);
+            if (row && !row.error && row.written) succeeded.add(item.id);
+            else failures.set(item.id, row?.error ?? 'AI 没有返回译文（这条 Key 可能还没有原文）');
+          }
+          translated += succeeded.size;
+          failed += failures.size;
+          processed += chunk.length;
+          setQueue((current) =>
+            current.flatMap((item) => {
+              if (succeeded.has(item.id)) return [];
+              const failure = failures.get(item.id);
+              return failure ? [{ ...item, status: 'error' as const, error: failure }] : [item];
+            }),
+          );
+          setQueueProgress({ done: processed, total: items.length });
+        }
+      }
+      setQueueSummary(
+        `统一翻译完成：${translated} 条草稿${failed ? `，${failed} 条失败（保留在队列里，可重试）` : ''}`,
+      );
+      if (translated) toast.success(`统一翻译完成：${translated} 条草稿${failed ? `，${failed} 条失败` : ''}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setQueueError(message);
+      setQueue((current) =>
+        current.map((item) =>
+          item.status === 'translating' ? { ...item, status: 'error' as const, error: message } : item,
+        ),
+      );
+    } finally {
+      setQueueRunning(false);
+      setQueueProgress(null);
+      if (translated) await reloadDetail();
+    }
+  }, [projectId, queue, queueRunning, queueStyle, reloadDetail]);
 
   /**
    * The replica's frame, and what the browser measured inside it.
@@ -573,7 +739,13 @@ export function ScreenMockupDialog({
 
   return (
     <>
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setQueueOpen(false);
+        onOpenChange(next);
+      }}
+    >
       {/* The width is stated twice on purpose: `DialogContent` ships `sm:max-w-lg`, so a plain
           `max-w-[94vw]` would lose to it above 640px and pin the dialog to 32rem — the opposite of
           the 90% this view exists for. */}
@@ -601,6 +773,23 @@ export function ScreenMockupDialog({
             </DialogDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              data-mockup-queue-open
+              data-mockup-queue-count={queue.length}
+              onClick={() => {
+                setQueueSummary(null);
+                setQueueError(null);
+                setQueueOpen(true);
+              }}
+            >
+              <ListTodo data-icon="inline-start" />
+              待翻译
+              <Badge variant={queue.length ? 'default' : 'muted'} className="ml-0.5 text-[10px]">
+                {queue.length}
+              </Badge>
+            </Button>
             {detail && canDeleteMockup(role) ? (
               <Button
                 variant="ghost"
@@ -920,6 +1109,9 @@ UI 页面：${marker.text}` : ''}`;
                         dimmed={isDimmed(marker)}
                         onHighlight={setHighlight}
                         onSelect={() => select(markerKey(marker))}
+                        queued={Boolean(locale && queuedIds.has(queueItemId(locale, marker.namespace, marker.key)))}
+                        queueBusy={queueRunning}
+                        onQueue={() => addToQueue(marker, locale ?? '')}
                         onSave={saveMarkerValue}
                         onAiDraft={draftWithAi}
                         onAdopt={adoptAiOption}
@@ -936,6 +1128,164 @@ UI 页面：${marker.text}` : ''}`;
             </div>
           </div>
         )}
+      </DialogContent>
+    </Dialog>
+
+    {/* The queue the rows feed: the strings are shown before any model call so the reader can check
+        them, remove one and choose a register. Successful strings leave as drafts are written and the
+        page reloads behind; failures stay with their message so they can be retried. */}
+    <Dialog
+      open={queueOpen}
+      onOpenChange={(next) => {
+        if (!next && queueRunning) return;
+        setQueueOpen(next);
+      }}
+    >
+      <DialogContent
+        data-mockup-queue-dialog
+        className="flex max-h-[86svh] w-[min(94vw,44rem)] max-w-[min(94vw,44rem)] flex-col gap-3 sm:max-w-[44rem]"
+      >
+        <DialogHeader className="shrink-0">
+          <DialogTitle>待翻译文案（{queue.length}）</DialogTitle>
+          <DialogDescription>
+            从 UI 页面加入的文案集中在这里，可统一下发给 AI 翻译为草稿；AI 只写草稿，不会改变审核状态。
+          </DialogDescription>
+        </DialogHeader>
+        {queue.length ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Label htmlFor="mockup-queue-style" className="text-xs">
+                翻译语气
+              </Label>
+              <Select value={queueStyle} onValueChange={setQueueStyle} disabled={queueRunning}>
+                <SelectTrigger id="mockup-queue-style" size="sm" className="w-[180px]" data-mockup-queue-style>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {TRANSLATION_STYLES.map((style) => (
+                      <SelectItem key={style.id} value={style.id}>
+                        {style.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            <span className="text-muted-foreground text-xs">每批最多 {QUEUE_BATCH_SIZE} 条，可中途查看进度</span>
+          </div>
+        ) : null}
+        {queueRunning && queueProgress ? (
+          <div
+            data-mockup-queue-progress
+            className="bg-muted/50 flex shrink-0 items-center gap-2 rounded-md border px-3 py-2 text-xs"
+          >
+            <Spinner />
+            统一翻译中… 已完成 {queueProgress.done}/{queueProgress.total}
+          </div>
+        ) : null}
+        {queueError ? (
+          <div
+            data-mockup-queue-error
+            className="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-md border px-3 py-2 text-xs"
+          >
+            统一翻译没有完成：{queueError}
+          </div>
+        ) : null}
+        {queueSummary ? (
+          <div data-mockup-queue-summary className="bg-muted/50 shrink-0 rounded-md border px-3 py-2 text-xs">
+            {queueSummary}
+          </div>
+        ) : null}
+        <div data-mockup-queue-list className="min-h-0 flex-1 overflow-y-auto rounded-md border">
+          {queue.length ? (
+            <ul className="divide-y">
+              {queue.map((item, index) => (
+                <li key={item.id} data-mockup-queue-item={item.id} className="flex items-start gap-2 px-3 py-2">
+                  <span className="bg-muted text-muted-foreground mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[10px] font-medium tabular-nums">
+                    {index + 1}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-mono text-xs">{item.key}</span>
+                      {item.namespace ? (
+                        <Badge variant="muted" className="text-[10px]">
+                          {item.namespace}
+                        </Badge>
+                      ) : null}
+                      <Badge variant="outline" className="text-[10px]">
+                        {localeDisplayName(item.locale)}
+                      </Badge>
+                      {item.status === 'translating' ? (
+                        <Badge variant="info" className="text-[10px]">
+                          翻译中…
+                        </Badge>
+                      ) : item.status === 'error' ? (
+                        <Badge variant="destructive" className="text-[10px]">
+                          失败
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="text-muted-foreground mt-1 truncate text-xs" title={item.source ?? undefined}>
+                      原文：{item.source || '原文缺失'}
+                    </div>
+                    <div className="mt-0.5 truncate text-sm" title={item.value ?? undefined}>
+                      当前译文：
+                      <span className={item.value ? '' : 'text-muted-foreground italic'}>{item.value || '未翻译'}</span>
+                    </div>
+                    {item.text && item.text !== item.source ? (
+                      <div className="text-muted-foreground mt-0.5 truncate text-xs" title={item.text}>
+                        UI 页面文字：{item.text}
+                      </div>
+                    ) : null}
+                    {item.error ? <div className="text-destructive mt-1 text-xs">{item.error}</div> : null}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-mockup-queue-remove={item.id}
+                    disabled={queueRunning}
+                    onClick={() => removeFromQueue(item.id)}
+                  >
+                    移出
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-muted-foreground p-6 text-center text-sm">
+              队列为空：在 UI 页面的条目上点「加入翻译队列」，文案信息会出现在这里。
+            </div>
+          )}
+        </div>
+        <DialogFooter className="shrink-0 sm:justify-between">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-mockup-queue-clear
+            disabled={queueRunning || !queue.length}
+            onClick={clearQueue}
+          >
+            清空队列
+          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={queueRunning} onClick={() => setQueueOpen(false)}>
+              关闭
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-mockup-queue-run
+              disabled={queueRunning || !queue.length}
+              onClick={() => void translateQueue()}
+            >
+              {queueRunning ? <Spinner /> : <Sparkles data-icon="inline-start" />}
+              {queueRunning ? '翻译中…' : `统一翻译（${queue.length}）`}
+            </Button>
+          </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
 
@@ -986,6 +1336,9 @@ function MarkerRow({
   dimmed,
   onHighlight,
   onSelect,
+  queued,
+  queueBusy,
+  onQueue,
   onSave,
   onAiDraft,
   onAdopt,
@@ -1004,6 +1357,12 @@ function MarkerRow({
   dimmed?: boolean;
   onHighlight: (highlight: { kind: 'frame' | 'component'; value: string }) => void;
   onSelect: () => void;
+  /** This string is already in the dialog's translation queue for the locale on screen. */
+  queued: boolean;
+  /** The queue is translating right now; adding or removing waits until it finishes. */
+  queueBusy: boolean;
+  /** Add this marker's string to the dialog's translation queue. */
+  onQueue: () => void;
   /** Write this entry's draft. The editor's own call, so the two cannot disagree. */
   onSave: (entryId: string, value: string) => Promise<void>;
   /**
@@ -1320,6 +1679,30 @@ function MarkerRow({
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : null}
+              <Button
+                type="button"
+                variant={queued ? 'secondary' : 'outline'}
+                size="sm"
+                data-marker-queue={markerKey(marker)}
+                data-queued={queued ? 'true' : undefined}
+                disabled={queued || queueBusy || missingKey || !locale}
+                title={
+                  queued
+                    ? '已加入待翻译队列，可在对话框顶部「待翻译」里移出或统一翻译'
+                    : missingKey
+                      ? '平台没有这个 Key，无法加入翻译队列'
+                      : !locale
+                        ? '先选择目标语言'
+                        : '加入待翻译队列，稍后在「待翻译」里统一翻译'
+                }
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onQueue();
+                }}
+              >
+                {queued ? <Check data-icon="inline-start" /> : <Plus data-icon="inline-start" />}
+                {queued ? '已加入' : '加入翻译队列'}
+              </Button>
               {aiError ? <span className="text-destructive text-xs">{aiError}</span> : null}
               {marker.entry ? (
                 <Button

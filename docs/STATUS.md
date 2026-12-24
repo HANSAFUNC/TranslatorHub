@@ -4154,6 +4154,26 @@ PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 
 高研院Andriod 项目的翻译编辑器打开「UI 页面」对话框，均无「在编辑器中打开」按钮，行内「编辑」仍在，
 0 pageerror。
 
+### 1.125 UI 页面支持加入翻译队列与「待翻译」统一翻译弹窗
+
+用户要求：「在UI页面上 每一条都要加一个加入翻译队列按钮 可以加到一个列表里面统一翻译 加入过的按钮变成已加入 上方UI页面 顶部加一个待翻译 按钮 点进去弹出待翻译的文案信息」。
+- 每条标记行新增「加入翻译队列」按钮（`data-marker-queue`）。加入后该行按钮变为「已加入」（禁用、带勾选与
+  `data-queued="true"`），并按「目标语言 + namespace + key」去重，同一个 Key 出现在多处标记时共用一个队列项；
+  平台没有该 Key 的行仍显示按钮但禁用并说明原因，切换项目会清空队列。
+- UI 页面对话框顶部新增「待翻译」按钮（`data-mockup-queue-open`，带队列数量徽标，`data-mockup-queue-count`）。
+  点击弹出「待翻译文案（n）」列表（`data-mockup-queue-dialog`），逐条展示 Key、namespace、目标语言、原文、
+  当前译文、与平台源文不同的 UI 页面文字、翻译中/失败状态及失败原因；支持逐条「移出」与「清空队列」。
+- 弹窗内可选翻译语气（与行内 AI 按钮同一套 `TRANSLATION_STYLES`，默认「默认」），点「统一翻译（n）」
+  （`data-mockup-queue-run`）后按「语言 + namespace」分组、每批 3 条调用 `POST /projects/:id/ai/translate`
+  （`writeDrafts: true`，写入草稿，不改变审核状态），显示「已完成 x/y」进度；成功的条目移出队列并刷新 UI 页面，
+  失败的保留在队列并显示错误可重试；弹窗关闭/取消与队列修改在翻译进行中禁用。未改后端契约与接口。
+
+**验证**：单元 784、typecheck、lint、web build 通过；本地部署 Web 镜像 `366399cc1b87`（marker `统一翻译中… 已完成`）。
+无头 Chrome 在 Screen coverage 项目实测：两条标记均有「加入翻译队列」；加入两条后按钮均变「已加入」、顶部计数为 2；
+打开待翻译弹窗显示 `course.progress`（原文、未翻译、UI 页面文字「底部」）与 `course.title`（原文、当前译文
+`Course Title`、UI 页面文字「我的课程」）；移出一条后点「统一翻译（1）」，真实调用模型生成草稿，弹窗显示
+「统一翻译完成：1 条草稿」、队列清空；关闭弹窗后列表已刷新，`course.progress` 行显示 `Course progress` 且按钮恢复「加入翻译队列」，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
