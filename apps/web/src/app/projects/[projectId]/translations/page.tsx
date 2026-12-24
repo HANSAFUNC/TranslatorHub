@@ -501,7 +501,7 @@ export default function TranslationsPage() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => router.push(`/projects/${projectId}#ai-config`)}
+                  onClick={() => router.push('/ai-config')}
                   title={AI_CONFIG_TITLE}
                 >
                   <Settings2 data-icon="inline-start" />

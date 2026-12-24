@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { BookMarked, Boxes, Building2, Check, GitBranch, KeyRound, Languages, LayoutDashboard, ListChecks, LogOut, Menu, MessagesSquare, Moon, Plug, ScrollText, ShieldCheck, Sun, TriangleAlert, UsersRound, Webhook } from 'lucide-react';
+import { BookMarked, Boxes, Building2, Check, GitBranch, KeyRound, Languages, LayoutDashboard, ListChecks, LogOut, Menu, MessagesSquare, Moon, Plug, ScrollText, ShieldCheck, Sparkles, Sun, TriangleAlert, UsersRound, Webhook } from 'lucide-react';
 
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -47,6 +47,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: '翻译管理',
     items: [
       { href: '/translations', label: '所有翻译', icon: Languages },
+      { href: '/ai-config', label: 'AI 翻译配置', icon: Sparkles },
       { href: '/glossary', label: '术语库', icon: BookMarked },
       { href: '/review', label: '待审核', icon: ListChecks },
     ],

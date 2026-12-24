@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { Copy, GitBranch, Languages, MonitorSmartphone, Plug, Settings2, Sparkles, Trash2, Users } from 'lucide-react';
+import { Copy, GitBranch, Languages, MonitorSmartphone, Plug, Settings2, Trash2, Users } from 'lucide-react';
 
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
@@ -28,23 +28,7 @@ import { del, get, patch, post } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { canDeleteProject } from '@/lib/project-access';
 import { localeDisplayName } from '@localehub/contracts/locale';
-import { CONTROL_CATEGORIES } from '@localehub/contracts/mockup-control';
-import { AI_CONDITION_MAX } from '@localehub/contracts/ai-policy';
 import { toast } from 'sonner';
-
-/** Placeholder examples for the AI condition fields: one hint per control kind. */
-const AI_CONDITION_HINTS: Record<string, string> = {
-  button: '例如：不超过 8 个字，动词开头',
-  title: '例如：名词短语，不加句号',
-  input: '例如：占位提示语气，不加句号',
-  label: '例如：简短名词，首字母大写',
-  hint: '例如：完整句子，语气友好',
-  nav: '例如：不超过 4 个字',
-  tabs: '例如：并列名词，长度一致',
-  listItem: '例如：动宾短语，不超过 12 个字',
-  badge: '例如：单个词或缩写',
-  other: '例如：按原文语气',
-};
 
 interface ProjectDetail {
   id: string;
@@ -100,9 +84,6 @@ export default function ProjectPage() {
   const [settingsError, setSettingsError] = useState<unknown>(null);
   const [pendingLocale, setPendingLocale] = useState('');
   const [settings, setSettings] = useState<SettingsForm | null>(null);
-  // null means "unchanged since load": the saved conditions are what the form shows until edited.
-  const [aiConditions, setAiConditions] = useState<Record<string, string> | null>(null);
-  const [aiError, setAiError] = useState<unknown>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deleteError, setDeleteError] = useState<unknown>(null);
@@ -122,7 +103,6 @@ export default function ProjectPage() {
       }
     : null;
   const current: SettingsForm = settings ?? fromProject ?? { name: '', description: '', platforms: ['web'], sourceLocale: '' };
-  const aiCurrent: Record<string, string> = aiConditions ?? project?.aiPolicy?.categoryConditions ?? {};
 
   function resetSettings() {
     setSettings(null);
@@ -146,32 +126,6 @@ export default function ProjectPage() {
       await Promise.all([reload(), reloadDashboard(), reloadSelectedProjects()]);
     } catch (err) {
       setSettingsError(err);
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  /**
-   * Save the per-category AI conditions. Empty fields are dropped rather than stored as '', so the
-   * config holds only what the reader actually set; clearing every field sends null and removes it.
-   */
-  async function saveAiConfig() {
-    setBusy('ai');
-    setAiError(null);
-    try {
-      const categoryConditions = Object.fromEntries(
-        Object.entries(aiCurrent)
-          .map(([category, condition]) => [category, condition.trim()] as const)
-          .filter(([, condition]) => condition.length > 0),
-      );
-      await patch(`/projects/${projectId}`, {
-        aiPolicy: Object.keys(categoryConditions).length ? { categoryConditions } : null,
-      });
-      toast.success('AI 翻译配置已保存');
-      setAiConditions(null);
-      await reload();
-    } catch (err) {
-      setAiError(err);
     } finally {
       setBusy(null);
     }
@@ -432,58 +386,6 @@ export default function ProjectPage() {
                 </Field>
               </FieldGroup>
             </FieldSet>
-          </CardContent>
-        </Card>
-
-        <Card id="ai-config" className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Sparkles className="size-4" />
-              AI 翻译配置
-            </CardTitle>
-            <CardDescription>
-              按控件分类设置固定的 AI 翻译条件：AI 翻译这类控件上的文案时自动带上（一键翻译、编辑器、MCP translate_entries 都生效）。
-              留空表示这一类不附加条件。
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ErrorAlert error={aiError} onDismiss={() => setAiError(null)} />
-            <FieldSet>
-              <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                {CONTROL_CATEGORIES.map((category) => (
-                  <Field key={category.id}>
-                    <FieldLabel htmlFor={`ai-condition-${category.id}`}>
-                      {category.label}{' '}
-                      <span className="text-muted-foreground font-mono text-xs">{category.id}</span>
-                    </FieldLabel>
-                    <Input
-                      id={`ai-condition-${category.id}`}
-                      maxLength={AI_CONDITION_MAX}
-                      placeholder={AI_CONDITION_HINTS[category.id] ?? '固定条件，可留空'}
-                      value={aiCurrent[category.id] ?? ''}
-                      onChange={(event) => setAiConditions({ ...aiCurrent, [category.id]: event.target.value })}
-                    />
-                  </Field>
-                ))}
-              </FieldGroup>
-            </FieldSet>
-            <div className="mt-4 flex items-center gap-2">
-              <Button type="button" disabled={busy === 'ai' || aiConditions === null} onClick={saveAiConfig}>
-                {busy === 'ai' ? <Spinner data-icon="inline-start" /> : null}
-                保存 AI 配置
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy === 'ai' || aiConditions === null}
-                onClick={() => {
-                  setAiConditions(null);
-                  setAiError(null);
-                }}
-              >
-                还原
-              </Button>
-            </div>
           </CardContent>
         </Card>
 

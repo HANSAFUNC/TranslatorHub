@@ -4047,6 +4047,24 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 `scrollLeft=200` 生效，工具栏 `w=sw=308`，`document.scrollWidth=390` 无整页横向溢出；1440px 打开详情后列表
 `cw=521 / sw=652`（可横滑）、详情区无横向溢出；全程 0 pageerror；部署 web 镜像 `d9abbba51719`。
 
+
+### 1.119 AI 翻译配置独立成页，挂到「翻译管理 → 所有翻译」下方
+
+用户要求：「把 AI 翻译配置放到 翻译管理 所有翻译下方 变成一个单独页」。
+- 新增 `apps/web/src/app/ai-config/page.tsx`（路由 `/ai-config`）：沿用全局当前项目（左上切换器），拉
+  `GET /projects/:id` 的 `aiPolicy.categoryConditions` 渲染 10 类控件条件；保存走 `PATCH /projects/:id` 的
+  `aiPolicy`（空值清空传 null），页头显示当前项目名；切换项目时表单清空重载，不把上一个项目的草稿带过去；
+  无项目时显示空状态。原项目设置页里的「AI 翻译配置」卡片及相关状态/保存函数、常量、导入全部删除。
+- 导航 `apps/web/src/components/app-shell.tsx`「翻译管理」组新增 `{ href: '/ai-config', label: 'AI 翻译配置' }`，
+  紧跟在「所有翻译」之后、术语库之前。
+- 编辑器工具条的「AI 配置」按钮改为跳 `/ai-config`（原来跳 `/projects/:id#ai-config`）。
+- 无后端改动，`docs/openapi.json` 不变。
+
+**验证**：单元 780、typecheck、lint、web build 通过；部署 web 镜像 `e3ec3a9dbe93`；无头 Chrome 实测导航顺序为
+所有翻译 → AI 翻译配置 → 术语库，`/ai-config` 显示 10 个条件输入框，保存后 `GET /projects/:id` 返回
+`{ categoryConditions: { button: "不超过 8 个字，动词开头" } }`，刷新回显，切换项目后条件清空；
+项目设置页源码已无 AI 配置卡片，编辑器「AI 配置」按钮跳到 `/ai-config` 且保持当前项目，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
