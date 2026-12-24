@@ -21,6 +21,7 @@ import { timeAgo, formatDateTime, useAsync } from '@/components/use-async';
 import { del, get, post, type ProjectSummary } from '@/lib/api';
 import { canDeleteProject } from '@/lib/project-access';
 import { LocalePicker } from '@/components/locale-picker';
+import { useSelectedProject } from '@/components/project-context';
 import { LocaleChips } from '@/components/locale-chips';
 import { PlatformPicker } from '@/components/platform-picker';
 
@@ -37,6 +38,8 @@ const EMPTY_FORM = {
 
 export default function ProjectsPage() {
   const { data, error, loading, reload } = useAsync(() => get<ProjectSummary[]>('/projects'), []);
+  // The shell's project switcher has its own copy of this list; keep it in step with creates/deletes.
+  const { reload: reloadSelectedProjects } = useSelectedProject();
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [formError, setFormError] = useState<unknown>(null);
@@ -64,7 +67,7 @@ export default function ProjectsPage() {
       toast.success(`项目「${form.name}」已创建`);
       setForm(EMPTY_FORM);
       setShowForm(false);
-      await reload();
+      await Promise.all([reload(), reloadSelectedProjects()]);
     } catch (err) {
       setFormError(err);
     } finally {
@@ -87,7 +90,7 @@ export default function ProjectsPage() {
       await del(`/projects/${target.id}?confirmName=${encodeURIComponent(deleteConfirm)}`);
       toast.success(`项目「${target.name}」已删除`);
       setTarget(null);
-      await reload();
+      await Promise.all([reload(), reloadSelectedProjects()]);
     } catch (err) {
       setDeleteError(err);
     } finally {

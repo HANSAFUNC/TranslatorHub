@@ -19,16 +19,14 @@ import { ErrorAlert } from '@/components/error-alert';
 import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
-import { get, post, type ProjectSummary, type TranslationListItem } from '@/lib/api';
+import { get, post, type TranslationListItem } from '@/lib/api';
+import { useSelectedProject } from '@/components/project-context';
 
 export default function ReviewPage() {
-  const { data: projects } = useAsync(() => get<ProjectSummary[]>('/projects'), []);
-  const [projectId, setProjectId] = useState('');
+  const { projects, projectId: effective, selectProject, error: projectsError } = useSelectedProject();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState<'APPROVE' | 'REJECT' | null>(null);
   const [error, setError] = useState<unknown>(null);
-
-  const effective = projectId || projects?.[0]?.id || '';
   const {
     data: queue,
     error: loadError,
@@ -83,12 +81,12 @@ export default function ReviewPage() {
         }
       />
 
-      <ErrorAlert error={loadError} />
+      <ErrorAlert error={loadError ?? projectsError} />
       <ErrorAlert error={error} onDismiss={() => setError(null)} />
 
       <Field className="mb-4 flex max-w-xs flex-col gap-2">
         <FieldLabel>项目</FieldLabel>
-        <Select value={effective} onValueChange={setProjectId}>
+        <Select value={effective || undefined} onValueChange={selectProject}>
           <SelectTrigger className="w-full">
             <SelectValue placeholder="选择项目" />
           </SelectTrigger>

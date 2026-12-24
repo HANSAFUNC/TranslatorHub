@@ -19,6 +19,8 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { ProjectProvider } from '@/components/project-context';
+import { ProjectSwitcher } from '@/components/project-switcher';
 import { useTheme } from '@/components/theme-provider';
 import { get, post, type Me } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -257,7 +259,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (!ready || !authenticated) return null;
 
   return (
-    <div className="bg-background min-h-svh lg:grid lg:grid-cols-[16rem_1fr]">
+    <ProjectProvider>
+      <div className="bg-background min-h-svh lg:grid lg:grid-cols-[16rem_1fr]">
       {/* Desktop sidebar */}
       <aside className="bg-sidebar hidden border-r lg:sticky lg:top-0 lg:flex lg:h-svh lg:flex-col">
         <div className="flex h-14 items-center gap-2 px-4">
@@ -267,6 +270,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className="font-semibold tracking-tight">
             Locale<span className="text-muted-foreground">Hub</span>
           </span>
+        </div>
+        <div className="px-3 pb-3">
+          <ProjectSwitcher />
         </div>
         <Separator />
         <div className="flex-1 overflow-y-auto p-3">
@@ -290,6 +296,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
                 LocaleHub
               </SheetTitle>
+              <div className="px-3 pb-2">
+                <ProjectSwitcher onNavigate={() => setMobileOpen(false)} />
+              </div>
               <Separator />
               <div className="overflow-y-auto p-3">
                 <NavLinks onNavigate={() => setMobileOpen(false)} />
@@ -304,6 +313,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <main className="min-w-0 flex-1 p-4 sm:p-6">{children}</main>
       </div>
-    </div>
+      </div>
+    </ProjectProvider>
   );
 }

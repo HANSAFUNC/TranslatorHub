@@ -3981,6 +3981,35 @@ Anthropic 协议均返回 3 条候选；ai-translate 集成 14 条通过；lint 
 AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过；部署镜像 `b1d874f8a4a1`（api / worker / mcp-remote）
 与 `d217e9edae8d`（web）；无头 Chrome 实测编辑器显示 TM 建议、排序精确原文在前、采用填入草稿并更新次数，无报错。
 
+
+### 1.116 左上角项目切换器：全站项目上下文统一
+
+用户要求：「左上角增加项目切换选择，切换后相关页面内容都是显示这个项目的」。
+
+**实现**
+- 新增 `apps/web/src/components/project-context.tsx` 的 `ProjectProvider` / `useSelectedProject`：一次拿到
+  `/projects` 列表，选中项目存在 `localStorage`（`localehub.selectedProjectId`，读写都包 try/catch）；
+  地址栏里的 `/projects/:projectId/...` 本身就是选择，进入哪个项目右侧切换器就显示哪个；换组织/项目被删时
+  失效 id 自动回退到记住的可用项目或第一个，而不是每个页面打 404。
+- 新增 `apps/web/src/components/project-switcher.tsx`：左上角（桌面侧栏 logo 下方 + 移动端抽屉顶部）放「当前项目」
+  原生 `<select>`（几千个项目也能瞬时打开、支持键盘输入定位，走页面配色方案），切换后调 `selectProject`：记下选择，
+  若当前就在 `/projects/:id/...` 则跳到新项目的同一子页面（`/translations`、`/sync`、项目首页都保留）。
+- 相关页面统一读共享选择：
+  - 待审核 `/review`、QA 问题 `/qa`、术语库 `/glossary`、冲突处理 `/sync/conflicts` 去掉各自的 `/projects` 拉取与
+    「默认第一个项目」逻辑，页面内原有的项目下拉保留但改为同一个 `selectProject`，与左上角联动；`glossary` 的
+    `?project=<id>` 深链读到后也通过共享选择生效并回写。
+  - 所有翻译 `/translations`、仓库同步 `/sync` 改为进入所选项目的 `/projects/:id/translations` 与
+    `/projects/:id/sync`（原来那张「所有项目」列表仍在项目管理 → 所有项目）；同步历史 `/sync/sessions` 改为读所选
+    项目的 `GET /projects/:id/sync/sessions` 并显示当前项目名。
+  - 所有项目 `/projects` 建/删项目、项目设置改名/删项目后同时刷新切换器的项目列表；组织切换本来整页重载。
+- 没有改任何后端接口；`docs/openapi.json` 不变。
+
+**验证**：单元 **780**、typecheck 17、lint 0、web build 通过；部署 web 镜像 `2f70e5f32087`；无头 Chrome 实测：
+左侧出现项目切换 `<select>`，在 `/review` 选中 高研院Andriod 后 `/qa`、`/glossary?project=…`、`/sync/conflicts`
+均保持/显示该项目，`/translations` 跳到 `/projects/<Andriod>/translations`，在编辑器左上切到 高研院Web 后地址变成
+`/projects/<Web>/translations`，`/sync` 跳到 `/projects/<Web>/sync`，`/sync/sessions` 显示 高研院Web 的会话且全程
+0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

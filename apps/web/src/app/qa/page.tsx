@@ -16,7 +16,8 @@ import { PageHeader } from '@/components/page-header';
 import { StatCard } from '@/components/stat-card';
 import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
-import { get, post, type ProjectSummary } from '@/lib/api';
+import { get, post } from '@/lib/api';
+import { useSelectedProject } from '@/components/project-context';
 
 interface QaIssue {
   id: string;
@@ -51,13 +52,10 @@ interface QaRunResult {
 }
 
 export default function QaPage() {
-  const { data: projects } = useAsync(() => get<ProjectSummary[]>('/projects'), []);
-  const [projectId, setProjectId] = useState('');
+  const { projects, projectId: effective, selectProject, error: projectsError } = useSelectedProject();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [runResult, setRunResult] = useState<QaRunResult | null>(null);
-
-  const effective = projectId || projects?.[0]?.id || '';
   const {
     data: issues,
     error: loadError,
@@ -93,7 +91,7 @@ export default function QaPage() {
         description="规则引擎在 API 与 Worker 中运行同一套实现，结果一致"
         actions={
           <>
-            <Select value={effective} onValueChange={setProjectId}>
+            <Select value={effective || undefined} onValueChange={selectProject}>
               <SelectTrigger className="w-52">
                 <SelectValue placeholder="选择项目" />
               </SelectTrigger>
@@ -115,7 +113,7 @@ export default function QaPage() {
         }
       />
 
-      <ErrorAlert error={loadError} />
+      <ErrorAlert error={loadError ?? projectsError} />
       <ErrorAlert error={error} onDismiss={() => setError(null)} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

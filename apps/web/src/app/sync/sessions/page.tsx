@@ -13,11 +13,12 @@ import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { formatDateTime, timeAgo, useAsync } from '@/components/use-async';
 import { get } from '@/lib/api';
+import { useSelectedProject } from '@/components/project-context';
 
 interface Session {
   id: string;
   projectId: string;
-  projectName: string;
+  projectName?: string;
   direction: string;
   status: string;
   baseRevision: number | null;
@@ -97,13 +98,20 @@ function SessionDetailPanel({ id }: { id: string }) {
 }
 
 export default function SessionsPage() {
-  const { data, error, loading } = useAsync(() => get<Session[]>('/sync/recent-sessions?limit=50'), []);
+  const { projectId, project, error: projectsError } = useSelectedProject();
+  const { data, error, loading } = useAsync(
+    () => (projectId ? get<Session[]>(`/projects/${projectId}/sync/sessions`) : Promise.resolve([])),
+    [projectId],
+  );
   const [openId, setOpenId] = useState<string | null>(null);
 
   return (
     <>
-      <PageHeader title="同步历史" description="每次 scan / preview / push / apply 都会留下一条会话记录" />
-      <ErrorAlert error={error} />
+      <PageHeader
+        title="同步历史"
+        description={`每次 scan / preview / push / apply 都会留下一条会话记录${project ? ` · 当前项目：${project.name}` : ''}`}
+      />
+      <ErrorAlert error={error ?? projectsError} />
 
       <Card>
         <CardHeader>
@@ -145,7 +153,7 @@ export default function SessionsPage() {
                             {openId === session.id ? <ChevronDown /> : <ChevronRight />}
                           </Button>
                         </TableCell>
-                        <TableCell className="text-sm">{session.projectName}</TableCell>
+                        <TableCell className="text-sm">{session.projectName ?? project?.name ?? '—'}</TableCell>
                         <TableCell className="text-muted-foreground text-xs">{session.direction}</TableCell>
                         <TableCell>
                           <StatusBadge status={session.status} />

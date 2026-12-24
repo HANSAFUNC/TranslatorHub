@@ -18,6 +18,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSet } from '@/com
 import { EmptyState } from '@/components/empty-state';
 import { ErrorAlert } from '@/components/error-alert';
 import { LocalePicker } from '@/components/locale-picker';
+import { useSelectedProject } from '@/components/project-context';
 import { PageHeader } from '@/components/page-header';
 import { PlatformPicker } from '@/components/platform-picker';
 import { StatCard } from '@/components/stat-card';
@@ -88,6 +89,7 @@ export default function ProjectPage() {
   const params = useParams<{ projectId: string }>();
   const projectId = params.projectId;
   const { data: project, error, loading, reload } = useAsync(() => get<ProjectDetail>(`/projects/${projectId}`), [projectId]);
+  const { reload: reloadSelectedProjects } = useSelectedProject();
   const { data: dashboard, reload: reloadDashboard } = useAsync(
     () => get<ProjectDashboard>(`/projects/${projectId}/dashboard`),
     [projectId],
@@ -141,7 +143,7 @@ export default function ProjectPage() {
       });
       toast.success('项目设置已保存');
       setSettings(null);
-      await Promise.all([reload(), reloadDashboard()]);
+      await Promise.all([reload(), reloadDashboard(), reloadSelectedProjects()]);
     } catch (err) {
       setSettingsError(err);
     } finally {
@@ -188,6 +190,7 @@ export default function ProjectPage() {
     try {
       await del(`/projects/${projectId}?confirmName=${encodeURIComponent(deleteConfirm)}`);
       toast.success(`项目「${project?.name ?? ''}」已删除`);
+      await reloadSelectedProjects();
       router.push('/projects');
     } catch (err) {
       setDeleteError(err);

@@ -17,7 +17,8 @@ import { ErrorAlert } from '@/components/error-alert';
 import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { timeAgo, useAsync } from '@/components/use-async';
-import { get, post, type ConflictRecord, type ProjectSummary } from '@/lib/api';
+import { get, post, type ConflictRecord } from '@/lib/api';
+import { useSelectedProject } from '@/components/project-context';
 
 type Resolution = 'KEEP_LOCAL' | 'KEEP_REMOTE' | 'MANUAL_MERGE' | 'DEFER';
 
@@ -26,15 +27,13 @@ type Resolution = 'KEEP_LOCAL' | 'KEEP_REMOTE' | 'MANUAL_MERGE' | 'DEFER';
  * decision. Nothing merges automatically and every action is recorded with the actor.
  */
 export default function ConflictsPage() {
-  const { data: projects } = useAsync(() => get<ProjectSummary[]>('/projects'), []);
-  const [projectId, setProjectId] = useState('');
+  const { projects, projectId: effectiveProject, selectProject, error: projectsError } = useSelectedProject();
   const [status, setStatus] = useState<'OPEN' | 'RESOLVED' | 'DEFERRED'>('OPEN');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [manualValues, setManualValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<Resolution | null>(null);
   const [error, setError] = useState<unknown>(null);
 
-  const effectiveProject = projectId || projects?.[0]?.id || '';
   const {
     data: conflicts,
     error: loadError,
@@ -103,13 +102,13 @@ export default function ConflictsPage() {
         }
       />
 
-      <ErrorAlert error={loadError} />
+      <ErrorAlert error={loadError ?? projectsError} />
       <ErrorAlert error={error} onDismiss={() => setError(null)} />
 
       <FieldGroup className="mb-4 grid gap-3 sm:grid-cols-2">
         <Field>
           <FieldLabel>项目</FieldLabel>
-          <Select value={effectiveProject} onValueChange={setProjectId}>
+          <Select value={effectiveProject || undefined} onValueChange={selectProject}>
             <SelectTrigger className="w-full">
               <SelectValue placeholder="选择项目" />
             </SelectTrigger>

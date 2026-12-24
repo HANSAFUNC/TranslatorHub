@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookMarked, Check, Plus, RotateCcw, Trash2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -15,7 +15,8 @@ import { EmptyState } from '@/components/empty-state';
 import { ErrorAlert } from '@/components/error-alert';
 import { PageHeader } from '@/components/page-header';
 import { useAsync } from '@/components/use-async';
-import { del, get, patch, post, type ProjectSummary } from '@/lib/api';
+import { del, get, patch, post } from '@/lib/api';
+import { useSelectedProject } from '@/components/project-context';
 import { localeDisplayName } from '@localehub/contracts/locale';
 
 type TermStatus = 'DRAFT' | 'APPROVED' | 'DEPRECATED';
@@ -67,8 +68,7 @@ interface Candidate {
  * the disagreement used to be invisible, which is how a termbase starts contradicting itself.
  */
 export default function GlossaryPage() {
-  const { data: projects, error: projectsError } = useAsync(() => get<ProjectSummary[]>('/projects'), []);
-  const [projectId, setProjectId] = useState<string | null>(null);
+  const { projects, projectId, selectProject, loading: projectsLoading, error: projectsError } = useSelectedProject();
   const [busy, setBusy] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [extracting, setExtracting] = useState(false);
@@ -79,11 +79,15 @@ export default function GlossaryPage() {
    * Read and written with the history API rather than `useSearchParams`, because this page has no server
    * component to suspend and the value never needs to reach the server.
    */
+  // A link may name the project (`?project=<id>`); once the list is here, honour it through the
+  // shared selection so the top-left switcher and every other page agree.
+  const urlProjectApplied = useRef(false);
   useEffect(() => {
-    if (projectId || !projects?.length) return;
+    if (urlProjectApplied.current || projectsLoading) return;
+    urlProjectApplied.current = true;
     const wanted = new URLSearchParams(window.location.search).get('project');
-    setProjectId(projects.some((project) => project.id === wanted) ? wanted! : projects[0]!.id);
-  }, [projects, projectId]);
+    if (wanted && wanted !== projectId && projects.some((project) => project.id === wanted)) selectProject(wanted);
+  }, [projects, projectsLoading, projectId, selectProject]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -143,7 +147,7 @@ export default function GlossaryPage() {
         description="每个项目一份属于它自己的词汇表：项目词条压过组织词条，已定稿的违反会让发布前校验不通过"
         actions={
           projects?.length ? (
-            <Select value={projectId ?? undefined} onValueChange={(value) => { setProjectId(value); setCandidates(null); }}>
+            <Select value={projectId || undefined} onValueChange={(value) => { selectProject(value); setCandidates(null); }}>
               {/* Named for the browser check: the page has a second select in the add form. */}
               <SelectTrigger size="sm" className="w-[220px]" data-project-picker>
                 <SelectValue placeholder="选择项目" />
