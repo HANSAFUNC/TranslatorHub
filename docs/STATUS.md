@@ -4174,6 +4174,21 @@ PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 
 `Course Title`、UI 页面文字「我的课程」）；移出一条后点「统一翻译（1）」，真实调用模型生成草稿，弹窗显示
 「统一翻译完成：1 条草稿」、队列清空；关闭弹窗后列表已刷新，`course.progress` 行显示 `Course progress` 且按钮恢复「加入翻译队列」，0 pageerror。
 
+### 1.126 待审核页「编辑」改为页内弹窗编辑，不再跳转翻译编辑器
+
+用户反馈：「待审核点击编辑的时候不应该跳页」。
+- 根因：`/review` 队列行里的「编辑」是 `<Link href="/projects/:projectId/translations">`，点击会离开审核页。
+- 改动：改为打开页内「编辑译文」弹窗（`data-review-edit-dialog`）：显示 Key、Locale、状态、原文与当前译文
+  （`data-review-edit-input`）；保存调用现有 `POST /projects/:projectId/translations/:entryId/draft`
+  （带 `expectedRevision` 防并发覆盖），写入 DRAFT 新版本并刷新审核队列与过期译文，保持 URL 仍在 `/review`；
+  支持取消、⌘/Ctrl+Enter 保存，保存/取消中防关闭，失败显示 `ErrorAlert`。未改后端契约与接口。
+
+**验证**：单元 784、typecheck、lint、web build 通过；本地部署 Web 镜像 `d08f1a044293`（完整保存流程）及
+`09e0784d8ec9`（修正提示文案）。无头 Chrome 在 Screen coverage 项目实测：点击 `course.title` 行「编辑」后 URL 仍为
+`/review`，弹窗显示原文「源文 course.title」与输入框「Course Title」，修改后可保存，toast「草稿已保存…」、弹窗关闭、
+列表刷新且状态变为 DRAFT；随后通过 API 把 `course.title` 恢复为原值并重新提交到 PENDING_REVIEW。终版镜像复核
+打开/取消弹窗 URL 保持 `/review`，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

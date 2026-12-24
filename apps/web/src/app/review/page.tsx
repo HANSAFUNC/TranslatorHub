@@ -1,18 +1,20 @@
 'use client';
 
-import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, Languages, Sparkles, Undo2 } from 'lucide-react';
+import { CheckCheck, Pencil, Sparkles, Undo2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorAlert } from '@/components/error-alert';
 import { PageHeader } from '@/components/page-header';
@@ -51,6 +53,11 @@ export default function ReviewPage() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiReview, setAiReview] = useState<AiReviewResult[] | null>(null);
   const [error, setError] = useState<unknown>(null);
+  /** The queue row open in the in-place editor; null when closed. Editing never leaves /review. */
+  const [editing, setEditing] = useState<TranslationListItem | null>(null);
+  const [draft, setDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<unknown>(null);
   const {
     data: queue,
     error: loadError,
@@ -72,6 +79,9 @@ export default function ReviewPage() {
     setSelected([]);
     setAiReview(null);
     setError(null);
+    setEditing(null);
+    setDraft('');
+    setEditError(null);
   }, [effective]);
 
   /**
@@ -97,6 +107,41 @@ export default function ReviewPage() {
       setError(err);
     } finally {
       setAiBusy(false);
+    }
+  }
+
+  function openEdit(entry: TranslationListItem) {
+    if (!entry.entryId) return;
+    setEditing(entry);
+    setDraft(entry.value ?? '');
+    setEditError(null);
+  }
+
+  function closeEdit() {
+    if (savingEdit) return;
+    setEditing(null);
+    setEditError(null);
+  }
+
+  /** Save the edit through the editor's own draft endpoint, staying on the review page. */
+  async function saveEdit() {
+    const entryId = editing?.entryId;
+    if (!entryId) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      await post(`/projects/${effective}/translations/${entryId}/draft`, {
+        value: draft,
+        expectedRevision: editing.revision,
+      });
+      toast.success('草稿已保存（新版本已创建，历史版本保留）');
+      setSelected((current) => current.filter((id) => id !== entryId));
+      setEditing(null);
+      await Promise.all([reload(), reloadStale()]);
+    } catch (err) {
+      setEditError(err);
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -263,11 +308,15 @@ export default function ReviewPage() {
                         </TableCell>
                         <TableCell className="text-muted-foreground text-right text-xs">{timeAgo(entry.updatedAt)}</TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" asChild>
-                            <Link href={`/projects/${effective}/translations`}>
-                              <Languages data-icon="inline-start" />
-                              编辑
-                            </Link>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            data-review-edit
+                            disabled={!entry.entryId}
+                            onClick={() => openEdit(entry)}
+                          >
+                            <Pencil data-icon="inline-start" />
+                            编辑
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -318,6 +367,76 @@ export default function ReviewPage() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      <Dialog
+        open={editing !== null}
+        onOpenChange={(next) => {
+          if (!next) closeEdit();
+        }}
+      >
+        <DialogContent data-review-edit-dialog className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>编辑译文</DialogTitle>
+            <DialogDescription className="flex flex-wrap items-center gap-1.5">
+              {editing ? (
+                <>
+                  <span className="font-mono text-xs">{editing.key}</span>·
+                  <span className="font-mono text-xs">{editing.locale}</span>
+                  <StatusBadge status={editing.status} />
+                </>
+              ) : null}
+            </DialogDescription>
+          </DialogHeader>
+          {editing ? (
+            <div className="flex flex-col gap-3" data-review-edit-body>
+              <ErrorAlert error={editError} onDismiss={() => setEditError(null)} />
+              <div className="flex flex-col gap-1">
+                <Label className="text-muted-foreground text-xs">原文</Label>
+                <div
+                  data-review-edit-source
+                  className="bg-muted/40 max-h-40 overflow-y-auto rounded-md border px-3 py-2 text-sm whitespace-pre-wrap"
+                >
+                  {editing.source || <span className="text-muted-foreground italic">（没有源文）</span>}
+                </div>
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="review-edit-value" className="text-xs">
+                  译文
+                </Label>
+                <Textarea
+                  id="review-edit-value"
+                  data-review-edit-input
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) void saveEdit();
+                  }}
+                  rows={6}
+                  autoFocus
+                  aria-label={`${editing.key} 的译文`}
+                />
+                <span className="text-muted-foreground text-xs">
+                  保存会写入一条 DRAFT 新版本并刷新列表（历史版本保留）；⌘/Ctrl + Enter 保存
+                </span>
+              </div>
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={savingEdit} onClick={closeEdit}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-review-edit-save
+              disabled={savingEdit || !editing || draft === (editing.value ?? '')}
+              onClick={() => void saveEdit()}
+            >
+              {savingEdit ? <Spinner data-icon="inline-start" /> : <Wand2 data-icon="inline-start" />}
+              保存草稿
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
