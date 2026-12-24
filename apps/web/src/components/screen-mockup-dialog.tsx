@@ -146,7 +146,6 @@ export function ScreenMockupDialog({
   focusEntryId,
   focusKey,
   focusNamespace,
-  onOpenInEditor,
   role,
 }: {
   projectId: string;
@@ -161,8 +160,6 @@ export function ScreenMockupDialog({
   focusKey: string | null;
   /** Namespace of the focused key: (namespace, key) is the identity, a bare key is not. */
   focusNamespace?: string | null;
-  /** "Open in the editor": closes the dialog and lands on that entry. */
-  onOpenInEditor: (entry: { entryId: string; value: string }) => void;
   /** The caller's role on this project, so a delete button is offered to the people the API allows it. */
   role?: string | null;
 }) {
@@ -923,7 +920,6 @@ UI 页面：${marker.text}` : ''}`;
                         dimmed={isDimmed(marker)}
                         onHighlight={setHighlight}
                         onSelect={() => select(markerKey(marker))}
-                        onOpenInEditor={onOpenInEditor}
                         onSave={saveMarkerValue}
                         onAiDraft={draftWithAi}
                         onAdopt={adoptAiOption}
@@ -990,7 +986,6 @@ function MarkerRow({
   dimmed,
   onHighlight,
   onSelect,
-  onOpenInEditor,
   onSave,
   onAiDraft,
   onAdopt,
@@ -1009,7 +1004,6 @@ function MarkerRow({
   dimmed?: boolean;
   onHighlight: (highlight: { kind: 'frame' | 'component'; value: string }) => void;
   onSelect: () => void;
-  onOpenInEditor: (entry: { entryId: string; value: string }) => void;
   /** Write this entry's draft. The editor's own call, so the two cannot disagree. */
   onSave: (entryId: string, value: string) => Promise<void>;
   /**
@@ -1349,19 +1343,6 @@ function MarkerRow({
                   导入该 Key 后即可编辑
                 </span>
               )}
-              {marker.entry ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onOpenInEditor({ entryId: marker.entry!.entryId, value: marker.entry!.value });
-                  }}
-                >
-                  在编辑器中打开
-                </Button>
-              ) : null}
               {marker.note ? <span className="text-muted-foreground truncate text-xs">{marker.note}</span> : null}
             </div>
           )}

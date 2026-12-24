@@ -4139,6 +4139,21 @@ PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 
 `{"code":"SOURCE_IS_KEY","message":"源文显示为键名“course.title”而非实际文案，无法确认译文是否与源文语义一致…","severity":"WARNING"}`；
 无头 Chrome 面板显示「警告 / 提示」+ 中文建议，条目仍为 PENDING_REVIEW，0 pageerror。
 
+
+### 1.124 UI 页面对话框移除「在编辑器中打开」跳转
+
+用户反馈：「UI 页面里面 不应该打开编辑器跳转 影响体验」。
+- 根因：翻译编辑器里的「UI 页面」对话框对已有词条的标记行额外提供「在编辑器中打开」按钮；点击会用该条的
+  `entryId/value` 回填编辑器、关闭对话框并跳到词条，打断正在浏览的 UI 页面上下文。
+- 改动：`screen-mockup-dialog.tsx` 删除该按钮及 `onOpenInEditor` 的 prop / 类型 / 解构 / `MarkerRow` 传递；
+  `translations/page.tsx` 删除 `onOpenInEditor` 回调与仅由其使用的 `openEntry`，并更新相关注释。
+  行内「编辑」按钮与「导入该 Key 后即可编辑」提示保持不变；不涉及契约、API 或文档接口。
+
+**验证**：单元 784、typecheck、lint、web build 通过；构建产物 `translations/page.js` 中已无「在编辑器中打开」；
+部署本地 Web 镜像 `7909a79d7b0f`（marker `导入该 Key 后即可编辑`）；无头 Chrome 分别在 Screen coverage 与
+高研院Andriod 项目的翻译编辑器打开「UI 页面」对话框，均无「在编辑器中打开」按钮，行内「编辑」仍在，
+0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

@@ -178,7 +178,7 @@ export default function TranslationsPage() {
   } = useAsync(() => get<EntryPage>(`/projects/${projectId}/translations?${query}`), [projectId, query]);
   // A key-listed row's selection identity is its key id (so a row without an entry can still be
   // selected), but the detail endpoint is keyed by the entry id. Resolve through the selected row's
-  // entryId; `openEntry` from the sketch dialog passes an entry id directly and has no row.
+  // entryId; a selection made by key carries no row.
   const detailEntryId = selectedItem ? selectedItem.entryId : selected;
   const { data: detail, reload: reloadDetail } = useAsync(
     () => (detailEntryId ? get<TranslationDetail>(`/projects/${projectId}/translations/${detailEntryId}`) : Promise.resolve(null)),
@@ -349,20 +349,6 @@ export default function TranslationsPage() {
     // No entry yet: the detail endpoint has nothing to fetch, so the pane is built from this row —
     // its source text is right there, and saving writes the first draft for it by key.
     setDraft('');
-    setActionError(null);
-  }
-
-  /**
-   * Select an entry by id, with the value the caller already has.
-   *
-   * The sketch dialog knows an entry's id and its text but is not part of the paged list, so it
-   * cannot hand over a `TranslationListItem`. Selecting by id is what the detail pane fetches on
-   * anyway, which is also why "open in the editor" works for an entry that is on another page.
-   */
-  function openEntry(entryId: string, value: string) {
-    setSelected(entryId);
-    setSelectedItem(null);
-    setDraft(value);
     setActionError(null);
   }
 
@@ -961,10 +947,6 @@ export default function TranslationsPage() {
         focusEntryId={mockupFocus ? mockupFocus.entryId : selected}
         focusKey={mockupFocus?.key ?? detail?.key ?? null}
         focusNamespace={mockupFocus?.namespace ?? detail?.namespace ?? null}
-        onOpenInEditor={(entry) => {
-          openEntry(entry.entryId, entry.value);
-          setMockupOpen(false);
-        }}
         // The same effective role the API checks before it deletes: a DEVELOPER on this project.
         role={project?.role}
       />
