@@ -6,10 +6,8 @@ import { CheckCheck, Languages, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
-import { Field, FieldLabel } from '@/components/ui/field';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Select, SelectGroup, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -23,7 +21,7 @@ import { get, post, type TranslationListItem } from '@/lib/api';
 import { useSelectedProject } from '@/components/project-context';
 
 export default function ReviewPage() {
-  const { projects, projectId: effective, selectProject, error: projectsError } = useSelectedProject();
+  const { projectId: effective, error: projectsError } = useSelectedProject();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState<'APPROVE' | 'REJECT' | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -83,24 +81,6 @@ export default function ReviewPage() {
 
       <ErrorAlert error={loadError ?? projectsError} />
       <ErrorAlert error={error} onDismiss={() => setError(null)} />
-
-      <Field className="mb-4 flex max-w-xs flex-col gap-2">
-        <FieldLabel>项目</FieldLabel>
-        <Select value={effective || undefined} onValueChange={selectProject}>
-          <SelectTrigger className="w-full">
-            <SelectValue placeholder="选择项目" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {projects?.map((project) => (
-                <SelectItem key={project.id} value={project.id}>
-                  {project.name}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-      </Field>
 
       <Tabs defaultValue="queue">
         <TabsList>

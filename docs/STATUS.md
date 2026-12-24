@@ -4010,6 +4010,20 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 `/projects/<Web>/translations`，`/sync` 跳到 `/projects/<Web>/sync`，`/sync/sessions` 显示 高研院Web 的会话且全程
 0 pageerror。
 
+
+### 1.117 术语库 / 待审核去掉页内项目下拉；「手工加一条」移到词条上方
+
+全局项目切换器（§1.116）之后，待审核与术语库页头/页内的项目 `<select>` 是重复入口，去掉：
+- `/review`：删掉「项目」Field + Radix Select 及其未用导入，页面直接用共享选择的 `projectId`。
+- `/glossary`：PageHeader 的 `actions` 项目下拉删掉（原来的 `data-project-picker` 标记随之移除；手工加表单里的语言
+  Select 保留）。`?project=` 深链仍通过共享选择生效并回写。
+- 术语库「手工加一条」卡片从页面底部移到「词条」卡片上方（统计卡之后、词条表格之前），加词不用先滚过整张词条表。
+- 没有改后端；`docs/openapi.json` 不变。
+
+**验证**：单元 780、typecheck、lint、web build 通过；部署 web 镜像 `6a1aa8b55f9a`；无头 Chrome 实测 `/review` 无页内项目
+下拉（只剩全局左上切换器），`/glossary` 无 `[data-project-picker]`、「手工加一条」标题在 DOM 中位于「词条」之前（表格上方）
+且表单输入仍在，切换左上项目后地址与 `?project=` 同步为该 id，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

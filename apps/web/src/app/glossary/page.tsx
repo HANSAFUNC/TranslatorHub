@@ -145,25 +145,6 @@ export default function GlossaryPage() {
       <PageHeader
         title="术语库"
         description="每个项目一份属于它自己的词汇表：项目词条压过组织词条，已定稿的违反会让发布前校验不通过"
-        actions={
-          projects?.length ? (
-            <Select value={projectId || undefined} onValueChange={(value) => { selectProject(value); setCandidates(null); }}>
-              {/* Named for the browser check: the page has a second select in the add form. */}
-              <SelectTrigger size="sm" className="w-[220px]" data-project-picker>
-                <SelectValue placeholder="选择项目" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {projects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.name}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          ) : null
-        }
       />
 
       <ErrorAlert error={error ?? projectsError} />
@@ -179,6 +160,61 @@ export default function GlossaryPage() {
             <Stat label="项目自己的" value={data?.counts.project ?? 0} hint="压过组织词条的也算在内" />
             <Stat label="还没定稿" value={data?.counts.draft ?? 0} hint="草稿只警告，定稿了发布前校验就不通过" />
           </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>手工加一条</CardTitle>
+              <CardDescription>落成草稿。想让它成为规则，在列表里点「定稿」。</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                className="flex flex-wrap items-end gap-2"
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  if (!newTerm.trim() || !newLocale || !newValue.trim()) return;
+                  const ok = await run(
+                    'new',
+                    () => post(`/projects/${projectId}/glossary`, { term: newTerm.trim(), translations: { [newLocale]: newValue.trim() } }),
+                    `已加入 ${newTerm.trim()}`,
+                  );
+                  if (ok) {
+                    setNewTerm('');
+                    setNewValue('');
+                  }
+                }}
+              >
+                <label className="flex flex-col gap-1 text-xs">
+                  原文词
+                  <Input value={newTerm} onChange={(event) => setNewTerm(event.target.value)} placeholder="课程" className="w-48" />
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  语言
+                  <Select value={newLocale || undefined} onValueChange={setNewLocale}>
+                    <SelectTrigger size="sm" className="w-44">
+                      <SelectValue placeholder="选择语言" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {targetLocales.map((code) => (
+                          <SelectItem key={code} value={code}>
+                            {code} · {localeDisplayName(code)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  译法
+                  <Input value={newValue} onChange={(event) => setNewValue(event.target.value)} placeholder="Course" className="w-56" />
+                </label>
+                <Button type="submit" disabled={busy === 'new' || !newTerm.trim() || !newLocale || !newValue.trim()}>
+                  <Plus data-icon="inline-start" />
+                  加入
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader className="flex-row items-start justify-between gap-4">
@@ -491,60 +527,6 @@ export default function GlossaryPage() {
             </Card>
           ) : null}
 
-          <Card>
-            <CardHeader>
-              <CardTitle>手工加一条</CardTitle>
-              <CardDescription>落成草稿。想让它成为规则，在列表里点「定稿」。</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <form
-                className="flex flex-wrap items-end gap-2"
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  if (!newTerm.trim() || !newLocale || !newValue.trim()) return;
-                  const ok = await run(
-                    'new',
-                    () => post(`/projects/${projectId}/glossary`, { term: newTerm.trim(), translations: { [newLocale]: newValue.trim() } }),
-                    `已加入 ${newTerm.trim()}`,
-                  );
-                  if (ok) {
-                    setNewTerm('');
-                    setNewValue('');
-                  }
-                }}
-              >
-                <label className="flex flex-col gap-1 text-xs">
-                  原文词
-                  <Input value={newTerm} onChange={(event) => setNewTerm(event.target.value)} placeholder="课程" className="w-48" />
-                </label>
-                <label className="flex flex-col gap-1 text-xs">
-                  语言
-                  <Select value={newLocale || undefined} onValueChange={setNewLocale}>
-                    <SelectTrigger size="sm" className="w-44">
-                      <SelectValue placeholder="选择语言" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {targetLocales.map((code) => (
-                          <SelectItem key={code} value={code}>
-                            {code} · {localeDisplayName(code)}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </label>
-                <label className="flex flex-col gap-1 text-xs">
-                  译法
-                  <Input value={newValue} onChange={(event) => setNewValue(event.target.value)} placeholder="Course" className="w-56" />
-                </label>
-                <Button type="submit" disabled={busy === 'new' || !newTerm.trim() || !newLocale || !newValue.trim()}>
-                  <Plus data-icon="inline-start" />
-                  加入
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
         </div>
       )}
     </>
