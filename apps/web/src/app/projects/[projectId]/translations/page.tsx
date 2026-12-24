@@ -10,7 +10,6 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { Select, SelectGroup, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -496,7 +495,7 @@ export default function TranslationsPage() {
                     : ''}
                 </CardDescription>
               </div>
-              <div className="flex items-center gap-2" data-ai-missing>
+              <div className="flex flex-wrap items-center gap-2" data-ai-missing>
                 {/* Per-category fixed conditions live on the project settings page; this is the
                     way there from where AI translation is used. */}
                 <Button
@@ -584,7 +583,12 @@ export default function TranslationsPage() {
                 ))}
               </div>
             ) : items.length ? (
-              <ScrollArea className="h-[60vh] xl:h-full">
+              <div className="h-[60vh] overflow-y-auto xl:h-full">
+                {/* A plain vertical scroller, not Radix ScrollArea: its viewport wraps children in a
+                    `display: table` box, which made the table's own overflow-x-auto container grow to
+                    the table's 840px min-content and clipped it at the card edge — no horizontal
+                    scrolling at all. A block scroller constrains the width so the table wrapper
+                    scrolls sideways on narrow screens and beside the detail pane. */}
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -656,7 +660,7 @@ export default function TranslationsPage() {
                     ))}
                   </TableBody>
                 </Table>
-              </ScrollArea>
+              </div>
             ) : (
               <div className="px-6">
                 <EmptyState
@@ -715,7 +719,7 @@ export default function TranslationsPage() {
               </div>
             </CardHeader>
             <CardContent className="min-h-0 flex-1 overflow-hidden">
-              <ScrollArea className="h-full pr-3">
+              <div className="h-full overflow-y-auto pr-3">
                 <div className="flex flex-col gap-4">
                   <ErrorAlert error={actionError} onDismiss={() => setActionError(null)} />
                   <FieldGroup className="grid gap-4 md:grid-cols-2">
@@ -751,7 +755,7 @@ export default function TranslationsPage() {
                     </span>
                   </div>
                 </div>
-              </ScrollArea>
+              </div>
             </CardContent>
           </Card>
         ) : detail ? (
@@ -771,7 +775,7 @@ export default function TranslationsPage() {
               </div>
             </CardHeader>
             <CardContent className="min-h-0 flex-1 overflow-hidden">
-              <ScrollArea className="h-full pr-3">
+              <div className="h-full overflow-y-auto pr-3">
                 <div className="flex flex-col gap-4">
                   <ErrorAlert error={actionError} onDismiss={() => setActionError(null)} />
 
@@ -938,7 +942,7 @@ export default function TranslationsPage() {
                     <span>回写状态: {detail.appliedToRepoAt ? `已回写 ${timeAgo(detail.appliedToRepoAt)}` : '未回写'}</span>
                   </div>
                 </div>
-              </ScrollArea>
+              </div>
             </CardContent>
           </Card>
         ) : null}

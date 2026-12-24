@@ -4024,6 +4024,29 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 下拉（只剩全局左上切换器），`/glossary` 无 `[data-project-picker]`、「手工加一条」标题在 DOM 中位于「词条」之前（表格上方）
 且表单输入仍在，切换左上项目后地址与 `?project=` 同步为该 id，0 pageerror。
 
+
+### 1.118 翻译编辑器「条目」不能左右滑动
+
+现象：条目表格在窄屏或打开右侧详情（列表只剩 46% 宽）时列被裁掉，横向滑不动；窄屏下条目卡头部
+「AI 配置 / 语气 / 控件分类 / 一键翻译缺失」一排也会超出卡片被裁。
+
+**根因**：页面用 Radix `ScrollArea` 包列表/详情，Radix 的 viewport 会把子节点再包一层
+`display: table; min-width: 100%`。里面 `Table` 自己的 `overflow-x-auto` 容器在这个 display:table 里按
+**表格最小内容宽**（单条搜索结果 652px，多行时 840px）撑开——容器 `clientWidth === scrollWidth`，根本没有可滚动
+的溢出；真正超出的部分由外层 `Card overflow-hidden` 直接裁掉，所以不能左右滑动。头部 `data-ai-missing` 那一排
+是 `flex` 未 `flex-wrap`，内容 469px 撑出 308px 的卡头。
+
+**修复**（`apps/web/src/app/projects/[projectId]/translations/page.tsx`）
+- 去掉该页三处 `ScrollArea`，改为普通块级滚动容器：条目列表 `h-[60vh] overflow-y-auto xl:h-full`，右侧详情和
+  「未翻译」面板 `h-full overflow-y-auto pr-3`；宽度被约束后 `Table` 自带的 `overflow-x-auto` 容器
+  `clientWidth < scrollWidth`，横向滚动恢复（详情里的版本历史/QA 表格同理）。
+- `data-ai-missing` 工具栏加 `flex-wrap`：窄屏换行，不再溢出卡片。
+- 无后端改动。
+
+**验证**：单元 780、typecheck、lint、web build 通过；无头 Chrome 390px：条目表格 `cw=356 / sw=652`，设
+`scrollLeft=200` 生效，工具栏 `w=sw=308`，`document.scrollWidth=390` 无整页横向溢出；1440px 打开详情后列表
+`cw=521 / sw=652`（可横滑）、详情区无横向溢出；全程 0 pageerror；部署 web 镜像 `d9abbba51719`。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
