@@ -4121,7 +4121,7 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 - 切换项目时清空已选条目、旧项目建议面板与错误；没有改后端接口。
 - 文档：`docs/API.md` 已有 `/ai/review` 行；本轮未改契约。
 
-**验证**：单元 783、typecheck、lint、web build 通过；部署 web 镜像 `26d96b3274b5`；在 test 项目造了一条
+**验证**：单元 783、typecheck、lint、web build 通过；部署 web 镜像 `8947e258c2e8`；在 test 项目造了一条
 PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 审核建议（0）」，勾选后启用「（1）」，点击后
 真实调用模型返回面板显示 `course.title · en-US · 模型 pi`「模型未发现问题」，条目状态仍为 `PENDING_REVIEW`，0 pageerror。
 
