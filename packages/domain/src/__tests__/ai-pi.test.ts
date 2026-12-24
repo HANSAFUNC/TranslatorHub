@@ -201,6 +201,40 @@ describe('the pi provider', () => {
     ).rejects.toThrow(/PI_BASE_URL includes the API path/);
   });
 
+  it('createProvider applies a selected translation/review model to its own provider', () => {
+    process.env.PI_PROVIDER = '保销科技有限公司';
+    process.env.PI_MODEL = 'ctyun/deepseek-v4.1-flash-1017';
+    process.env.PI_API_KEY = 'sk-env';
+    process.env.PI_BASE_URL = 'https://gateway.example.test/v1';
+    process.env.PI_API = 'openai-completions';
+    try {
+      const same = createProvider('pi', { provider: '保销科技有限公司', model: 'ctyun/other' }) as unknown as {
+        options: { provider?: string; model?: string; apiKey?: string; baseUrl?: string; api?: string };
+      };
+      expect(same.options).toMatchObject({
+        provider: '保销科技有限公司',
+        model: 'ctyun/other',
+        apiKey: 'sk-env',
+        baseUrl: 'https://gateway.example.test/v1',
+        api: 'openai-completions',
+      });
+      const other = createProvider('pi', { provider: 'anthropic', model: 'claude-sonnet-5' }) as unknown as {
+        options: { provider?: string; model?: string; apiKey?: string; baseUrl?: string; api?: string };
+      };
+      expect(other.options).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-5' });
+      // The env endpoint belongs to the env provider; another provider keeps its own credentials.
+      expect(other.options.apiKey).toBeUndefined();
+      expect(other.options.baseUrl).toBeUndefined();
+      expect(other.options.api).toBeUndefined();
+    } finally {
+      delete process.env.PI_PROVIDER;
+      delete process.env.PI_MODEL;
+      delete process.env.PI_API_KEY;
+      delete process.env.PI_BASE_URL;
+      delete process.env.PI_API;
+    }
+  });
+
   it('names itself and the install command when the SDK is not there', async () => {
     const provider = new PiProvider({
       load: async () => {

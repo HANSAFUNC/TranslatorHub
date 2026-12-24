@@ -20,6 +20,9 @@ import {
   translationOptionsPrompt,
   translationStyleIds,
   translationTopUpPrompt,
+  type AiModelChoice,
+  type AiModelList,
+  type AiModelOption,
   type ControlCategory,
   type ResolvedTranslationStyle,
 } from '@localehub/contracts';
@@ -236,6 +239,22 @@ async function loadPiSdk(): Promise<PiSdk> {
  * The SDK is an *optional* dependency, loaded on first use, so a deployment that does not choose this
  * provider neither installs an agent runtime nor pays for it at boot.
  */
+/** Load pi's SDK, turning a missing optional dependency into the sentence that says what to install/point at. */
+async function loadPiSdkOrThrow(load?: () => Promise<PiSdk>): Promise<PiSdk> {
+  // Any loader failure becomes the same sentence: an unresolved module three frames down says
+  // "MODULE_NOT_FOUND" and leaves the operator to guess which of several providers asked for it.
+  return (load ?? loadPiSdk)().catch((cause: unknown) => {
+    throw new LocaleHubError(
+      ErrorCode.INTERNAL_ERROR,
+      'The @earendil-works/pi-coding-agent SDK could not be loaded, so AI drafting is unavailable. Point ' +
+        'PI_SDK_PATH at the pi installation already on this machine (its package directory, e.g. ' +
+        '`$(npm root -g)/@earendil-works/pi-coding-agent`), or install it here (`pnpm install`).',
+      500,
+      { provider: 'pi', cause: cause instanceof Error ? cause.message : String(cause) },
+    );
+  });
+}
+
 export class PiProvider implements AiProvider {
   readonly id = 'pi';
 
@@ -267,16 +286,7 @@ export class PiProvider implements AiProvider {
   private async complete(system: string, user: string): Promise<string> {
     // Any loader failure becomes the same sentence: an unresolved module three frames down says
     // "MODULE_NOT_FOUND" and leaves the operator to guess which of several providers asked for it.
-    const sdk = await (this.options.load ?? loadPiSdk)().catch((cause: unknown) => {
-      throw new LocaleHubError(
-        ErrorCode.INTERNAL_ERROR,
-        'The @earendil-works/pi-coding-agent SDK could not be loaded, so AI drafting is unavailable. Point ' +
-          'PI_SDK_PATH at the pi installation already on this machine (its package directory, e.g. ' +
-          '`$(npm root -g)/@earendil-works/pi-coding-agent`), or install it here (`pnpm install`).',
-        500,
-        { provider: 'pi', cause: cause instanceof Error ? cause.message : String(cause) },
-      );
-    });
+    const sdk = await loadPiSdkOrThrow(this.options.load);
 
     const { provider: providerId, model: modelId, apiKey, baseUrl } = this.options;
     // The protocol only matters when the provider has to be defined from the environment; it is
@@ -329,10 +339,11 @@ export class PiProvider implements AiProvider {
         // by PI_MODEL, with the default protocol unless PI_API names another. This is the whole
         // configuration for an environment that has no pi agent directory to mount.
         const knownProvider = Boolean(runtime.getProvider(providerId));
+        const knownModel = Boolean(runtime.getModel(providerId, modelId));
         runtime.registerProvider(providerId, {
           ...(baseUrl ? { baseUrl } : {}),
           ...(apiKey ? { apiKey } : {}),
-          ...(!knownProvider
+          ...(!knownProvider || !knownModel
             ? {
                 api,
                 models: [
@@ -586,7 +597,7 @@ function envSecret(name: string, env: NodeJS.ProcessEnv): string | undefined {
   return env[name]?.trim() || undefined;
 }
 
-export function createProvider(kind?: string): AiProvider {
+export function createProvider(kind?: string, modelChoice?: AiModelChoice | null): AiProvider {
   const requested = kind ?? 'pi';
   if (requested !== 'pi') {
     throw new LocaleHubError(
@@ -596,7 +607,137 @@ export function createProvider(kind?: string): AiProvider {
       { provider: requested },
     );
   }
-  return new PiProvider(piModelEnv());
+  const env = piModelEnv();
+  if (!modelChoice) return new PiProvider(env);
+  // A selected model names its own provider. The environment's PI_API_KEY / PI_BASE_URL / PI_API
+  // belong to the env-configured provider; when the chosen model is another provider from the pi
+  // catalogue (its own credentials), do not overwrite that provider's endpoint with ours.
+  const useEnvEndpoint = Boolean(env.provider) && env.provider === modelChoice.provider;
+  return new PiProvider({
+    ...(useEnvEndpoint ? env : { agentDir: env.agentDir, timeoutMs: env.timeoutMs }),
+    provider: modelChoice.provider,
+    model: modelChoice.model,
+  });
+}
+
+/** The URL a provider's "list models" endpoint lives at, derived from its base URL and wire protocol. */
+function gatewayModelsUrl(baseUrl: string, api: string): string {
+  const base = baseUrl.replace(/\/+$/, '');
+  if (api.startsWith('anthropic')) return base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`;
+  return `${base}/models`;
+}
+
+/**
+ * Ask the configured model gateway for its model list (OpenAI-compatible `/models`, Anthropic `/v1/models`).
+ * Best-effort: a gateway without that endpoint or a network hiccup returns an empty list rather than
+ * taking down the configuration page — the env model itself is always listed by the caller.
+ */
+async function fetchGatewayModels(baseUrl: string, apiKey: string, api: string): Promise<{ model: string; name: string }[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const anthropic = api.startsWith('anthropic');
+    const response = await fetch(gatewayModelsUrl(baseUrl, api), {
+      headers: anthropic
+        ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
+        : { authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (!response.ok) return [];
+    const payload = (await response.json()) as unknown;
+    const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+    const raw = Array.isArray(payload)
+      ? payload
+      : Array.isArray(record.data)
+        ? record.data
+        : Array.isArray(record.models)
+          ? record.models
+          : [];
+    const out: { model: string; name: string }[] = [];
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        if (item.trim()) out.push({ model: item.trim(), name: item.trim() });
+        continue;
+      }
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as { id?: unknown; name?: unknown; display_name?: unknown };
+      const model = typeof entry.id === 'string' ? entry.id.trim() : '';
+      if (!model) continue;
+      const label = [entry.display_name, entry.name].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+      out.push({ model, name: label?.trim() ?? model });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The models this deployment can use, for the project's AI configuration page.
+ *
+ * Combines pi's own available catalogue (models.json / built-in providers with credentials) with
+ * the env-configured gateway's published model list — an env-only deployment defines exactly one
+ * model at boot, so without the gateway query there would be nothing to choose between. Returns
+ * `{ models, defaultModel }`; the default is the environment's PI_PROVIDER / PI_MODEL.
+ */
+export async function listAiModels(options: { load?: () => Promise<PiSdk> } = {}): Promise<AiModelList> {
+  const env = piModelEnv();
+  const sdk = await loadPiSdkOrThrow(options.load);
+  const configured = Boolean(env.apiKey || env.baseUrl || env.api);
+  const usableAgentDir = env.agentDir && existsSync(env.agentDir) ? env.agentDir : undefined;
+  let tempAgentDir: string | null = null;
+  try {
+    const runtimeOptions: Record<string, unknown> = { refreshOnCreate: false };
+    if (configured) {
+      tempAgentDir = mkdtempSync(join(tmpdir(), 'localehub-pi-agent-'));
+      const configuredModels = usableAgentDir ? join(usableAgentDir, 'models.json') : null;
+      runtimeOptions.authPath = join(tempAgentDir, 'auth.json');
+      runtimeOptions.modelsPath = configuredModels && readable(configuredModels) ? configuredModels : join(tempAgentDir, 'models.json');
+    } else if (usableAgentDir) {
+      runtimeOptions.authPath = join(usableAgentDir, 'auth.json');
+      runtimeOptions.modelsPath = join(usableAgentDir, 'models.json');
+    }
+    const runtime = await sdk.ModelRuntime.create(runtimeOptions);
+    const options = new Map<string, AiModelOption>();
+    const add = (provider: unknown, model: unknown, name?: unknown) => {
+      if (typeof provider !== 'string' || typeof model !== 'string') return;
+      const p = provider.trim();
+      const m = model.trim();
+      if (!p || !m) return;
+      const key = `${p}\u0000${m}`;
+      if (options.has(key)) return;
+      const label = typeof name === 'string' && name.trim() ? name.trim() : m;
+      options.set(key, { provider: p, model: m, name: label });
+    };
+    let available: readonly unknown[] = [];
+    try {
+      available = await runtime.getAvailable();
+    } catch {
+      available = [];
+    }
+    for (const raw of available) {
+      if (!raw || typeof raw !== 'object') continue;
+      const row = raw as { provider?: unknown; id?: unknown; name?: unknown };
+      add(row.provider, row.id, row.name);
+    }
+    // The env model is always selectable, even when the gateway does not list it.
+    if (env.provider && env.model) add(env.provider, env.model, env.model);
+    if (env.provider && configured && env.baseUrl && env.apiKey) {
+      const gateway = await fetchGatewayModels(env.baseUrl, env.apiKey, env.api ?? DEFAULT_PI_API);
+      for (const entry of gateway) add(env.provider, entry.model, entry.name);
+    }
+    const models = [...options.values()].sort(
+      (a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model),
+    );
+    return {
+      models,
+      defaultModel: env.provider && env.model ? { provider: env.provider, model: env.model } : null,
+    };
+  } finally {
+    if (tempAgentDir) rmSync(tempAgentDir, { recursive: true, force: true });
+  }
 }
 
 export class AiService {
@@ -667,7 +808,6 @@ export class AiService {
         400,
       );
     }
-    const provider = createProvider(input.provider);
     const style = resolveTranslationStyle(input.style);
     if (!style) {
       throw new LocaleHubError(
@@ -811,8 +951,14 @@ export class AiService {
       const kept = categoryFilter
         ? annotated.filter((target) => inCategories(categoryIndex!, categoryFilter, target))
         : annotated;
-      return { sourceLocale: project.sourceLocale, targets: kept, glossary };
+      return {
+        sourceLocale: project.sourceLocale,
+        targets: kept,
+        glossary,
+        translationModel: aiPolicy.translationModel ?? null,
+      };
     });
+    const provider = createProvider(input.provider, context.translationModel);
 
     const results: {
       entryId: string | null;
@@ -1073,15 +1219,18 @@ export class AiService {
 
   async reviewSuggestions(actor: ActorContext, projectId: string, entryIds: string[]) {
     assertRole(actor, projectId, Role.REVIEWER);
-    const provider = createProvider();
-    // The rows out, the reviews outside, same reason as `draftTranslations`: a model call outlives the
-    // five-second tenant transaction, and the review here used to be one call per entry *inside* it.
-    const entries = await this.tenant.withOrganization(actor.organizationId, (tx) =>
-      tx.translationEntry.findMany({
+    // The rows and the review-model choice out; the reviews outside, same reason as
+    // `draftTranslations`: a model call outlives the five-second tenant transaction, and the review
+    // here used to be one call per entry *inside* it.
+    const { entries, reviewModel } = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
+      const project = await tx.project.findUnique({ where: { id: projectId }, select: { aiPolicy: true } });
+      const rows = await tx.translationEntry.findMany({
         where: { id: { in: entryIds }, projectId },
         include: { key: { include: { sourceVersions: { orderBy: { version: 'desc' }, take: 1 } } } },
-      }),
-    );
+      });
+      return { entries: rows, reviewModel: parseAiPolicy(project?.aiPolicy).reviewModel ?? null };
+    });
+    const provider = createProvider(undefined, reviewModel);
     const out: { entryId: string; key: string; locale: string; issues: unknown[]; provider: string; advisory: true }[] = [];
     for (const entry of entries) {
       const review = await provider.review({

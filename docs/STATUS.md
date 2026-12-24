@@ -4080,6 +4080,35 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 `/ai-config` 有 `[data-prompt-preview]` 两张 `<pre>`，输入 button 条件后 system 立即出现
 `Requirements: For button (按钮) controls: 不超过 8 个字，动词开头`，整页宽 390 无横向溢出，0 pageerror。
 
+
+### 1.121 AI 翻译配置：可选翻译模型与审核模型（含模型列表接口）
+
+用户要求：「要加一个配置 用来配置翻译模型 和审核模型 模型可以选择 获取模型列表」。
+- 契约 `packages/contracts/src/ai-policy.ts`：`aiModelChoiceSchema = { provider, model }`（trim、上限、strict）；
+  `aiPolicySchema` 增加 `translationModel` / `reviewModel`（nullable，`PATCH` 传 null/缺省表示跟随环境默认）；
+  `normalizeAiPolicy` / `parseAiPolicy` 保留合法模型选择并丢弃空/非法对象；新增 `AiModelOption` / `AiModelList` 类型。
+- 领域 `packages/domain/src/ai.ts`：
+  - `listAiModels()`：用 pi 运行时取 `getAvailable()`（models.json / 已配置凭据的目录），加上环境模型，再向当前模型网关
+    请求模型列表（OpenAI 兼容 `${baseUrl}/models` Bearer；Anthropic `${baseUrl}/v1/models` 或 `${baseUrl}/models`
+    x-api-key + anthropic-version；8 秒超时，失败/无此接口静默回退），按 provider/model 去重排序；返回
+    `{ models, defaultModel }`，`defaultModel` 即环境 `PI_PROVIDER/PI_MODEL`。
+  - `createProvider(kind, modelChoice)`：选中模型属于环境 provider 时沿用 `PI_API_KEY/PI_BASE_URL/PI_API`；属于其他
+    provider 时不把环境网关覆盖到它头上，用该 provider 自己的凭据；`PiProvider.complete` 对 provider 未知或 model 不在
+    models.json 的情况补注册单模型定义。
+  - `draftTranslations` 在读完项目 `aiPolicy` 后按 `translationModel` 创建 provider（`/ai/translate`、一键缺失、
+    MCP `translate_entries` 共用）；`reviewSuggestions` 按 `reviewModel` 创建 provider。
+- API `apps/api/src/modules/misc/content.controller.ts`：新增 `GET /projects/:projectId/ai/models`（READONLY）返回
+  模型列表；`docs/openapi.json` 重新生成（88 paths / 107 operations）、`docs/API.md` / `docs/MCP.md` 同步。
+- Web `/ai-config`：新增「模型选择」卡片，两个下拉（翻译模型 / 审核模型）由模型列表接口填充（含「跟随环境默认
+  （provider · model）」、刷新模型列表按钮、当前已保存但不在列表里的模型会补成选项）；保存写入
+  `aiPolicy.translationModel` / `reviewModel`，切项目重置；提示词预览仍只展示条件（模型 id 不进提示词）。
+
+**验证**：单元 **783**（+3：模型选择 schema/归一/容错、`createProvider` 对 env provider 与其他 provider 的凭据归属）；
+`ai-translate` 集成 14 条通过；lint / typecheck / build 通过；部署镜像 API `6b8bdbb43f85`、Web `9674179cf65a`；
+接口实测 `GET /projects/:id/ai/models` 返回 19 个模型（默认 `保销科技有限公司 · ctyun/deepseek-v4.1-flash-1017`）；
+无头 Chrome 实测 `/ai-config` 两个模型下拉共 20 个选项，选 `gpt-61-sol · ctyun/glm-5.3-flash` 与
+`保销科技有限公司 · ctyun/deepseek-v4-pro` 保存后 `PATCH` 返回对应对象，刷新回显，切换项目恢复环境默认，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

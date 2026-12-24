@@ -1,13 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Cpu, RefreshCw, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, FieldGroup, FieldLabel, FieldSet } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { EmptyState } from '@/components/empty-state';
@@ -17,7 +18,14 @@ import { useSelectedProject } from '@/components/project-context';
 import { useAsync } from '@/components/use-async';
 import { get, patch } from '@/lib/api';
 import { CONTROL_CATEGORIES } from '@localehub/contracts/mockup-control';
-import { AI_CONDITION_MAX, categoryConditionLines, type AiPolicy } from '@localehub/contracts/ai-policy';
+import {
+  AI_CONDITION_MAX,
+  categoryConditionLines,
+  type AiModelChoice,
+  type AiModelList,
+  type AiModelOption,
+  type AiPolicy,
+} from '@localehub/contracts/ai-policy';
 import { translationOptionsPrompt, resolveTranslationStyle } from '@localehub/contracts/translation-style';
 
 /** Placeholder examples for the AI condition fields: one hint per control kind. */
@@ -39,8 +47,23 @@ interface ProjectAiPolicy {
   name: string;
   sourceLocale: string;
   locales?: { code: string; isSource?: boolean }[];
-  aiPolicy?: { categoryConditions?: Record<string, string> } | null;
+  aiPolicy?: {
+    categoryConditions?: Record<string, string>;
+    translationModel?: AiModelChoice | null;
+    reviewModel?: AiModelChoice | null;
+  } | null;
 }
+
+const DEFAULT_MODEL_VALUE = '__default__';
+const modelValue = (choice: AiModelChoice | null | undefined): string =>
+  choice ? `${choice.provider}\u0000${choice.model}` : DEFAULT_MODEL_VALUE;
+const parseModelValue = (value: string): AiModelChoice | null => {
+  if (!value || value === DEFAULT_MODEL_VALUE) return null;
+  const [provider, model] = value.split('\u0000');
+  return provider && model ? { provider, model } : null;
+};
+const modelOptionLabel = (model: AiModelOption): string =>
+  `${model.provider} · ${model.model}${model.name && model.name !== model.model ? `（${model.name}）` : ''}`;
 
 /**
  * AI 翻译配置: per-control-category fixed conditions, one page per selected project.
@@ -52,21 +75,57 @@ interface ProjectAiPolicy {
 export default function AiConfigPage() {
   const { projects, projectId, error: projectsError, loading: projectsLoading } = useSelectedProject();
   const [conditions, setConditions] = useState<Record<string, string> | null>(null);
+  // `undefined` means "not edited yet" (use the saved value); `null` means the reader chose the
+  // environment default, which clears the field on save.
+  const [translationModel, setTranslationModel] = useState<AiModelChoice | null | undefined>(undefined);
+  const [reviewModel, setReviewModel] = useState<AiModelChoice | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
-  const { data: detail, error: detailError, loading: detailLoading, reload } = useAsync(
+  const {
+    data: detail,
+    error: detailError,
+    loading: detailLoading,
+    reload,
+  } = useAsync(
     () => (projectId ? get<ProjectAiPolicy>(`/projects/${projectId}`) : Promise.resolve(null)),
+    [projectId],
+  );
+  const {
+    data: modelData,
+    error: modelsError,
+    loading: modelsLoading,
+    reload: reloadModels,
+  } = useAsync(
+    () => (projectId ? get<AiModelList>(`/projects/${projectId}/ai/models`) : Promise.resolve(null)),
     [projectId],
   );
   // Switching projects must not carry the previous project's draft into the new form.
   useEffect(() => {
     setConditions(null);
+    setTranslationModel(undefined);
+    setReviewModel(undefined);
     setError(null);
   }, [projectId]);
 
   const active = detail && detail.id === projectId ? detail : null;
   const current: Record<string, string> = conditions ?? active?.aiPolicy?.categoryConditions ?? {};
+  const savedTranslationModel = active?.aiPolicy?.translationModel ?? null;
+  const savedReviewModel = active?.aiPolicy?.reviewModel ?? null;
+  const currentTranslationModel = translationModel === undefined ? savedTranslationModel : translationModel;
+  const currentReviewModel = reviewModel === undefined ? savedReviewModel : reviewModel;
+  const modelOptions: AiModelOption[] = (() => {
+    const options = modelData?.models ?? [];
+    const extras: AiModelOption[] = [];
+    for (const choice of [currentTranslationModel, currentReviewModel]) {
+      if (!choice) continue;
+      if (options.some((model) => model.provider === choice.provider && model.model === choice.model)) continue;
+      if (extras.some((model) => model.provider === choice.provider && model.model === choice.model)) continue;
+      extras.push({ ...choice, name: choice.model });
+    }
+    return [...options, ...extras];
+  })();
+  const defaultModel = modelData?.defaultModel ?? null;
 
   // A live preview of what the model is sent for a string on these controls. Reuse the same
   // `translationOptionsPrompt` the provider calls, so the text here is exactly the system/user
@@ -108,11 +167,15 @@ export default function AiConfigPage() {
           .map(([category, condition]) => [category, condition.trim()] as const)
           .filter(([, condition]) => condition.length > 0),
       );
-      await patch(`/projects/${projectId}`, {
-        aiPolicy: Object.keys(categoryConditions).length ? { categoryConditions } : null,
-      });
+      const policy: Record<string, unknown> = {};
+      if (Object.keys(categoryConditions).length) policy.categoryConditions = categoryConditions;
+      if (currentTranslationModel) policy.translationModel = currentTranslationModel;
+      if (currentReviewModel) policy.reviewModel = currentReviewModel;
+      await patch(`/projects/${projectId}`, { aiPolicy: Object.keys(policy).length ? policy : null });
       toast.success('AI 翻译配置已保存');
       setConditions(null);
+      setTranslationModel(undefined);
+      setReviewModel(undefined);
       await reload();
     } catch (err) {
       setError(err);
@@ -142,6 +205,80 @@ export default function AiConfigPage() {
         <Skeleton className="h-64" />
       ) : (
         <>
+        <Card data-ai-models>
+          <CardHeader className="flex-row items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Cpu className="size-4" />
+                模型选择
+              </CardTitle>
+              <CardDescription>
+                给 AI 翻译和 AI 审核分别选模型；不选则跟随环境默认（PI_PROVIDER / PI_MODEL）。模型列表来自 pi 的可用目录与当前模型网关的{' '}
+                <span className="font-mono text-xs">/models</span>。
+              </CardDescription>
+            </div>
+            <Button type="button" variant="outline" size="sm" disabled={modelsLoading} onClick={() => void reloadModels()}>
+              {modelsLoading ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" />}
+              刷新模型列表
+            </Button>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <ErrorAlert error={modelsError} />
+            <FieldGroup className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="ai-translation-model">翻译模型</FieldLabel>
+                <Select
+                  value={modelValue(currentTranslationModel)}
+                  onValueChange={(value) => setTranslationModel(parseModelValue(value))}
+                  disabled={modelsLoading && !modelData}
+                >
+                  <SelectTrigger id="ai-translation-model" className="w-full">
+                    <SelectValue placeholder="选择翻译模型" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value={DEFAULT_MODEL_VALUE}>
+                        跟随环境默认{defaultModel ? `（${defaultModel.provider} · ${defaultModel.model}）` : ''}
+                      </SelectItem>
+                      {modelOptions.map((model) => (
+                        <SelectItem key={modelValue(model)} value={modelValue(model)}>
+                          {modelOptionLabel(model)}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">用于一键翻译缺失、编辑器 AI 翻译与 MCP translate_entries。</p>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="ai-review-model">审核模型</FieldLabel>
+                <Select
+                  value={modelValue(currentReviewModel)}
+                  onValueChange={(value) => setReviewModel(parseModelValue(value))}
+                  disabled={modelsLoading && !modelData}
+                >
+                  <SelectTrigger id="ai-review-model" className="w-full">
+                    <SelectValue placeholder="选择审核模型" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value={DEFAULT_MODEL_VALUE}>
+                        跟随环境默认{defaultModel ? `（${defaultModel.provider} · ${defaultModel.model}）` : ''}
+                      </SelectItem>
+                      {modelOptions.map((model) => (
+                        <SelectItem key={modelValue(model)} value={modelValue(model)}>
+                          {modelOptionLabel(model)}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">用于 AI 审核建议（POST /ai/review）。</p>
+              </Field>
+            </FieldGroup>
+          </CardContent>
+        </Card>
+
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -174,15 +311,23 @@ export default function AiConfigPage() {
               </FieldGroup>
             </FieldSet>
             <div className="mt-4 flex items-center gap-2">
-              <Button type="button" disabled={busy || conditions === null} onClick={() => void saveAiConfig()}>
+              <Button
+                type="button"
+                disabled={busy || (conditions === null && translationModel === undefined && reviewModel === undefined)}
+                onClick={() => void saveAiConfig()}
+              >
                 {busy ? <Spinner data-icon="inline-start" /> : null}
                 保存 AI 配置
               </Button>
               <Button
                 type="button"
                 variant="outline"
-                disabled={busy || conditions === null}
-                onClick={() => setConditions(null)}
+                disabled={busy || (conditions === null && translationModel === undefined && reviewModel === undefined)}
+                onClick={() => {
+                  setConditions(null);
+                  setTranslationModel(undefined);
+                  setReviewModel(undefined);
+                }}
               >
                 还原
               </Button>

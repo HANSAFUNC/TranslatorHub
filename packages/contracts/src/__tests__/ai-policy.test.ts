@@ -33,6 +33,18 @@ describe('aiPolicySchema', () => {
   it('refuses an unknown top-level field rather than silently dropping it', () => {
     expect(aiPolicySchema.safeParse({ categories: { button: 'x' } }).success).toBe(false);
   });
+
+  it('accepts translation and review model choices, nullable to clear, and rejects malformed ones', () => {
+    const parsed = aiPolicySchema.parse({
+      translationModel: { provider: 'gpt-61-sol', model: 'ctyun/glm-5.3-flash' },
+      reviewModel: null,
+    });
+    expect(parsed.translationModel).toEqual({ provider: 'gpt-61-sol', model: 'ctyun/glm-5.3-flash' });
+    expect(parsed.reviewModel).toBeNull();
+    expect(aiPolicySchema.safeParse({ translationModel: { provider: 'x' } }).success).toBe(false);
+    expect(aiPolicySchema.safeParse({ reviewModel: { provider: 'x', model: 'y', extra: 1 } }).success).toBe(false);
+    expect(aiPolicySchema.safeParse({ reviewModel: { provider: '  ', model: 'y' } }).success).toBe(false);
+  });
 });
 
 describe('normalise and read tolerantly', () => {
@@ -46,6 +58,25 @@ describe('normalise and read tolerantly', () => {
     expect(normalizeAiPolicy(null)).toEqual({});
   });
 
+  it('keeps model choices while normalising, dropping empty/invalid ones', () => {
+    expect(
+      normalizeAiPolicy({
+        categoryConditions: { button: '短一点' },
+        translationModel: { provider: ' gpt-61-sol ', model: ' ctyun/glm-5.3-flash ' },
+        reviewModel: { provider: '', model: 'x' },
+      } as never),
+    ).toEqual({
+      categoryConditions: { button: '短一点' },
+      translationModel: { provider: 'gpt-61-sol', model: 'ctyun/glm-5.3-flash' },
+    });
+    expect(
+      normalizeAiPolicy({
+        translationModel: { provider: 'gpt-61-sol', model: 'ctyun/glm-5.3-flash' },
+        reviewModel: null,
+      }),
+    ).toEqual({ translationModel: { provider: 'gpt-61-sol', model: 'ctyun/glm-5.3-flash' } });
+  });
+
   it('reads junk stored on the row as no policy instead of throwing on read', () => {
     expect(parseAiPolicy(null)).toEqual({});
     expect(parseAiPolicy('not json')).toEqual({});
@@ -54,6 +85,9 @@ describe('normalise and read tolerantly', () => {
     });
     expect(parseAiPolicy({ categoryConditions: { button: '按原文语气' } })).toEqual({
       categoryConditions: { button: '按原文语气' },
+    });
+    expect(parseAiPolicy({ translationModel: 123, reviewModel: { provider: 'p', model: 'm' } })).toEqual({
+      reviewModel: { provider: 'p', model: 'm' },
     });
   });
 });

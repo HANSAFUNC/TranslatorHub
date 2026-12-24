@@ -309,6 +309,7 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 | POST   | `/projects/:projectId/qa/run-async` | 投递 BullMQ 异步运行          |
 | GET    | `/projects/:projectId/qa/issues`    | 问题列表                      |
 | GET    | `/projects/:projectId/qa/report`    | 按规则/语言聚合报告           |
+| GET    | `/projects/:projectId/ai/models`    | 可选模型列表：`{ models: [{ provider, model, name }], defaultModel: { provider, model } \| null }`；合并 pi 可用目录与当前模型网关的 `/models`（8s 超时、失败时回退到环境模型） |
 | POST   | `/projects/:projectId/ai/translate` | AI 生成草稿：`entryIds` **或** `keys`（还没有条目的字符串）+ `style`（`default`/`concise`/`playful`/`formal`/`custom:<说明>`）+ `options`（3–5，默认 3）。`writeDrafts: false` 只返回候选 `results[].options`；`writeDrafts: true` 把第一条写成 DRAFT；再带 `chosen: "<候选>"` 则按它写、**不再调模型**。可带 `categories`（控件分类 id 数组）只翻出现在这些控件上的 Key |
 | POST   | `/projects/:projectId/ai/translate-missing` | 一键增量翻译：只翻这个语言里**没有条目或值为空**的 Key（选择在服务端做），每次最多 20 条，返回 `{ translated, failed, remaining }`；编辑器按批循环并显示进度。可带 `categories` 限定控件分类（`remaining` 也按该过滤计） |
 | POST   | `/projects/:projectId/ai/review`    | AI 审核建议（只读，advisory） |
@@ -318,6 +319,10 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 `POST /ai/translate`、`POST /ai/translate-missing` 以及 MCP `translate_entries` 都会把 Key 所在控件分类对应的条件带进
 模型提示词，结果 `results[].conditions` 回显实际带上的条件（`For button (按钮) controls: …`）。这是项目配置，
 MCP Token 不能修改（`PATCH /projects/:id` 拒绝非用户身份）。
+`aiPolicy` 还可带 `translationModel` / `reviewModel`（`{ provider, model }`，传 `null` 或缺省 = 跟随环境
+`PI_PROVIDER` / `PI_MODEL`）：翻译模型用于 `POST /ai/translate`、`/ai/translate-missing` 与 MCP `translate_entries`，
+审核模型用于 `POST /ai/review`；模型必须来自 `GET /projects/:projectId/ai/models` 的列表（`provider` 与当前环境
+provider 相同时沿用 `PI_API_KEY` / `PI_BASE_URL` / `PI_API`，其他 provider 用其自己的凭据）。
 
 ### 6.1 导入导出格式
 

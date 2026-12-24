@@ -8,7 +8,7 @@ import { QueueService, QUEUE_NAMES } from '../../common/queue.service';
 import { AuditService } from '../../common/audit.service';
 import { zodBody } from '../../common/zod.pipe';
 import { TranslationsService } from '../translations/translations.service';
-import { AiService, extractTermCandidates, markTranslationMemoryUsed, resolveGlossary, searchTranslationMemory } from '@localehub/domain';
+import { AiService, extractTermCandidates, listAiModels, markTranslationMemoryUsed, resolveGlossary, searchTranslationMemory } from '@localehub/domain';
 import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS, controlCategorySchema, localeTagSchema } from '@localehub/contracts';
 
 /**
@@ -410,6 +410,18 @@ export class ContentController {
    * *always* written as DRAFT and can never approve itself (spec §0.1
    * "AI 审核结果不能绕过人工审核").
    */
+  /**
+   * The models the AI configuration page can offer for translation / review.
+   *
+   * Combines pi's available catalogue with the env-configured gateway's `/models` list; the
+   * request only needs read access to a project so a project-scoped page can load it.
+   */
+  @Get('projects/:projectId/ai/models')
+  async aiModels(@Actor() actor: ActorContext, @Param('projectId') projectId: string) {
+    assertRole(actor, projectId, Role.READONLY);
+    return listAiModels();
+  }
+
   @Post('projects/:projectId/ai/translate')
   @RequireRole(Role.PRODUCT_MANAGER)
   async aiTranslate(

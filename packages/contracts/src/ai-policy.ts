@@ -18,10 +18,35 @@ import { CONTROL_CATEGORIES, controlCategorySchema, isControlCategory, type Cont
  */
 export const AI_CONDITION_MAX = 200;
 
+/** One model chosen for a job: the pi provider id and the model id inside it (e.g. `ctyun/glm-5.3-flash`). */
+export const aiModelChoiceSchema = z
+  .object({
+    provider: z.string().trim().min(1).max(120),
+    model: z.string().trim().min(1).max(300),
+  })
+  .strict();
+
+export type AiModelChoice = z.infer<typeof aiModelChoiceSchema>;
+
+/** One selectable model from `GET /projects/:id/ai/models`; `name` is the display label pi/gateway gave it. */
+export interface AiModelOption extends AiModelChoice {
+  name: string;
+}
+
+export interface AiModelList {
+  models: AiModelOption[];
+  /** What a request uses when the project has no model configured: the environment's PI_PROVIDER/PI_MODEL. */
+  defaultModel: AiModelChoice | null;
+}
+
 export const aiPolicySchema = z
   .object({
     /** category id -> the fixed condition applied when translating copy on that control, e.g. `不超过 8 个字`. */
     categoryConditions: z.record(controlCategorySchema, z.string().max(AI_CONDITION_MAX)).optional(),
+    /** Model used for AI translation (editor, one-click missing, MCP translate_entries). */
+    translationModel: aiModelChoiceSchema.nullable().optional(),
+    /** Model used for AI review suggestions. */
+    reviewModel: aiModelChoiceSchema.nullable().optional(),
   })
   .strict();
 
@@ -40,21 +65,44 @@ export function normalizeAiPolicy(policy: AiPolicy | null | undefined): AiPolicy
     const instruction = raw.replace(/\s+/g, ' ').trim().slice(0, AI_CONDITION_MAX);
     if (instruction) categoryConditions[category] = instruction;
   }
-  return Object.keys(categoryConditions).length ? { categoryConditions } : {};
+  const choice = (raw: { provider?: unknown; model?: unknown } | null | undefined): AiModelChoice | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const provider = typeof raw.provider === 'string' ? raw.provider.trim().slice(0, 120) : '';
+    const model = typeof raw.model === 'string' ? raw.model.trim().slice(0, 300) : '';
+    return provider && model ? { provider, model } : undefined;
+  };
+  const translationModel = choice(policy?.translationModel);
+  const reviewModel = choice(policy?.reviewModel);
+  const out: AiPolicy = {};
+  if (Object.keys(categoryConditions).length) out.categoryConditions = categoryConditions;
+  if (translationModel) out.translationModel = translationModel;
+  if (reviewModel) out.reviewModel = reviewModel;
+  return out;
 }
 
 /** Read a stored `aiPolicy` tolerantly: anything unrecognised is ignored, not an error on read. */
 export function parseAiPolicy(value: unknown): AiPolicy {
   if (!value || typeof value !== 'object') return {};
-  const raw = (value as { categoryConditions?: unknown }).categoryConditions;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const record = value as { categoryConditions?: unknown; translationModel?: unknown; reviewModel?: unknown };
+  const raw = record.categoryConditions;
   const categoryConditions: Partial<Record<ControlCategory, string>> = {};
-  for (const [category, instruction] of Object.entries(raw as Record<string, unknown>)) {
-    if (!isControlCategory(category) || typeof instruction !== 'string') continue;
-    const text = instruction.replace(/\s+/g, ' ').trim().slice(0, AI_CONDITION_MAX);
-    if (text) categoryConditions[category] = text;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [category, instruction] of Object.entries(raw as Record<string, unknown>)) {
+      if (!isControlCategory(category) || typeof instruction !== 'string') continue;
+      const text = instruction.replace(/\s+/g, ' ').trim().slice(0, AI_CONDITION_MAX);
+      if (text) categoryConditions[category] = text;
+    }
   }
-  return Object.keys(categoryConditions).length ? { categoryConditions } : {};
+  const parsed = normalizeAiPolicy({
+    ...(Object.keys(categoryConditions).length ? { categoryConditions } : {}),
+    ...(record.translationModel && typeof record.translationModel === 'object'
+      ? { translationModel: record.translationModel as AiModelChoice }
+      : {}),
+    ...(record.reviewModel && typeof record.reviewModel === 'object'
+      ? { reviewModel: record.reviewModel as AiModelChoice }
+      : {}),
+  });
+  return parsed;
 }
 
 /**
