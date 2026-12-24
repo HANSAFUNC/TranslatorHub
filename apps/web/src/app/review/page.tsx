@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
-import { CheckCheck, Languages, Undo2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCheck, Languages, Sparkles, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -20,10 +21,27 @@ import { timeAgo, useAsync } from '@/components/use-async';
 import { get, post, type TranslationListItem } from '@/lib/api';
 import { useSelectedProject } from '@/components/project-context';
 
+interface AiReviewIssue {
+  code: string;
+  message: string;
+  severity: string;
+}
+
+interface AiReviewResult {
+  entryId: string;
+  key: string;
+  locale: string;
+  provider: string;
+  issues: AiReviewIssue[];
+  advisory: true;
+}
+
 export default function ReviewPage() {
   const { projectId: effective, error: projectsError } = useSelectedProject();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState<'APPROVE' | 'REJECT' | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiReview, setAiReview] = useState<AiReviewResult[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const {
     data: queue,
@@ -40,6 +58,39 @@ export default function ReviewPage() {
   );
 
   const allSelected = useMemo(() => Boolean(queue?.length) && selected.length === queue?.length, [queue, selected]);
+
+  // A project switch invalidates the selection and the advisory panel from the old project.
+  useEffect(() => {
+    setSelected([]);
+    setAiReview(null);
+    setError(null);
+  }, [effective]);
+
+  /**
+   * Ask the project's review model for advisory issues on the selected entries.
+   *
+   * The endpoint is read-only (`advisory: true`): the model never changes status, so a person still
+   * has to read the suggestions and decide 通过/退回 themselves.
+   */
+  async function runAiReview() {
+    if (!selected.length) return;
+    setAiBusy(true);
+    setError(null);
+    try {
+      const results = await post<AiReviewResult[]>(`/projects/${effective}/ai/review`, { entryIds: selected });
+      setAiReview(results);
+      const issues = results.reduce((total, row) => total + row.issues.length, 0);
+      toast.success(
+        issues
+          ? `AI 审核建议：${results.length} 条译文共 ${issues} 条提示（仅供参考，需人工确认）`
+          : `AI 审核建议：${results.length} 条译文未发现问题`,
+      );
+    } catch (err) {
+      setError(err);
+    } finally {
+      setAiBusy(false);
+    }
+  }
 
   async function decide(decision: 'APPROVE' | 'REJECT') {
     if (!selected.length) return;
@@ -67,6 +118,15 @@ export default function ReviewPage() {
         description="审核通过是译文能够回写本地文件的唯一入口；AI 结果不能绕过这一步"
         actions={
           <>
+            <Button
+              variant="outline"
+              onClick={() => void runAiReview()}
+              disabled={!selected.length || busy !== null || aiBusy}
+              data-ai-review
+            >
+              {aiBusy ? <Spinner data-icon="inline-start" /> : <Sparkles data-icon="inline-start" />}
+              AI 审核建议（{selected.length}）
+            </Button>
             <Button onClick={() => decide('APPROVE')} disabled={!selected.length || busy !== null}>
               {busy === 'APPROVE' ? <Spinner data-icon="inline-start" /> : <CheckCheck />}
               通过（{selected.length}）
@@ -95,6 +155,54 @@ export default function ReviewPage() {
               <CardDescription>勾选后可批量通过或退回；批准过期译文会被拒绝并提示重新翻译</CardDescription>
             </CardHeader>
             <CardContent>
+              {aiReview ? (
+                <div className="mb-4 rounded-md border p-3" data-ai-review-results>
+                  <div className="mb-2 flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-medium">AI 审核建议（仅供参考）</div>
+                      <p className="text-muted-foreground text-xs">
+                        AI 只给建议，不会改变审核状态；请人工确认后再点通过或退回。
+                      </p>
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={() => setAiReview(null)}>
+                      收起
+                    </Button>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    {aiReview.map((row) => (
+                      <div key={row.entryId} className="text-sm">
+                        <div className="font-mono text-xs">
+                          {row.key} · {row.locale}{' '}
+                          <span className="text-muted-foreground">· 模型 {row.provider}</span>
+                        </div>
+                        {row.issues.length ? (
+                          <ul className="mt-1 flex flex-col gap-1">
+                            {row.issues.map((issue, index) => (
+                              <li key={`${issue.code}-${index}`} className="flex flex-wrap items-center gap-1.5 text-xs">
+                                <Badge
+                                  variant={
+                                    issue.severity === 'ERROR'
+                                      ? 'destructive'
+                                      : issue.severity === 'WARNING'
+                                        ? 'warning'
+                                        : 'info'
+                                  }
+                                >
+                                  {issue.severity}
+                                </Badge>
+                                <span className="font-mono">{issue.code}</span>
+                                <span>{issue.message}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-muted-foreground mt-1 text-xs">模型未发现问题</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
               {loading ? (
                 <div className="flex flex-col gap-2">
                   {Array.from({ length: 4 }).map((_, index) => (

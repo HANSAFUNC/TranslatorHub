@@ -4109,6 +4109,22 @@ AI `chosen` 沿用记忆计数）；`pnpm lint` 0、typecheck 17、build 通过�
 无头 Chrome 实测 `/ai-config` 两个模型下拉共 20 个选项，选 `gpt-61-sol · ctyun/glm-5.3-flash` 与
 `保销科技有限公司 · ctyun/deepseek-v4-pro` 保存后 `PATCH` 返回对应对象，刷新回显，切换项目恢复环境默认，0 pageerror。
 
+
+### 1.122 待审核页接入 AI 审核建议：审核模型有了前台入口
+
+§1.121 的审核模型当时只在 `POST /ai/review`；本轮在 `/review` 页接上入口：
+- 页头新增「AI 审核建议（n）」按钮（`data-ai-review`），无选中禁用，勾选待审核条目后点击调用
+  `POST /projects/:effective/ai/review { entryIds: selected }`，即使用项目 `aiPolicy.reviewModel`（未选跟随环境默认）。
+- 队列卡片上方新增只读建议面板（`data-ai-review-results`）：逐条显示 key · locale · 模型 provider，问题列表按
+  ERROR/WARNING/INFO 上色（Badge）并给出 rule code 与 message，无问题显示「模型未发现问题」；文案明确「AI 只给建议，
+  不会改变审核状态；请人工确认后再点通过或退回」，可「收起」。
+- 切换项目时清空已选条目、旧项目建议面板与错误；没有改后端接口。
+- 文档：`docs/API.md` 已有 `/ai/review` 行；本轮未改契约。
+
+**验证**：单元 783、typecheck、lint、web build 通过；部署 web 镜像 `26d96b3274b5`；在 test 项目造了一条
+PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 审核建议（0）」，勾选后启用「（1）」，点击后
+真实调用模型返回面板显示 `course.title · en-US · 模型 pi`「模型未发现问题」，条目状态仍为 `PENDING_REVIEW`，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |
