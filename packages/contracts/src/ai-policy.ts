@@ -18,6 +18,9 @@ import { CONTROL_CATEGORIES, controlCategorySchema, isControlCategory, type Cont
  */
 export const AI_CONDITION_MAX = 200;
 
+/** Per-key instruction typed in the UI page's pending translation list; capped like a condition. */
+export const AI_KEY_RULE_MAX = 500;
+
 /** One model chosen for a job: the pi provider id and the model id inside it (e.g. `ctyun/glm-5.3-flash`). */
 export const aiModelChoiceSchema = z
   .object({
@@ -112,6 +115,17 @@ export function parseAiPolicy(value: unknown): AiPolicy {
  * gets the same prompt whatever order the categories were collected in. A category without a
  * configured condition contributes nothing; a key no screen shows has no categories and no lines.
  */
+/**
+ * One translator-typed rule for a single string, prompt-ready.
+ *
+ * Appended after the project's per-category conditions: both bind the model, and keeping the key next
+ * to the rule lets one batch request carry different instructions for different strings.
+ */
+export function keyRuleConditionLine(key: string, rule: string | null | undefined): string | null {
+  const trimmed = rule?.replace(/\s+/g, ' ').trim().slice(0, AI_KEY_RULE_MAX);
+  return trimmed ? `For this string (${key}): ${trimmed}` : null;
+}
+
 export function categoryConditionLines(policy: AiPolicy | null | undefined, categories: readonly ControlCategory[]): string[] {
   const map = policy?.categoryConditions;
   if (!map) return [];

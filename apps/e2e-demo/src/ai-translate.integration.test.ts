@@ -175,6 +175,33 @@ describe('AI drafting contract', () => {
     expect(response.status, JSON.stringify(response.body.error)).toBe(201);
     expect(response.body.data!.results).toEqual([]);
   }, 30_000);
+
+  it('accepts per-key rules and refuses an oversized one', async () => {
+    const accepted = await call<{ results: unknown[] }>(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        keys: [{ key: 'not.in.this.project' }],
+        targetLocales: ['ja-JP'],
+        writeDrafts: false,
+        rules: [{ key: 'not.in.this.project', rule: '按钮文案不超过 8 个字' }],
+      },
+    });
+    expect(accepted.status, JSON.stringify(accepted.body.error)).toBe(201);
+    expect(accepted.body.data!.results).toEqual([]);
+
+    const refused = await call(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        keys: [{ key: 'not.in.this.project' }],
+        targetLocales: ['ja-JP'],
+        writeDrafts: false,
+        rules: [{ key: 'not.in.this.project', rule: 'x'.repeat(501) }],
+      },
+    });
+    expect(refused.status).toBe(422);
+  }, 30_000);
 });
 
 /**

@@ -2866,6 +2866,33 @@
                     },
                     "minItems": 1,
                     "maxItems": 10
+                  },
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "namespace": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "rule": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "rule"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 200
                   }
                 },
                 "required": [

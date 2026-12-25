@@ -4200,6 +4200,31 @@ PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 
 \`pl-2 pr-8 text-sm\`）；无头 Chrome 实测：`padding-right: 32px`、箭头距右边框 12px、文字与箭头间距 8.33px、
 文本宽度 180.67px 小于可用宽度 181px（不截断），截图确认箭头右侧留白，0 pageerror。
 
+### 1.128 待翻译队列：移除语气、弹窗放大到 60%、显示分类、逐行翻译规则与状态审核
+
+用户要求：「待翻译列表里面 翻译语气选项不要了 放大弹框页面至占屏幕60% 里面把分类也加上 每一行都可以填翻译规则 翻译完的就根据状态出现审核按钮」。
+- 前端（`screen-mockup-dialog.tsx`）：
+  - 删除待翻译弹窗内的翻译语气下拉，统一翻译固定使用默认语气。
+  - 弹窗尺寸改为 `60vw × 60vh`（窄屏回退 `94vw × 85svh`）。
+  - 每行显示控件分类 Badge（`controlCategoryLabel`，空为「未分类」）与状态 `StatusBadge`（未翻译显示 `UNTRANSLATED`）。
+  - 每行新增「翻译规则」输入框（`data-mockup-queue-rule`，最多 500 字），规则随该条翻译请求发送；翻译进行中禁用。
+  - 统一翻译成功的条目不再移出队列，而是回填 `entryId` / 译文并将状态置为 `DRAFT`；状态为 `DRAFT` 或
+    `PENDING_REVIEW` 时行内出现「审核通过」按钮（`data-mockup-queue-approve`），点击调用
+    `POST /projects/:id/translations/review { decision: 'APPROVE' }`，成功后状态变 `APPROVED`、按钮消失；
+    `APPROVED` 条目不再参与统一翻译（「统一翻译（n）」按可翻译条数计，全通过时禁用）。失败条目保留并显示原因。
+- 后端：`packages/contracts/src/ai-policy.ts` 新增 `AI_KEY_RULE_MAX = 500` 与 `keyRuleConditionLine`
+  （`For this string (<key>): <rule>`，空白折叠、超长截断）；`AiService.draftTranslations` 接受 `rules`
+  并按 namespace+key 附加到对应目标的 `conditions`，进入提示词 `Requirements: …` 并回显 `results[].conditions`；
+  `POST /projects/:id/ai/translate` zod schema 接受 `rules`（每项 `{ key, namespace?, rule }`，rule ≤500，
+  最多 200 项）。`docs/openapi.json` 与 `docs/API.md` 已同步。
+
+**验证**：单元 **786**（+2：`keyRuleConditionLine` 归一化/截断）；`ai-translate.integration.test.ts` 15 条通过
+（+1：接受 `rules`、拒绝超长规则 422）；typecheck、lint、API/web build 通过；本地部署 API 镜像 `b782c4e18449`、
+Web 镜像 `b275912c416b`。无头 Chrome 实测：弹窗宽高均为视口 60%，无语气选择器；条目显示「其他」分类、`DRAFT`
+状态、翻译规则输入框与「审核通过」按钮；填写规则「译文中必须原样包含 RuleProbe」后统一翻译，捕获的
+`POST /ai/translate` 请求包含 `rules`，返回译文含 `RuleProbe`，条目保留在队列且状态为 `DRAFT`；点击「审核通过」
+后状态变为 `APPROVED`、按钮消失、统一翻译计数变 0 并禁用，0 pageerror；测试数据已恢复为原 DRAFT 值。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

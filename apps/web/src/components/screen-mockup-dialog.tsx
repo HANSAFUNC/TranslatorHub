@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ExternalLink, ImageIcon, ListTodo, Monitor, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown, ExternalLink, ImageIcon, ListTodo, Monitor, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
@@ -147,8 +147,16 @@ interface MockupQueueItem {
   locale: string;
   source: string | null;
   value: string | null;
+  /** The entry this string has in the project, once it has one (or already had one when queued). */
+  entryId: string | null;
+  /** Its review status (DRAFT / PENDING_REVIEW / APPROVED / …); null while untranslated. */
+  entryStatus: string | null;
+  /** Control category inferred from the UI page, shown on the row and used by AI conditions. */
+  category: string | null;
   /** The copy as drawn on the UI page, when it differs from the project's source string. */
   text: string | null;
+  /** Per-string instruction typed by the reader; sent only with this string's translation. */
+  rule: string;
   status: MockupQueueStatus;
   error: string | null;
 }
@@ -160,6 +168,8 @@ function queueItemId(locale: string, namespace: string, key: string): string {
 
 /** Strings per model request: small enough to show progress, large enough not to call per row. */
 const QUEUE_BATCH_SIZE = 3;
+/** Matches the API's per-key rule cap (`AI_KEY_RULE_MAX`). */
+const QUEUE_RULE_MAX = 500;
 
 export function ScreenMockupDialog({
   projectId,
@@ -202,8 +212,8 @@ export function ScreenMockupDialog({
   // translated together as drafts from the 「待翻译」 dialog.
   const [queue, setQueue] = useState<MockupQueueItem[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
-  const [queueStyle, setQueueStyle] = useState<string>('default');
   const [queueRunning, setQueueRunning] = useState(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
   const [queueProgress, setQueueProgress] = useState<{ done: number; total: number } | null>(null);
   const [queueSummary, setQueueSummary] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
@@ -215,8 +225,8 @@ export function ScreenMockupDialog({
   useEffect(() => {
     setQueue([]);
     setQueueOpen(false);
-    setQueueStyle('default');
     setQueueRunning(false);
+    setApprovingId(null);
     setQueueProgress(null);
     setQueueSummary(null);
     setQueueError(null);
@@ -390,6 +400,7 @@ export function ScreenMockupDialog({
   );
 
   const queuedIds = useMemo(() => new Set(queue.map((item) => item.id)), [queue]);
+  const translatableCount = useMemo(() => queue.filter((item) => item.entryStatus !== 'APPROVED').length, [queue]);
 
   const addToQueue = useCallback((marker: MockupMarker, targetLocale: string) => {
     if (!targetLocale) return;
@@ -408,7 +419,11 @@ export function ScreenMockupDialog({
               locale: targetLocale,
               source: marker.source,
               value: marker.entry?.value ?? null,
+              entryId: marker.entry?.entryId ?? null,
+              entryStatus: marker.entry?.status ?? null,
+              category: marker.category ?? null,
               text: marker.text,
+              rule: '',
               status: 'pending',
               error: null,
             },
@@ -421,22 +436,57 @@ export function ScreenMockupDialog({
     setQueue((current) => current.filter((item) => item.id !== id));
   }, []);
 
+  const updateQueueRule = useCallback((id: string, rule: string) => {
+    setQueueSummary(null);
+    setQueue((current) => current.map((item) => (item.id === id ? { ...item, rule } : item)));
+  }, []);
+
   const clearQueue = useCallback(() => {
     setQueueSummary(null);
     setQueueError(null);
     setQueue([]);
   }, []);
 
+  /** Approve a translated string from its row; the status badge turns APPROVED and the button goes. */
+  const approveQueueItem = useCallback(
+    async (item: MockupQueueItem) => {
+      if (!item.entryId || approvingId) return;
+      setApprovingId(item.id);
+      setQueueError(null);
+      try {
+        await post(`/projects/${projectId}/translations/review`, {
+          entryIds: [item.entryId],
+          decision: 'APPROVE',
+        });
+        setQueue((current) =>
+          current.map((candidate) =>
+            candidate.id === item.id ? { ...candidate, entryStatus: 'APPROVED' } : candidate,
+          ),
+        );
+        toast.success(`已审核通过：${item.key}（${item.locale}）`);
+        await reloadDetail();
+      } catch (error) {
+        setQueueError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setApprovingId(null);
+      }
+    },
+    [approvingId, projectId, reloadDetail],
+  );
+
   /**
    * Translate every queued string together, through the same AI endpoint the row's AI button uses.
    *
    * Requests are batched and grouped by locale and namespace: the endpoint takes one set of target
    * locales and returns a key without its namespace, so one request only answers one pair of them.
-   * Successful strings leave the queue; failures stay with their message so they can be retried.
+   * Strings already APPROVED are left alone; translated ones stay in the list with their status and
+   * a review button, while failures keep their message so they can be retried.
    */
   const translateQueue = useCallback(async () => {
-    if (queueRunning || !queue.length) return;
-    const items = queue;
+    if (queueRunning) return;
+    const items = queue.filter((item) => item.entryStatus !== 'APPROVED');
+    if (!items.length) return;
+    const itemIds = new Set(items.map((item) => item.id));
     const groups = new Map<string, MockupQueueItem[]>();
     for (const item of items) {
       const groupKey = JSON.stringify([item.locale, item.namespace]);
@@ -448,7 +498,9 @@ export function ScreenMockupDialog({
     setQueueError(null);
     setQueueSummary(null);
     setQueueProgress({ done: 0, total: items.length });
-    setQueue((current) => current.map((item) => ({ ...item, status: 'pending', error: null })));
+    setQueue((current) =>
+      current.map((item) => (itemIds.has(item.id) ? { ...item, status: 'pending', error: null } : item)),
+    );
     let translated = 0;
     let failed = 0;
     let processed = 0;
@@ -460,38 +512,61 @@ export function ScreenMockupDialog({
           setQueue((current) =>
             current.map((item) => (chunkIds.has(item.id) ? { ...item, status: 'translating', error: null } : item)),
           );
+          const rules = chunk
+            .map((item) => ({ key: item.key, namespace: item.namespace, rule: item.rule.trim() }))
+            .filter((entry) => entry.rule.length > 0);
           const result = await post<{
-            results: { key: string; locale: string; value: string; written: boolean; error?: string }[];
+            results: {
+              entryId?: string | null;
+              key: string;
+              locale: string;
+              value: string;
+              written: boolean;
+              error?: string;
+            }[];
           }>(`/projects/${projectId}/ai/translate`, {
             keys: chunk.map((item) => ({ key: item.key, namespace: item.namespace })),
             targetLocales: [chunk[0]!.locale],
             writeDrafts: true,
-            style: queueStyle,
             options: MIN_TRANSLATION_OPTIONS,
+            ...(rules.length ? { rules } : {}),
           });
           const rows = result.results ?? [];
-          const succeeded = new Set<string>();
+          const successes = new Map<string, { entryId: string | null; value: string }>();
           const failures = new Map<string, string>();
           for (const item of chunk) {
             const row = rows.find((candidate) => candidate.key === item.key && candidate.locale === item.locale);
-            if (row && !row.error && row.written) succeeded.add(item.id);
-            else failures.set(item.id, row?.error ?? 'AI 没有返回译文（这条 Key 可能还没有原文）');
+            if (row && !row.error && row.written) {
+              successes.set(item.id, { entryId: row.entryId ?? item.entryId, value: row.value });
+            } else {
+              failures.set(item.id, row?.error ?? 'AI 没有返回译文（这条 Key 可能还没有原文）');
+            }
           }
-          translated += succeeded.size;
+          translated += successes.size;
           failed += failures.size;
           processed += chunk.length;
           setQueue((current) =>
-            current.flatMap((item) => {
-              if (succeeded.has(item.id)) return [];
+            current.map((item) => {
+              const success = successes.get(item.id);
+              if (success) {
+                return {
+                  ...item,
+                  entryId: success.entryId,
+                  value: success.value,
+                  entryStatus: 'DRAFT',
+                  status: 'pending' as const,
+                  error: null,
+                };
+              }
               const failure = failures.get(item.id);
-              return failure ? [{ ...item, status: 'error' as const, error: failure }] : [item];
+              return failure ? { ...item, status: 'error' as const, error: failure } : item;
             }),
           );
           setQueueProgress({ done: processed, total: items.length });
         }
       }
       setQueueSummary(
-        `统一翻译完成：${translated} 条草稿${failed ? `，${failed} 条失败（保留在队列里，可重试）` : ''}`,
+        `统一翻译完成：${translated} 条草稿${failed ? `，${failed} 条失败（保留在队列里，可重试）` : '，可在行内点「审核通过」'}`,
       );
       if (translated) toast.success(`统一翻译完成：${translated} 条草稿${failed ? `，${failed} 条失败` : ''}`);
     } catch (error) {
@@ -507,7 +582,7 @@ export function ScreenMockupDialog({
       setQueueProgress(null);
       if (translated) await reloadDetail();
     }
-  }, [projectId, queue, queueRunning, queueStyle, reloadDetail]);
+  }, [projectId, queue, queueRunning, reloadDetail]);
 
   /**
    * The replica's frame, and what the browser measured inside it.
@@ -1143,38 +1218,14 @@ UI 页面：${marker.text}` : ''}`;
     >
       <DialogContent
         data-mockup-queue-dialog
-        className="flex max-h-[86svh] w-[min(94vw,44rem)] max-w-[min(94vw,44rem)] flex-col gap-3 sm:max-w-[44rem]"
+        className="flex h-[60vh] max-h-[60vh] w-[60vw] max-w-[60vw] flex-col gap-3 max-sm:h-[85svh] max-sm:max-h-[85svh] max-sm:w-[94vw] max-sm:max-w-[94vw] sm:max-w-[60vw]"
       >
         <DialogHeader className="shrink-0">
           <DialogTitle>待翻译文案（{queue.length}）</DialogTitle>
           <DialogDescription>
-            从 UI 页面加入的文案集中在这里，可统一下发给 AI 翻译为草稿；AI 只写草稿，不会改变审核状态。
+            从 UI 页面加入的文案集中在这里，每行可填写翻译规则，再统一下发给 AI 翻译为草稿；翻译完成后按状态显示审核按钮。
           </DialogDescription>
         </DialogHeader>
-        {queue.length ? (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Label htmlFor="mockup-queue-style" className="text-xs">
-                翻译语气
-              </Label>
-              <Select value={queueStyle} onValueChange={setQueueStyle} disabled={queueRunning}>
-                <SelectTrigger id="mockup-queue-style" size="sm" className="w-[180px]" data-mockup-queue-style>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {TRANSLATION_STYLES.map((style) => (
-                      <SelectItem key={style.id} value={style.id}>
-                        {style.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-            <span className="text-muted-foreground text-xs">每批最多 {QUEUE_BATCH_SIZE} 条，可中途查看进度</span>
-          </div>
-        ) : null}
         {queueRunning && queueProgress ? (
           <div
             data-mockup-queue-progress
@@ -1189,7 +1240,7 @@ UI 页面：${marker.text}` : ''}`;
             data-mockup-queue-error
             className="border-destructive/30 bg-destructive/5 text-destructive shrink-0 rounded-md border px-3 py-2 text-xs"
           >
-            统一翻译没有完成：{queueError}
+            操作失败：{queueError}
           </div>
         ) : null}
         {queueSummary ? (
@@ -1216,6 +1267,10 @@ UI 页面：${marker.text}` : ''}`;
                       <Badge variant="outline" className="text-[10px]">
                         {localeDisplayName(item.locale)}
                       </Badge>
+                      <Badge variant="muted" className="text-[10px]" title="控件分类（自动推断）">
+                        {item.category ? controlCategoryLabel(item.category) : '未分类'}
+                      </Badge>
+                      <StatusBadge status={item.entryStatus ?? 'UNTRANSLATED'} className="text-[10px]" />
                       {item.status === 'translating' ? (
                         <Badge variant="info" className="text-[10px]">
                           翻译中…
@@ -1238,18 +1293,48 @@ UI 页面：${marker.text}` : ''}`;
                         UI 页面文字：{item.text}
                       </div>
                     ) : null}
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Label htmlFor={`mockup-queue-rule-${index}`} className="text-muted-foreground shrink-0 text-xs">
+                        翻译规则
+                      </Label>
+                      <Input
+                        id={`mockup-queue-rule-${index}`}
+                        data-mockup-queue-rule={item.id}
+                        value={item.rule}
+                        onChange={(event) => updateQueueRule(item.id, event.target.value)}
+                        disabled={queueRunning}
+                        maxLength={QUEUE_RULE_MAX}
+                        placeholder="例如：按钮文案用简短祈使句；品牌名不译"
+                        className="h-8 min-w-0 flex-1 text-xs"
+                      />
+                    </div>
                     {item.error ? <div className="text-destructive mt-1 text-xs">{item.error}</div> : null}
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    data-mockup-queue-remove={item.id}
-                    disabled={queueRunning}
-                    onClick={() => removeFromQueue(item.id)}
-                  >
-                    移出
-                  </Button>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    {item.entryId && (item.entryStatus === 'DRAFT' || item.entryStatus === 'PENDING_REVIEW') ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-mockup-queue-approve={item.id}
+                        disabled={queueRunning || approvingId !== null}
+                        onClick={() => void approveQueueItem(item)}
+                        title="审核通过这条译文（APPROVED）"
+                      >
+                        {approvingId === item.id ? <Spinner /> : <CheckCheck data-icon="inline-start" />}
+                        审核通过
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-mockup-queue-remove={item.id}
+                      disabled={queueRunning}
+                      onClick={() => removeFromQueue(item.id)}
+                    >
+                      移出
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -1278,11 +1363,12 @@ UI 页面：${marker.text}` : ''}`;
               type="button"
               size="sm"
               data-mockup-queue-run
-              disabled={queueRunning || !queue.length}
+              disabled={queueRunning || !translatableCount}
               onClick={() => void translateQueue()}
+              title={queue.length && !translatableCount ? '队列里的条目都已审核通过' : undefined}
             >
               {queueRunning ? <Spinner /> : <Sparkles data-icon="inline-start" />}
-              {queueRunning ? '翻译中…' : `统一翻译（${queue.length}）`}
+              {queueRunning ? '翻译中…' : `统一翻译（${translatableCount}）`}
             </Button>
           </div>
         </DialogFooter>

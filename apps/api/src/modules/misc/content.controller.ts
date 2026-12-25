@@ -9,7 +9,7 @@ import { AuditService } from '../../common/audit.service';
 import { zodBody } from '../../common/zod.pipe';
 import { TranslationsService } from '../translations/translations.service';
 import { AiService, extractTermCandidates, listAiModels, markTranslationMemoryUsed, resolveGlossary, searchTranslationMemory } from '@localehub/domain';
-import { MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS, controlCategorySchema, localeTagSchema } from '@localehub/contracts';
+import { AI_KEY_RULE_MAX, MAX_TRANSLATION_OPTIONS, MIN_TRANSLATION_OPTIONS, controlCategorySchema, localeTagSchema } from '@localehub/contracts';
 
 /**
  * Glossary, translation memory, AI drafting and the platform-wide overview endpoints used by
@@ -81,6 +81,17 @@ const aiTranslateSchema = z
      * each; a key no screen shows is left out while the filter is on.
      */
     categories: z.array(controlCategorySchema).min(1).max(10).optional(),
+    /** Per-key translation rules from the UI page's pending list; each applies only to its string. */
+    rules: z
+      .array(
+        z.object({
+          key: z.string().min(1),
+          namespace: z.string().max(200).optional(),
+          rule: z.string().trim().min(1).max(AI_KEY_RULE_MAX),
+        }),
+      )
+      .max(200)
+      .optional(),
   })
   .refine((body) => Boolean(body.entryIds?.length || body.keys?.length), {
     message: '传 entryIds（已有的条目）或 keys（还没有条目的字符串），至少一个',

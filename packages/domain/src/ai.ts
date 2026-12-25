@@ -11,6 +11,7 @@ import {
   canonicalizeLocaleTag,
   categoryConditionLines,
   classifyControlCategory,
+  keyRuleConditionLine,
   comparePlaceholders,
   contentHash,
   isControlCategory,
@@ -804,6 +805,8 @@ export class AiService {
        * each of them; a key no screen shows is left out while the filter is on.
        */
       categories?: string[] | null;
+      /** Per-key rules from the pending list: each applies only to the string it names. */
+      rules?: { key: string; namespace?: string | null; rule: string }[] | null;
     },
   ) {
     assertRole(actor, projectId, Role.PRODUCT_MANAGER);
@@ -864,6 +867,11 @@ export class AiService {
       // read here in the same transaction as the keys so a save mid-request cannot half-apply.
       const aiPolicy = parseAiPolicy(project.aiPolicy);
       const hasConditions = Object.keys(aiPolicy.categoryConditions ?? {}).length > 0;
+      const ruleIndex = new Map<string, string>();
+      for (const entry of input.rules ?? []) {
+        const line = keyRuleConditionLine(entry.key, entry.rule);
+        if (line) ruleIndex.set(`${entry.namespace ?? ''}\u0000${entry.key}`, line);
+      }
       const targets: Target[] = [];
 
       if (input.entryIds?.length) {
@@ -952,7 +960,10 @@ export class AiService {
           : [];
         const memory =
           memoryIndex.get(`${canonicalizeLocaleTag(target.locale)}\u0000${contentHash(target.source)}`) ?? null;
-        return { ...target, conditions: categoryConditionLines(aiPolicy, categories), memory };
+        const conditions = categoryConditionLines(aiPolicy, categories);
+        const rule = ruleIndex.get(`${target.namespace}\u0000${target.key}`);
+        if (rule) conditions.push(rule);
+        return { ...target, conditions, memory };
       });
       const kept = categoryFilter
         ? annotated.filter((target) => inCategories(categoryIndex!, categoryFilter, target))

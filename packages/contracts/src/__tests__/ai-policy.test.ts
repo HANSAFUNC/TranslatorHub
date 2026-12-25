@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_CONDITION_MAX,
+  AI_KEY_RULE_MAX,
   aiPolicySchema,
   categoryConditionLines,
+  keyRuleConditionLine,
   normalizeAiPolicy,
   parseAiPolicy,
 } from '../ai-policy';
@@ -114,5 +116,20 @@ describe('categoryConditionLines', () => {
     expect(categoryConditionLines(policy, [])).toEqual([]);
     expect(categoryConditionLines(null, ['button'])).toEqual([]);
     expect(categoryConditionLines({}, ['button'])).toEqual([]);
+  });
+});
+
+describe('keyRuleConditionLine', () => {
+  it('names the string and collapses whitespace into one prompt-ready requirement', () => {
+    expect(keyRuleConditionLine('checkout.pay', '  按钮文案不超过 8 个字\n  动词开头  ')).toBe(
+      'For this string (checkout.pay): 按钮文案不超过 8 个字 动词开头',
+    );
+  });
+
+  it('gives nothing for an empty rule and caps an over-long one', () => {
+    expect(keyRuleConditionLine('checkout.pay', '   ')).toBeNull();
+    expect(keyRuleConditionLine('checkout.pay', null)).toBeNull();
+    const line = keyRuleConditionLine('checkout.pay', 'x'.repeat(AI_KEY_RULE_MAX + 20));
+    expect(line).toBe(`For this string (checkout.pay): ${'x'.repeat(AI_KEY_RULE_MAX)}`);
   });
 });
