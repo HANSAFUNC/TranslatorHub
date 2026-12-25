@@ -173,8 +173,6 @@ function queueItemId(locale: string, namespace: string, key: string): string {
   return JSON.stringify([locale, namespace, key]);
 }
 
-/** Strings per model request: small enough to show progress, large enough not to call per row. */
-const QUEUE_BATCH_SIZE = 3;
 /** Matches the API's per-key rule cap (`AI_KEY_RULE_MAX`). */
 const QUEUE_RULE_MAX = 500;
 
@@ -600,12 +598,11 @@ export function ScreenMockupDialog({
   }, [approvingBatch, approvingId, projectId, reviewableItems, reloadDetail]);
 
   /**
-   * Translate every queued string together, through the same AI endpoint the row's AI button uses.
+   * Translate every selected, not-yet-approved string in one model call per target locale.
    *
-   * Requests are batched and grouped by locale and namespace: the endpoint takes one set of target
-   * locales and returns a key without its namespace, so one request only answers one pair of them.
-   * Strings already APPROVED are left alone; translated ones stay in the list with their status and
-   * a review button, while failures keep their message so they can be retried.
+   * The endpoint's `batch` mode puts all of a locale's strings into a single prompt — item-scoped
+   * rules, memory, requirements and glossary stay separate — and returns a JSON map, so the model cost
+   * is tied to the batch rather than the number of rows. Results match on key + namespace + locale.
    */
   const translateQueue = useCallback(async () => {
     if (queueRunning) return;
@@ -614,10 +611,9 @@ export function ScreenMockupDialog({
     const itemIds = new Set(items.map((item) => item.id));
     const groups = new Map<string, MockupQueueItem[]>();
     for (const item of items) {
-      const groupKey = JSON.stringify([item.locale, item.namespace]);
-      const group = groups.get(groupKey);
+      const group = groups.get(item.locale);
       if (group) group.push(item);
-      else groups.set(groupKey, [item]);
+      else groups.set(item.locale, [item]);
     }
     setQueueRunning(true);
     setQueueError(null);
@@ -631,65 +627,69 @@ export function ScreenMockupDialog({
     let processed = 0;
     try {
       for (const group of groups.values()) {
-        for (let index = 0; index < group.length; index += QUEUE_BATCH_SIZE) {
-          const chunk = group.slice(index, index + QUEUE_BATCH_SIZE);
-          const chunkIds = new Set(chunk.map((item) => item.id));
-          setQueue((current) =>
-            current.map((item) => (chunkIds.has(item.id) ? { ...item, status: 'translating', error: null } : item)),
+        const groupIds = new Set(group.map((item) => item.id));
+        setQueue((current) =>
+          current.map((item) => (groupIds.has(item.id) ? { ...item, status: 'translating', error: null } : item)),
+        );
+        const rules = group
+          .map((item) => ({ key: item.key, namespace: item.namespace, rule: item.rule.trim() }))
+          .filter((entry) => entry.rule.length > 0);
+        const result = await post<{
+          results: {
+            entryId?: string | null;
+            namespace?: string;
+            key: string;
+            locale: string;
+            value: string;
+            written: boolean;
+            error?: string;
+          }[];
+        }>(`/projects/${projectId}/ai/translate`, {
+          keys: group.map((item) => ({ key: item.key, namespace: item.namespace })),
+          targetLocales: [group[0]!.locale],
+          writeDrafts: true,
+          batch: true,
+          options: MIN_TRANSLATION_OPTIONS,
+          ...(rules.length ? { rules } : {}),
+        });
+        const rows = result.results ?? [];
+        const successes = new Map<string, { entryId: string | null; value: string }>();
+        const failures = new Map<string, string>();
+        for (const item of group) {
+          const row = rows.find(
+            (candidate) =>
+              candidate.key === item.key &&
+              candidate.locale === item.locale &&
+              (candidate.namespace ?? '') === item.namespace,
           );
-          const rules = chunk
-            .map((item) => ({ key: item.key, namespace: item.namespace, rule: item.rule.trim() }))
-            .filter((entry) => entry.rule.length > 0);
-          const result = await post<{
-            results: {
-              entryId?: string | null;
-              key: string;
-              locale: string;
-              value: string;
-              written: boolean;
-              error?: string;
-            }[];
-          }>(`/projects/${projectId}/ai/translate`, {
-            keys: chunk.map((item) => ({ key: item.key, namespace: item.namespace })),
-            targetLocales: [chunk[0]!.locale],
-            writeDrafts: true,
-            options: MIN_TRANSLATION_OPTIONS,
-            ...(rules.length ? { rules } : {}),
-          });
-          const rows = result.results ?? [];
-          const successes = new Map<string, { entryId: string | null; value: string }>();
-          const failures = new Map<string, string>();
-          for (const item of chunk) {
-            const row = rows.find((candidate) => candidate.key === item.key && candidate.locale === item.locale);
-            if (row && !row.error && row.written) {
-              successes.set(item.id, { entryId: row.entryId ?? item.entryId, value: row.value });
-            } else {
-              failures.set(item.id, row?.error ?? 'AI 没有返回译文（这条 Key 可能还没有原文）');
-            }
+          if (row && !row.error && row.written) {
+            successes.set(item.id, { entryId: row.entryId ?? item.entryId, value: row.value });
+          } else {
+            failures.set(item.id, row?.error ?? 'AI 没有返回译文（这条 Key 可能还没有原文）');
           }
-          translated += successes.size;
-          failed += failures.size;
-          processed += chunk.length;
-          setQueue((current) =>
-            current.map((item) => {
-              const success = successes.get(item.id);
-              if (success) {
-                return {
-                  ...item,
-                  entryId: success.entryId,
-                  value: success.value,
-                  entryStatus: 'DRAFT',
-                  translated: true,
-                  status: 'pending' as const,
-                  error: null,
-                };
-              }
-              const failure = failures.get(item.id);
-              return failure ? { ...item, status: 'error' as const, error: failure } : item;
-            }),
-          );
-          setQueueProgress({ done: processed, total: items.length });
         }
+        translated += successes.size;
+        failed += failures.size;
+        processed += group.length;
+        setQueue((current) =>
+          current.map((item) => {
+            const success = successes.get(item.id);
+            if (success) {
+              return {
+                ...item,
+                entryId: success.entryId,
+                value: success.value,
+                entryStatus: 'DRAFT',
+                translated: true,
+                status: 'pending' as const,
+                error: null,
+              };
+            }
+            const failure = failures.get(item.id);
+            return failure ? { ...item, status: 'error' as const, error: failure } : item;
+          }),
+        );
+        setQueueProgress({ done: processed, total: items.length });
       }
       setQueueSummary(
         `统一翻译完成：${translated} 条草稿${failed ? `，${failed} 条失败（保留在队列里，可重试）` : '，可在行内点「审核通过」'}`,

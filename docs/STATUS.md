@@ -4246,6 +4246,25 @@ Web 镜像 `b275912c416b`。无头 Chrome 实测：弹窗宽高均为视口 60%�
 点「审核通过（1）」后第一条状态变 `APPROVED`、行内按钮与批量按钮消失、统一翻译计数变 0 并禁用，0 pageerror；
 测试数据已恢复为原 DRAFT 值。
 
+### 1.130 待翻译队列多选统一翻译改为一次模型调用
+
+用户反馈：「这种可以改成一次性吗 这样会调用多次模型 不划算」。
+- 后端：`POST /projects/:projectId/ai/translate` 新增可选 `batch: true`。开启后 `AiService.draftTranslations`
+  把所有目标放进**一次模型调用**：`PiProvider.translateOptionsBatch` 通过 `translationBatchPrompt`
+  把每条目标（id、key、源/目标语言、原文、数量、逐条规则/分类条件、翻译记忆、术语）作为一个 JSON 数组下发，
+  要求模型返回 `{"item-1": [...], ...}` 映射；`parseTranslationBatch` 解析并按条过滤重复/丢占位符候选。
+  每条目标仍独立写入 DRAFT、独立返回 `results[]`（新增 `namespace` 字段，避免同名 Key 跨 namespace 回填错位）。
+  `batch` 未开启时保持原来的逐条调用行为不变。
+- 前端：切换待翻译队列不再按 3 条一批循环；按目标语言分组，每组所有已勾选且未通过条目以一次
+  `batch: true` 请求发送（响应按 key + namespace + locale 回填），同语言一次模型调用完成。预算/进度按分组更新。
+
+**验证**：单元 **789**（+3：批量提示词、批量解析、`PiProvider.translateOptionsBatch` 单次调用映射）；
+`ai-translate.integration.test.ts` **16** 条通过（+1：`batch: true` 接受）；typecheck、lint、API/web build 通过；
+本地部署 API 镜像 `71580b70f12e`、Web 镜像 `a7ac3a7aa7db`。无头 Chrome 实测同时勾选 2 条并各填规则后点统一翻译：
+只发出 **1 个** `POST /ai/translate` 请求（`keys` 2 条、`batch: true`、`rules` 2 条），一次模型调用返回两条译文
+（分别包含各自规则的 `BatchAlpha` / `BatchBeta`），两条都出现翻译变动并保持 DRAFT，0 pageerror；测试条目已恢复原值
+（`course.progress` DRAFT、`course.title` PENDING_REVIEW）。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

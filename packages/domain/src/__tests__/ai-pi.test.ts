@@ -432,6 +432,39 @@ describe('translation candidates', () => {
     expect(captured.prompts![1]).toContain('Requirements: For button (按钮) controls: 不超过 8 个字');
   });
 
+  it('translates all items in one model call and maps candidates by item id', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () =>
+        fakeSdk(captured, [
+          '{"item-1":["Pay now","Pay","Complete payment"],"item-2":["Go back","Return","Back"]}',
+        ]),
+    });
+    const result = await provider.translateOptionsBatch({
+      style: style('default'),
+      items: [
+        {
+          id: 'item-1',
+          key: 'pay',
+          text: '立即支付',
+          sourceLocale: 'zh-CN',
+          targetLocale: 'en-US',
+          count: 3,
+          conditions: ['For button (按钮) controls: 简短'],
+        },
+        { id: 'item-2', key: 'back', text: '返回', sourceLocale: 'zh-CN', targetLocale: 'en-US', count: 3 },
+      ],
+    });
+    expect(captured.prompts).toHaveLength(1);
+    expect(captured.prompts![0]).toContain('立即支付');
+    expect(captured.prompts![0]).toContain('返回');
+    expect(captured.prompts![0]).toContain('For button (按钮) controls: 简短');
+    expect(result.options['item-1']).toEqual(['Pay now', 'Pay', 'Complete payment']);
+    expect(result.options['item-2']).toEqual(['Go back', 'Return', 'Back']);
+  });
+
   it('falls back to one value when the model will not produce a list', async () => {
     const captured: Captured = {};
     const provider = new PiProvider({

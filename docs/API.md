@@ -310,7 +310,7 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 | GET    | `/projects/:projectId/qa/issues`    | 问题列表                      |
 | GET    | `/projects/:projectId/qa/report`    | 按规则/语言聚合报告           |
 | GET    | `/projects/:projectId/ai/models`    | 可选模型列表：`{ models: [{ provider, model, name }], defaultModel: { provider, model } \| null }`；合并 pi 可用目录与当前模型网关的 `/models`（8s 超时、失败时回退到环境模型） |
-| POST   | `/projects/:projectId/ai/translate` | AI 生成草稿：`entryIds` **或** `keys`（还没有条目的字符串）+ `style`（`default`/`concise`/`playful`/`formal`/`custom:<说明>`）+ `options`（3–5，默认 3）。`writeDrafts: false` 只返回候选 `results[].options`；`writeDrafts: true` 把第一条写成 DRAFT；再带 `chosen: "<候选>"` 则按它写、**不再调模型**。可带 `categories`（控件分类 id 数组）只翻出现在这些控件上的 Key；可带 `rules`（`[{ key, namespace?, rule }]`，每条 ≤500 字、最多 200 条）给指定 Key 附加上下文规则，规则进入该条提示词并回显在 `results[].conditions`（`For this string (key): …`） |
+| POST   | `/projects/:projectId/ai/translate` | AI 生成草稿：`entryIds` **或** `keys`（还没有条目的字符串）+ `style`（`default`/`concise`/`playful`/`formal`/`custom:<说明>`）+ `options`（3–5，默认 3）。`writeDrafts: false` 只返回候选 `results[].options`；`writeDrafts: true` 把第一条写成 DRAFT；再带 `chosen: "<候选>"` 则按它写、**不再调模型**。可带 `categories`（控件分类 id 数组）只翻出现在这些控件上的 Key；可带 `rules`（`[{ key, namespace?, rule }]`，每条 ≤500 字、最多 200 条）给指定 Key 附加上下文规则，规则进入该条提示词并回显在 `results[].conditions`（`For this string (key): …`）；可带 `batch: true` 把所有目标放进**一次模型调用**并返回 JSON 映射（每条仍保留自己的语言、规则、记忆与术语），`results[]` 增加 `namespace` |
 | POST   | `/projects/:projectId/ai/translate-missing` | 一键增量翻译：只翻这个语言里**没有条目或值为空**的 Key（选择在服务端做），每次最多 20 条，返回 `{ translated, failed, remaining }`；编辑器按批循环并显示进度。可带 `categories` 限定控件分类（`remaining` 也按该过滤计） |
 | POST   | `/projects/:projectId/ai/review`    | AI 审核建议（只读，advisory） |
 

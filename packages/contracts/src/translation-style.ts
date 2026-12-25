@@ -220,6 +220,80 @@ export function translationOptionsPrompt(input: {
   return { system, user };
 }
 
+export interface TranslationBatchPromptItem {
+  /** Stable id the model must echo as the JSON object key (for example `item-1`). */
+  id: string;
+  key?: string;
+  sourceLocale: string;
+  targetLocale: string;
+  source: string;
+  count: number;
+  glossary?: string;
+  conditions?: readonly string[];
+  memory?: readonly string[];
+}
+
+/**
+ * One model call for many strings, each with its own locale, requirements, memory and glossary.
+ *
+ * The pending-translation queue used to call the model once per selected key. Everything in one
+ * prompt keeps the model cost proportional to the batch rather than the number of rows, while the
+ * item-scoped fields keep one string's rule or memory from bleeding into its neighbours.
+ */
+export function translationBatchPrompt(input: {
+  style: ResolvedTranslationStyle;
+  items: readonly TranslationBatchPromptItem[];
+}): { system: string; user: string } {
+  const system =
+    'You are a professional software localisation engine. ' +
+    'Translate every item in the JSON array below and return one JSON object mapping each item id to an array of exactly the requested number of candidate translations. ' +
+    'Return JSON only — no prose, no numbering, no markdown fences. ' +
+    "Apply each item's own sourceLocale, targetLocale, requirements, memory and glossary only to that item. " +
+    'Every candidate must preserve every placeholder and markup token exactly as it appears in that item\'s source ' +
+    '(%s, %1$s, {name}, {{name}}, <b>…</b>), and no candidate for one item may repeat another. ' +
+    'Candidates for an item should differ in wording, not in meaning.' +
+    (input.style.instruction ? ` Style: ${input.style.instruction}` : '');
+  const items = input.items.map((item) => ({
+    id: item.id,
+    ...(item.key ? { key: item.key } : {}),
+    sourceLocale: item.sourceLocale,
+    targetLocale: item.targetLocale,
+    count: item.count,
+    source: item.source,
+    ...(item.conditions?.length ? { requirements: item.conditions } : {}),
+    ...(item.memory?.length ? { memory: item.memory } : {}),
+    ...(item.glossary ? { glossary: item.glossary } : {}),
+  }));
+  const user = `Items:\n${JSON.stringify(items, null, 2)}\n\nReturn one JSON object: {"<id>": ["candidate 1", "candidate 2", "candidate 3"], ...}`;
+  return { system, user };
+}
+
+/** Read the JSON object a batch prompt asks for, filtering each item's candidates like the single call. */
+export function parseTranslationBatch(
+  raw: string,
+  items: readonly { id: string; count: number; text: string }[],
+): Record<string, string[]> {
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const record = parsed as Record<string, unknown>;
+  const result: Record<string, string[]> = {};
+  for (const item of items) {
+    const value = record[item.id];
+    if (!Array.isArray(value)) continue;
+    const options = parseTranslationOptions(JSON.stringify(value), item.count, item.text);
+    if (options.length) result[item.id] = options;
+  }
+  return result;
+}
+
 /** The follow-up when the first answer came back short: name what was already given. */
 export function translationTopUpPrompt(input: {
   text: string;

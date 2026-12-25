@@ -92,6 +92,8 @@ const aiTranslateSchema = z
       )
       .max(200)
       .optional(),
+    /** Translate every target in one model call and return a JSON map, instead of one call per target. */
+    batch: z.boolean().optional(),
   })
   .refine((body) => Boolean(body.entryIds?.length || body.keys?.length), {
     message: '传 entryIds（已有的条目）或 keys（还没有条目的字符串），至少一个',

@@ -16,8 +16,10 @@ import {
   contentHash,
   isControlCategory,
   parseAiPolicy,
+  parseTranslationBatch,
   parseTranslationOptions,
   resolveTranslationStyle,
+  translationBatchPrompt,
   translationOptionsPrompt,
   translationStyleIds,
   translationTopUpPrompt,
@@ -136,6 +138,24 @@ export interface AiProvider {
     /** Same-source lines from the organisation's translation memory, offered as reference. */
     memory?: readonly string[];
   }): Promise<{ options: string[]; provider: string }>;
+  /**
+   * Translate several strings in one model call. Each item keeps its own locale, requirements,
+   * memory and glossary; the returned map is keyed by the caller's item id.
+   */
+  translateOptionsBatch(input: {
+    style: ResolvedTranslationStyle;
+    items: {
+      id: string;
+      key?: string;
+      text: string;
+      sourceLocale: string;
+      targetLocale: string;
+      count: number;
+      glossary?: string;
+      conditions?: readonly string[];
+      memory?: readonly string[];
+    }[];
+  }): Promise<{ options: Record<string, string[]>; provider: string }>;
   review(input: { source: string; target: string; targetLocale: string }): Promise<{ issues: { code: string; message: string; severity: 'ERROR' | 'WARNING' | 'INFO' }[]; provider: string }>;
 }
 
@@ -504,6 +524,47 @@ export class PiProvider implements AiProvider {
     return { options: options.slice(0, Math.min(input.count, MAX_TRANSLATION_OPTIONS)), provider: this.id };
   }
 
+  async translateOptionsBatch(input: {
+    style: ResolvedTranslationStyle;
+    items: {
+      id: string;
+      key?: string;
+      text: string;
+      sourceLocale: string;
+      targetLocale: string;
+      count: number;
+      glossary?: string;
+      conditions?: readonly string[];
+      memory?: readonly string[];
+    }[];
+  }): Promise<{ options: Record<string, string[]>; provider: string }> {
+    if (!input.items.length) return { options: {}, provider: this.id };
+    const prompt = translationBatchPrompt({
+      style: input.style,
+      items: input.items.map((item) => ({
+        id: item.id,
+        key: item.key,
+        sourceLocale: item.sourceLocale,
+        targetLocale: item.targetLocale,
+        source: item.text,
+        count: item.count,
+        glossary: item.glossary,
+        conditions: item.conditions,
+        memory: item.memory,
+      })),
+    });
+    const raw = await this.complete(prompt.system, prompt.user);
+    const options = parseTranslationBatch(raw, input.items);
+    if (!Object.keys(options).length) {
+      throw new LocaleHubError(
+        ErrorCode.INTERNAL_ERROR,
+        `AI batch translation returned no parseable result: ${raw.slice(0, 200)}`,
+        502,
+      );
+    }
+    return { options, provider: this.id };
+  }
+
   async review(input: { source: string; target: string; targetLocale: string }) {
     const raw = await this.complete(
       'You review software translations. Reply with JSON only: ' +
@@ -807,6 +868,8 @@ export class AiService {
       categories?: string[] | null;
       /** Per-key rules from the pending list: each applies only to the string it names. */
       rules?: { key: string; namespace?: string | null; rule: string }[] | null;
+      /** Put every target into one model call instead of calling the model once per target. */
+      batch?: boolean | null;
     },
   ) {
     assertRole(actor, projectId, Role.PRODUCT_MANAGER);
@@ -979,6 +1042,7 @@ export class AiService {
 
     const results: {
       entryId: string | null;
+      namespace: string;
       key: string;
       locale: string;
       /** The first candidate — and, when drafts are written, the value that was written. */
@@ -994,11 +1058,55 @@ export class AiService {
       error?: string;
     }[] = [];
 
+    const glossaryFor = (locale: string) =>
+      context.glossary
+        .map((term) => ({ term, translation: termTarget(term, locale) }))
+        .filter(
+          (pair): pair is { term: (typeof context.glossary)[number]; translation: string } =>
+            pair.translation !== null,
+        )
+        .map((pair) => ({
+          term: pair.term.term,
+          translation: pair.translation,
+          caseSensitive: pair.term.caseSensitive,
+          forbidden: pair.term.forbiddenTargets?.[locale] ?? [],
+        }));
     const chosen = input.chosen?.trim();
-    for (const target of context.targets) {
+    const useBatch = Boolean(input.batch) && !chosen;
+    let batchOptions: Record<string, string[]> | null = null;
+    let batchError: string | null = null;
+    if (useBatch) {
+      const asks = context.targets
+        .map((target, index) => ({ target, index, id: `item-${index + 1}` }))
+        .filter(({ target }) => Boolean(target.source));
+      if (asks.length) {
+        try {
+          const result = await provider.translateOptionsBatch({
+            style,
+            items: asks.map(({ target, id }) => ({
+              id,
+              key: target.key,
+              text: target.source,
+              sourceLocale: context.sourceLocale,
+              targetLocale: target.locale,
+              count: requested,
+              glossary: formatGlossary(glossaryFor(target.locale)),
+              conditions: target.conditions,
+              memory: target.memory ? [`${target.source} => ${target.memory.targetText}`] : undefined,
+            })),
+          });
+          batchOptions = result.options;
+        } catch (error) {
+          batchError = error instanceof Error ? error.message : String(error);
+        }
+      }
+    }
+    for (let targetIndex = 0; targetIndex < context.targets.length; targetIndex += 1) {
+      const target = context.targets[targetIndex]!;
       if (!target.source) {
         results.push({
           entryId: target.entryId,
+          namespace: target.namespace,
           key: target.key,
           locale: target.locale,
           value: '',
@@ -1020,6 +1128,7 @@ export class AiService {
         if (mismatch.missing.length) {
           results.push({
             entryId: target.entryId,
+            namespace: target.namespace,
             key: target.key,
             locale: target.locale,
             value: '',
@@ -1033,6 +1142,24 @@ export class AiService {
           continue;
         }
         options = [chosen];
+      } else if (useBatch) {
+        if (batchError) {
+          results.push({
+            entryId: target.entryId,
+            namespace: target.namespace,
+            key: target.key,
+            locale: target.locale,
+            value: '',
+            options: [],
+            provider: provider.id,
+            style: style.id,
+            conditions: target.conditions,
+            written: false,
+            error: batchError,
+          });
+          continue;
+        }
+        options = batchOptions?.[`item-${targetIndex + 1}`] ?? [];
       } else {
         try {
           // Always the options path, even for a caller that wants one: it is the same model call the
@@ -1046,19 +1173,12 @@ export class AiService {
             style,
             conditions: target.conditions,
             memory: target.memory ? [`${target.source} => ${target.memory.targetText}`] : undefined,
-            glossary: context.glossary
-              .map((term) => ({ term, translation: termTarget(term, target.locale) }))
-              .filter((pair): pair is { term: (typeof context.glossary)[number]; translation: string } => pair.translation !== null)
-              .map((pair) => ({
-                term: pair.term.term,
-                translation: pair.translation,
-                caseSensitive: pair.term.caseSensitive,
-                forbidden: pair.term.forbiddenTargets?.[target.locale] ?? [],
-              })),
+            glossary: glossaryFor(target.locale),
           }));
         } catch (error) {
           results.push({
             entryId: target.entryId,
+            namespace: target.namespace,
             key: target.key,
             locale: target.locale,
             value: '',
@@ -1076,6 +1196,7 @@ export class AiService {
       if (!options.length) {
         results.push({
           entryId: target.entryId,
+          namespace: target.namespace,
           key: target.key,
           locale: target.locale,
           value: '',
@@ -1136,6 +1257,7 @@ export class AiService {
 
       results.push({
         entryId,
+        namespace: target.namespace,
         key: target.key,
         locale: target.locale,
         value: text,

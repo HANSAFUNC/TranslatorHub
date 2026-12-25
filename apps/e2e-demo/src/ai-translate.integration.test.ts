@@ -176,6 +176,21 @@ describe('AI drafting contract', () => {
     expect(response.body.data!.results).toEqual([]);
   }, 30_000);
 
+  it('accepts batch mode and returns an empty result for unknown keys without calling a model', async () => {
+    const response = await call<{ results: unknown[] }>(`/projects/${projectId}/ai/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {
+        keys: [{ key: 'not.in.this.project' }, { key: 'also.missing' }],
+        targetLocales: ['ja-JP'],
+        writeDrafts: false,
+        batch: true,
+      },
+    });
+    expect(response.status, JSON.stringify(response.body.error)).toBe(201);
+    expect(response.body.data!.results).toEqual([]);
+  }, 30_000);
+
   it('accepts per-key rules and refuses an oversized one', async () => {
     const accepted = await call<{ results: unknown[] }>(`/projects/${projectId}/ai/translate`, {
       method: 'POST',

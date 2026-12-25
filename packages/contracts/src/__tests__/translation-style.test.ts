@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseTranslationBatch,
   parseTranslationOptions,
   resolveTranslationStyle,
+  translationBatchPrompt,
   translationOptionsPrompt,
   translationStyleIds,
 } from '../translation-style';
@@ -132,5 +134,51 @@ describe('translationOptionsPrompt', () => {
       conditions: ['For button (按钮) controls: 不超过 8 个字'],
     });
     expect(system).toContain('Requirements: For button (按钮) controls: 不超过 8 个字');
+  });
+});
+
+describe('translationBatchPrompt and parseTranslationBatch', () => {
+  it('keeps every item\'s own source, locale, requirements, memory and glossary in one prompt', () => {
+    const { system, user } = translationBatchPrompt({
+      style: resolveTranslationStyle('default')!,
+      items: [
+        {
+          id: 'item-1',
+          key: 'pay',
+          sourceLocale: 'zh-CN',
+          targetLocale: 'en-US',
+          source: '确定',
+          count: 3,
+          conditions: ['For button (按钮) controls: 不超过 8 个字'],
+        },
+        {
+          id: 'item-2',
+          key: 'cancel',
+          sourceLocale: 'zh-CN',
+          targetLocale: 'ja-JP',
+          source: '取消',
+          count: 3,
+          memory: ['取消 => キャンセル'],
+          glossary: '确定 => Confirm',
+        },
+      ],
+    });
+    expect(system).toContain('JSON object');
+    expect(system).toContain('no candidate for one item may repeat another');
+    expect(user).toContain('item-1');
+    expect(user).toContain('item-2');
+    expect(user).toContain('不超过 8 个字');
+    expect(user).toContain('キャンセル');
+    expect(user).toContain('确定 => Confirm');
+  });
+
+  it('reads the JSON map, filters placeholders per item and ignores missing ids', () => {
+    const items = [
+      { id: 'item-1', count: 3, text: '购物车里有 %d 件商品' },
+      { id: 'item-2', count: 3, text: '确定' },
+    ];
+    const raw = '\u0060\u0060\u0060json\n{"item-1":["%d items","no placeholder","%d things in cart"],"item-3":["x"]}\n\u0060\u0060\u0060';
+    expect(parseTranslationBatch(raw, items)).toEqual({ 'item-1': ['%d items', '%d things in cart'] });
+    expect(parseTranslationBatch('not json', items)).toEqual({});
   });
 });
