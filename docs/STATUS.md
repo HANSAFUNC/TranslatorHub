@@ -4189,6 +4189,17 @@ PENDING_REVIEW 的 `course.title`，无头 Chrome 实测按钮初始禁用「AI 
 列表刷新且状态变为 DRAFT；随后通过 API 把 `course.title` 恢复为原值并重新提交到 PENDING_REVIEW。终版镜像复核
 打开/取消弹窗 URL 保持 `/review`，0 pageerror。
 
+### 1.127 左上角当前项目下拉框调整右侧箭头间距
+
+用户要求：「调整下当前项目 下拉框右边箭头的右间距」。
+- `ProjectSwitcher` 的原生 `<select>` 改为 `appearance-none` + 自绘 `ChevronDown`（绝对定位 `right-3`，即箭头
+  距右边框 12px，尺寸 `size-3.5`，`pr-8` 留出文字与箭头间距）；保留原生下拉交互与无障碍属性，左侧 `pl-2`
+  保持原样，项目名在侧栏宽度下仍完整显示。
+
+**验证**：单元 784、typecheck、lint、web build 通过；本地部署 Web 镜像 \`a74b03c89ef6\`（marker
+\`pl-2 pr-8 text-sm\`）；无头 Chrome 实测：`padding-right: 32px`、箭头距右边框 12px、文字与箭头间距 8.33px、
+文本宽度 180.67px 小于可用宽度 181px（不截断），截图确认箭头右侧留白，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

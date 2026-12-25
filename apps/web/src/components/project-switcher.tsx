@@ -1,6 +1,6 @@
 'use client';
 
-import { Boxes } from 'lucide-react';
+import { Boxes, ChevronDown } from 'lucide-react';
 
 import { useSelectedProject } from '@/components/project-context';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -24,22 +24,28 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         <Boxes className="size-3" />
         当前项目
       </span>
-      <select
-        aria-label="切换项目"
-        data-project-switcher-select
-        value={projectId}
-        onChange={(event) => {
-          selectProject(event.target.value);
-          onNavigate?.();
-        }}
-        className="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px]"
-      >
-        {projects.map((project) => (
-          <option key={project.id} value={project.id}>
-            {project.name}
-          </option>
-        ))}
-      </select>
+      <div className="relative">
+        <select
+          aria-label="切换项目"
+          data-project-switcher-select
+          value={projectId}
+          onChange={(event) => {
+            selectProject(event.target.value);
+            onNavigate?.();
+          }}
+          className="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full appearance-none rounded-md border py-0 pl-2 pr-8 text-sm shadow-xs outline-none focus-visible:ring-[3px]"
+        >
+          {projects.map((project) => (
+            <option key={project.id} value={project.id}>
+              {project.name}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          aria-hidden
+          className="text-foreground pointer-events-none absolute top-1/2 right-3 size-3.5 -translate-y-1/2 opacity-60"
+        />
+      </div>
     </label>
   );
 }
