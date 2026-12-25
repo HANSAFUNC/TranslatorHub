@@ -4225,6 +4225,27 @@ Web 镜像 `b275912c416b`。无头 Chrome 实测：弹窗宽高均为视口 60%�
 `POST /ai/translate` 请求包含 `rules`，返回译文含 `RuleProbe`，条目保留在队列且状态为 `DRAFT`；点击「审核通过」
 后状态变为 `APPROVED`、按钮消失、统一翻译计数变 0 并禁用，0 pageerror；测试数据已恢复为原 DRAFT 值。
 
+### 1.129 待翻译队列：展示翻译变动、全选/单选（默认全选）与批量审核
+
+用户要求：「要把翻译变动也展示出来 这个可以全选也可以单选 默认全选」。
+- 前端（`screen-mockup-dialog.tsx`）：
+  - 队列条目新增 `initialValue`（加入时旧译文快照）、`translated`、`selected`（加入时默认 `true`）。
+  - 翻译成功后条目保留并在行内展示「翻译变动」（`data-mockup-queue-change`）：旧译文与新译文对照，改动中间段
+    用删除线/绿色高亮标出（`diffPieces` 按公共前缀/后缀截取，支持「未翻译」到新译文），译文未变时显示「译文未变」。
+  - 每条待翻译行前新增复选框（`data-mockup-queue-select`），列表上方新增「全选」复选框与已选计数
+    （`data-mockup-queue-select-all`，部分选中为 indeterminate 状态），默认全选；统一翻译只处理已勾选且未
+    `APPROVED` 的条目，「统一翻译（n）」按已选可翻译条数计。
+  - 底部新增「审核通过（n）」批量按钮（`data-mockup-queue-approve-selected`），对已勾选且状态为 `DRAFT` /
+    `PENDING_REVIEW` 的条目调用一次 `POST /projects/:id/translations/review` 批量通过，更新状态并刷新；行内
+    「审核通过」按钮保留。翻译/审核进行中禁用勾选与操作。
+
+**验证**：单元 786（无新增后端逻辑）、typecheck、lint、web build 通过；本地部署 Web 镜像 `6ffd1a52f06c`。
+无头 Chrome 在 Screen coverage 项目实测：加入两条后默认「全选（已选 2/2）」、统一翻译（2）/审核通过（2）；取消
+第二条后变「全选（已选 1/2）」、indeterminate、计数变为 1；点全选恢复 2/2；保留第一条并填规则后统一翻译，
+第一条出现「翻译变动：旧译文 Course progress → 新译文 DeltaProbe: …」并保持 `DRAFT`，未勾选的第二条无变动；
+点「审核通过（1）」后第一条状态变 `APPROVED`、行内按钮与批量按钮消失、统一翻译计数变 0 并禁用，0 pageerror；
+测试数据已恢复为原 DRAFT 值。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

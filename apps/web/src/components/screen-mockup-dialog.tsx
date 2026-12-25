@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -157,6 +158,12 @@ interface MockupQueueItem {
   text: string | null;
   /** Per-string instruction typed by the reader; sent only with this string's translation. */
   rule: string;
+  /** The translation before this queue run, kept to show the change once translated. */
+  initialValue: string | null;
+  /** True once this queue run has written a translation for the string. */
+  translated: boolean;
+  /** Checked for unified translation and batch approval; new items start selected. */
+  selected: boolean;
   status: MockupQueueStatus;
   error: string | null;
 }
@@ -170,6 +177,65 @@ function queueItemId(locale: string, namespace: string, key: string): string {
 const QUEUE_BATCH_SIZE = 3;
 /** Matches the API's per-key rule cap (`AI_KEY_RULE_MAX`). */
 const QUEUE_RULE_MAX = 500;
+
+/** The changed middle between two strings, with their shared prefix and suffix kept for display. */
+function diffPieces(before: string, after: string): { prefix: string; removed: string; added: string; suffix: string } {
+  const a = Array.from(before);
+  const b = Array.from(after);
+  let start = 0;
+  const maxStart = Math.min(a.length, b.length);
+  while (start < maxStart && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1;
+    endB -= 1;
+  }
+  return {
+    prefix: a.slice(0, start).join(''),
+    removed: a.slice(start, endA).join(''),
+    added: b.slice(start, endB).join(''),
+    suffix: a.slice(endA).join(''),
+  };
+}
+
+/** Old -> new translation with the changed middle highlighted, for the queue's diff panel. */
+function TranslationChange({ before, after }: { before: string | null; after: string | null }) {
+  const oldText = before ?? '';
+  const newText = after ?? '';
+  if (oldText === newText) return <div className="text-muted-foreground text-xs">译文未变</div>;
+  const diff = diffPieces(oldText, newText);
+  return (
+    <div className="flex flex-col gap-1 text-xs">
+      <div className="flex items-start gap-1.5">
+        <span className="text-muted-foreground w-12 shrink-0">旧译文</span>
+        <span className="min-w-0 break-words">
+          {oldText ? (
+            <>
+              {diff.prefix}
+              {diff.removed ? (
+                <del className="bg-destructive/10 text-destructive rounded px-0.5 line-through">{diff.removed}</del>
+              ) : null}
+              {diff.suffix}
+            </>
+          ) : (
+            <span className="text-muted-foreground italic">（未翻译）</span>
+          )}
+        </span>
+      </div>
+      <div className="flex items-start gap-1.5">
+        <span className="text-muted-foreground w-12 shrink-0">新译文</span>
+        <span className="min-w-0 break-words">
+          {diff.prefix}
+          {diff.added ? (
+            <ins className="bg-success-muted text-success rounded px-0.5 no-underline">{diff.added}</ins>
+          ) : null}
+          {diff.suffix}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function ScreenMockupDialog({
   projectId,
@@ -214,6 +280,7 @@ export function ScreenMockupDialog({
   const [queueOpen, setQueueOpen] = useState(false);
   const [queueRunning, setQueueRunning] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [approvingBatch, setApprovingBatch] = useState(false);
   const [queueProgress, setQueueProgress] = useState<{ done: number; total: number } | null>(null);
   const [queueSummary, setQueueSummary] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
@@ -227,6 +294,7 @@ export function ScreenMockupDialog({
     setQueueOpen(false);
     setQueueRunning(false);
     setApprovingId(null);
+    setApprovingBatch(false);
     setQueueProgress(null);
     setQueueSummary(null);
     setQueueError(null);
@@ -400,7 +468,22 @@ export function ScreenMockupDialog({
   );
 
   const queuedIds = useMemo(() => new Set(queue.map((item) => item.id)), [queue]);
-  const translatableCount = useMemo(() => queue.filter((item) => item.entryStatus !== 'APPROVED').length, [queue]);
+  const selectedCount = useMemo(() => queue.filter((item) => item.selected).length, [queue]);
+  const allSelected = queue.length > 0 && selectedCount === queue.length;
+  const translatableCount = useMemo(
+    () => queue.filter((item) => item.selected && item.entryStatus !== 'APPROVED').length,
+    [queue],
+  );
+  const reviewableItems = useMemo(
+    () =>
+      queue.filter(
+        (item) =>
+          item.selected &&
+          item.entryId !== null &&
+          (item.entryStatus === 'DRAFT' || item.entryStatus === 'PENDING_REVIEW'),
+      ),
+    [queue],
+  );
 
   const addToQueue = useCallback((marker: MockupMarker, targetLocale: string) => {
     if (!targetLocale) return;
@@ -424,6 +507,9 @@ export function ScreenMockupDialog({
               category: marker.category ?? null,
               text: marker.text,
               rule: '',
+              initialValue: marker.entry?.value ?? null,
+              translated: false,
+              selected: true,
               status: 'pending',
               error: null,
             },
@@ -441,6 +527,16 @@ export function ScreenMockupDialog({
     setQueue((current) => current.map((item) => (item.id === id ? { ...item, rule } : item)));
   }, []);
 
+  const setQueueSelected = useCallback((id: string, selected: boolean) => {
+    setQueueSummary(null);
+    setQueue((current) => current.map((item) => (item.id === id ? { ...item, selected } : item)));
+  }, []);
+
+  const selectAllQueue = useCallback((selected: boolean) => {
+    setQueueSummary(null);
+    setQueue((current) => current.map((item) => ({ ...item, selected })));
+  }, []);
+
   const clearQueue = useCallback(() => {
     setQueueSummary(null);
     setQueueError(null);
@@ -450,7 +546,7 @@ export function ScreenMockupDialog({
   /** Approve a translated string from its row; the status badge turns APPROVED and the button goes. */
   const approveQueueItem = useCallback(
     async (item: MockupQueueItem) => {
-      if (!item.entryId || approvingId) return;
+      if (!item.entryId || approvingId || approvingBatch) return;
       setApprovingId(item.id);
       setQueueError(null);
       try {
@@ -471,8 +567,37 @@ export function ScreenMockupDialog({
         setApprovingId(null);
       }
     },
-    [approvingId, projectId, reloadDetail],
+    [approvingBatch, approvingId, projectId, reloadDetail],
   );
+
+  /** Approve every selected, reviewable translation in one review call. */
+  const approveSelectedQueue = useCallback(async () => {
+    if (approvingId || approvingBatch || !reviewableItems.length) return;
+    const entryIds = reviewableItems
+      .map((item) => item.entryId)
+      .filter((id): id is string => Boolean(id));
+    if (!entryIds.length) return;
+    setApprovingBatch(true);
+    setQueueError(null);
+    try {
+      const result = await post<{ results: { entryId: string }[] }>(`/projects/${projectId}/translations/review`, {
+        entryIds,
+        decision: 'APPROVE',
+      });
+      const approved = new Set(entryIds);
+      setQueue((current) =>
+        current.map((item) =>
+          item.entryId && approved.has(item.entryId) ? { ...item, entryStatus: 'APPROVED' } : item,
+        ),
+      );
+      toast.success(`已审核通过 ${result.results?.length ?? entryIds.length} 条`);
+      await reloadDetail();
+    } catch (error) {
+      setQueueError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setApprovingBatch(false);
+    }
+  }, [approvingBatch, approvingId, projectId, reviewableItems, reloadDetail]);
 
   /**
    * Translate every queued string together, through the same AI endpoint the row's AI button uses.
@@ -484,7 +609,7 @@ export function ScreenMockupDialog({
    */
   const translateQueue = useCallback(async () => {
     if (queueRunning) return;
-    const items = queue.filter((item) => item.entryStatus !== 'APPROVED');
+    const items = queue.filter((item) => item.selected && item.entryStatus !== 'APPROVED');
     if (!items.length) return;
     const itemIds = new Set(items.map((item) => item.id));
     const groups = new Map<string, MockupQueueItem[]>();
@@ -554,6 +679,7 @@ export function ScreenMockupDialog({
                   entryId: success.entryId,
                   value: success.value,
                   entryStatus: 'DRAFT',
+                  translated: true,
                   status: 'pending' as const,
                   error: null,
                 };
@@ -1223,7 +1349,7 @@ UI 页面：${marker.text}` : ''}`;
         <DialogHeader className="shrink-0">
           <DialogTitle>待翻译文案（{queue.length}）</DialogTitle>
           <DialogDescription>
-            从 UI 页面加入的文案集中在这里，每行可填写翻译规则，再统一下发给 AI 翻译为草稿；翻译完成后按状态显示审核按钮。
+            从 UI 页面加入的文案集中在这里，默认全选；每行可填写翻译规则，统一翻译后可查看翻译变动，并按状态审核通过。
           </DialogDescription>
         </DialogHeader>
         {queueRunning && queueProgress ? (
@@ -1248,11 +1374,37 @@ UI 页面：${marker.text}` : ''}`;
             {queueSummary}
           </div>
         ) : null}
+        {queue.length ? (
+          <div className="text-muted-foreground flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="mockup-queue-select-all"
+                data-mockup-queue-select-all
+                checked={allSelected ? true : selectedCount > 0 ? 'indeterminate' : false}
+                onCheckedChange={(checked) => selectAllQueue(checked === true)}
+                disabled={queueRunning}
+                aria-label="全选待翻译条目"
+              />
+              <Label htmlFor="mockup-queue-select-all">
+                全选（已选 {selectedCount}/{queue.length}）
+              </Label>
+            </div>
+            <span>只有勾选的条目参与统一翻译和批量审核</span>
+          </div>
+        ) : null}
         <div data-mockup-queue-list className="min-h-0 flex-1 overflow-y-auto rounded-md border">
           {queue.length ? (
             <ul className="divide-y">
               {queue.map((item, index) => (
                 <li key={item.id} data-mockup-queue-item={item.id} className="flex items-start gap-2 px-3 py-2">
+                  <Checkbox
+                    checked={item.selected}
+                    onCheckedChange={(checked) => setQueueSelected(item.id, checked === true)}
+                    disabled={queueRunning}
+                    aria-label={`选择 ${item.key}`}
+                    data-mockup-queue-select={item.id}
+                    className="mt-0.5"
+                  />
                   <span className="bg-muted text-muted-foreground mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-[10px] font-medium tabular-nums">
                     {index + 1}
                   </span>
@@ -1293,6 +1445,15 @@ UI 页面：${marker.text}` : ''}`;
                         UI 页面文字：{item.text}
                       </div>
                     ) : null}
+                    {item.translated ? (
+                      <div
+                        data-mockup-queue-change={item.id}
+                        className="bg-muted/40 mt-2 rounded-md border px-2 py-2"
+                      >
+                        <div className="text-muted-foreground mb-1 text-xs font-medium">翻译变动</div>
+                        <TranslationChange before={item.initialValue} after={item.value} />
+                      </div>
+                    ) : null}
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <Label htmlFor={`mockup-queue-rule-${index}`} className="text-muted-foreground shrink-0 text-xs">
                         翻译规则
@@ -1316,7 +1477,7 @@ UI 页面：${marker.text}` : ''}`;
                         type="button"
                         size="sm"
                         data-mockup-queue-approve={item.id}
-                        disabled={queueRunning || approvingId !== null}
+                        disabled={queueRunning || approvingId !== null || approvingBatch}
                         onClick={() => void approveQueueItem(item)}
                         title="审核通过这条译文（APPROVED）"
                       >
@@ -1359,13 +1520,32 @@ UI 页面：${marker.text}` : ''}`;
             <Button type="button" variant="outline" size="sm" disabled={queueRunning} onClick={() => setQueueOpen(false)}>
               关闭
             </Button>
+            {reviewableItems.length ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-mockup-queue-approve-selected
+                disabled={queueRunning || approvingId !== null || approvingBatch}
+                onClick={() => void approveSelectedQueue()}
+              >
+                {approvingBatch ? <Spinner /> : <CheckCheck data-icon="inline-start" />}
+                审核通过（{reviewableItems.length}）
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="sm"
               data-mockup-queue-run
               disabled={queueRunning || !translatableCount}
               onClick={() => void translateQueue()}
-              title={queue.length && !translatableCount ? '队列里的条目都已审核通过' : undefined}
+              title={
+                queue.length && !translatableCount
+                  ? selectedCount === 0
+                    ? '先勾选要翻译的条目'
+                    : '已勾选的条目都已审核通过'
+                  : undefined
+              }
             >
               {queueRunning ? <Spinner /> : <Sparkles data-icon="inline-start" />}
               {queueRunning ? '翻译中…' : `统一翻译（${translatableCount}）`}
