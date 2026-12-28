@@ -191,11 +191,41 @@ describe('AI drafting contract', () => {
     expect(response.body.data!.results).toEqual([]);
   }, 30_000);
 
-  it('wires the image material route and refuses a non-image payload', async () => {
-    const response = await call(`/projects/${projectId}/materials/translate-image`, {
+  it('persists an image material, serves its bytes and deletes it', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const uploaded = await call<{ id: string; segments: unknown; translatedAt: string | null }>(
+      `/projects/${projectId}/materials`,
+      {
+        method: 'POST',
+        token: session.token,
+        body: { name: 'probe.png', imageBase64: `data:image/png;base64,${png.toString('base64')}` },
+      },
+    );
+    expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
+    expect(uploaded.body.data!.segments).toBeNull();
+    expect(uploaded.body.data!.translatedAt).toBeNull();
+
+    const list = await call<{ id: string }[]>(`/projects/${projectId}/materials`, { token: session.token });
+    expect(list.body.data!.some((row) => row.id === uploaded.body.data!.id)).toBe(true);
+
+    const image = await fetch(`${API_BASE}/projects/${projectId}/materials/${uploaded.body.data!.id}/image`, {
+      headers: { authorization: `Bearer ${session.token}` },
+    });
+    expect(image.status).toBe(200);
+    expect(image.headers.get('content-type')).toBe('image/png');
+
+    const removed = await call(`/projects/${projectId}/materials/${uploaded.body.data!.id}`, {
+      method: 'DELETE',
+      token: session.token,
+    });
+    expect(removed.status).toBe(200);
+  }, 30_000);
+
+  it('refuses a non-image material upload', async () => {
+    const response = await call(`/projects/${projectId}/materials`, {
       method: 'POST',
       token: session.token,
-      body: { imageBase64: Buffer.from('not an image').toString('base64') },
+      body: { name: 'bad.txt', imageBase64: Buffer.from('not an image').toString('base64') },
     });
     expect(response.status).toBe(422);
     expect(response.body.error?.message).toContain('只接受 PNG、JPEG、WebP');

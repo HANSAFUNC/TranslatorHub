@@ -313,7 +313,11 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 | POST   | `/projects/:projectId/ai/translate` | AI 生成草稿：`entryIds` **或** `keys`（还没有条目的字符串）+ `style`（`default`/`concise`/`playful`/`formal`/`custom:<说明>`）+ `options`（3–5，默认 3）。`writeDrafts: false` 只返回候选 `results[].options`；`writeDrafts: true` 把第一条写成 DRAFT；再带 `chosen: "<候选>"` 则按它写、**不再调模型**。可带 `categories`（控件分类 id 数组）只翻出现在这些控件上的 Key；可带 `rules`（`[{ key, namespace?, rule }]`，每条 ≤500 字、最多 200 条）给指定 Key 附加上下文规则，规则进入该条提示词并回显在 `results[].conditions`（`For this string (key): …`）；可带 `batch: true` 把所有目标放进**一次模型调用**并返回 JSON 映射（每条仍保留自己的语言、规则、记忆与术语），`results[]` 增加 `namespace` |
 | POST   | `/projects/:projectId/ai/translate-missing` | 一键增量翻译：只翻这个语言里**没有条目或值为空**的 Key（选择在服务端做），每次最多 20 条，返回 `{ translated, failed, remaining }`；编辑器按批循环并显示进度。可带 `categories` 限定控件分类（`remaining` 也按该过滤计） |
 | POST   | `/projects/:projectId/ai/review`    | AI 审核建议（只读，advisory） |
-| POST   | `/projects/:projectId/materials/translate-image` | 图片素材翻译：`imageBase64`（PNG / JPEG / WebP，≤4 MB，支持 data URL）+ 可选 `targetLocales`（默认项目全部目标语言）。一次视觉模型调用识别图片文字并逐段翻译，复用项目/组织术语库；不落库、不进入审核。返回 `{ sourceLocale, targetLocales, segments: [{ source, translations }], provider, mimeType, byteSize }` |
+| GET    | `/projects/:projectId/materials` | 素材列表（不含图片字节）：`{ id, projectId, name, mimeType, byteSize, contentHash, sourceLocale, targetLocales, segments, provider, translatedAt, createdAt, updatedAt, imagePath }`；`segments` 为 `[{ source, translations }]`，未翻译为 `null` |
+| POST   | `/projects/:projectId/materials` | 上传图片素材：`{ name, imageBase64 }`（PNG / JPEG / WebP，≤4 MB，支持 data URL）；图片字节与元数据持久化到 `material_assets`，初始 `segments: null` |
+| POST   | `/projects/:projectId/materials/:materialId/translate` | 识别并翻译已存图片：可选 `targetLocales`（默认项目全部目标语言）；一次视觉模型调用 + 项目/组织术语库，结果（`segments` / `provider` / `translatedAt`）持久化；不进入审核 |
+| GET    | `/projects/:projectId/materials/:materialId/image` | 读取素材图片字节（`content-type` 为 PNG / JPEG / WebP） |
+| DELETE | `/projects/:projectId/materials/:materialId` | 删除素材 |
 
 **AI 翻译配置**：`PATCH /projects/:projectId` 的 `aiPolicy.categoryConditions` 是按控件分类设置的固定 AI 翻译条件
 （`{ button?: string, title?: string, … }`，每类最多 200 字，空白折叠、空串丢弃；未知分类或超长 → 422；传 `aiPolicy: null` 清空）。

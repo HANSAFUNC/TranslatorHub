@@ -1,31 +1,80 @@
-import { Body, Controller, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { Role, localeTagSchema } from '@localehub/contracts';
-import { AiService } from '@localehub/domain';
 import { z } from 'zod';
 import { Actor, RequireRole, type ActorContext } from '../../common/auth';
+import { RawResponse } from '../../common/response.interceptor';
 import { zodBody } from '../../common/zod.pipe';
-import { PrismaService } from '../../common/prisma.service';
+import { MaterialsService } from './materials.service';
 
-const translateImageSchema = z.object({
+const uploadSchema = z.object({
+  name: z.string().trim().min(1).max(255),
   /** Base64 or data URL; the real format and size are checked from the decoded bytes. */
   imageBase64: z.string().min(1),
-  mimeType: z.string().max(100).optional(),
+});
+
+const translateSchema = z.object({
   /** Omitted means every active target locale of the project. */
   targetLocales: z.array(localeTagSchema).max(80).optional(),
 });
 
 @Controller('projects/:projectId/materials')
 export class MaterialsController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly materials: MaterialsService) {}
 
-  @Post('translate-image')
+  @Get()
+  async list(@Actor() actor: ActorContext, @Param('projectId') projectId: string) {
+    return this.materials.list(actor, projectId);
+  }
+
+  @Post()
   @RequireRole(Role.TRANSLATOR)
-  async translateImage(
+  async upload(
     @Actor() actor: ActorContext,
     @Param('projectId') projectId: string,
-    @Body(zodBody(translateImageSchema)) body: z.infer<typeof translateImageSchema>,
+    @Body(zodBody(uploadSchema)) body: z.infer<typeof uploadSchema>,
   ) {
-    const service = new AiService(this.prisma);
-    return service.translateMaterialImage(actor, projectId, body);
+    return this.materials.upload(actor, projectId, body);
+  }
+
+  @Post(':materialId/translate')
+  @RequireRole(Role.TRANSLATOR)
+  async translate(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Param('materialId') materialId: string,
+    @Body(zodBody(translateSchema)) body: z.infer<typeof translateSchema>,
+  ) {
+    return this.materials.translate(actor, projectId, materialId, body);
+  }
+
+  @RawResponse()
+  @Get(':materialId/image')
+  async image(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Param('materialId') materialId: string,
+    @Res() response: Response,
+  ) {
+    const row = await this.materials.image(actor, projectId, materialId);
+    const bytes = Buffer.from(row.image.buffer, row.image.byteOffset, row.image.byteLength);
+    const etag = `"${row.contentHash.slice(0, 32)}"`;
+    response.setHeader('content-type', row.mimeType);
+    response.setHeader('content-length', String(bytes.length));
+    response.setHeader('etag', etag);
+    response.setHeader('cache-control', 'private, no-cache');
+    response.setHeader('x-content-type-options', 'nosniff');
+    response.setHeader('cross-origin-resource-policy', 'cross-origin');
+    response.end(bytes);
+  }
+
+  @Delete(':materialId')
+  @RequireRole(Role.TRANSLATOR)
+  async remove(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Param('materialId') materialId: string,
+  ) {
+    return this.materials.remove(actor, projectId, materialId);
   }
 }

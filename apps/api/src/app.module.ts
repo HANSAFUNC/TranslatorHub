@@ -21,6 +21,7 @@ import { TokensController } from './modules/tokens/tokens.controller';
 import { QaController } from './modules/qa/qa.controller';
 import { MockupsController } from './modules/mockups/mockups.controller';
 import { MaterialsController } from './modules/materials/materials.controller';
+import { MaterialsService } from './modules/materials/materials.service';
 import { MockupsService } from './modules/mockups/mockups.service';
 import { QaService } from './modules/qa/qa.service';
 import { ContentController } from './modules/misc/content.controller';
@@ -61,6 +62,7 @@ import { UsersService } from './modules/users/users.service';
     TranslationsService,
     QaService,
     MockupsService,
+    MaterialsService,
     OrganizationsService,
     UsersService,
     WebhooksService,

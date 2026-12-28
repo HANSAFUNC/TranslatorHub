@@ -4306,6 +4306,32 @@ Screen coverage 项目一次选择 2 张 PNG（「立即支付 确认订单」�
 「已完成」，原文与译文分别显示为「立即支付 / 确认订单 → Pay Now / Confirm Order」与
 「取消订单 / 返回首页 → Cancel order / Return to home page」，0 pageerror。
 
+### 1.133 素材翻译持久化：上传图片与翻译结果写入数据库
+
+用户要求：「素材翻译要储存 不能翻译完 刷新就没了 要持久化」。
+- 数据库：新增 `MaterialAsset` 模型与迁移 `20261228000000_material_assets`（表 `material_assets`，含组织/项目、名称、
+  MIME、大小、contentHash、图片字节 `BYTEA`、源语言、`target_locales TEXT[]`、`segments JSONB`、provider、
+  `translated_at`、创建/更新时间；启用 RLS `tenant_isolation` 策略并授予 `localehub_app` 权限）。
+- API：`MaterialsController` + `MaterialsService` 替换原无状态 `translate-image`：
+  - `POST /projects/:projectId/materials` 上传并保存图片（PNG/JPEG/WebP ≤4 MB，校验字节与大小）；
+  - `GET /projects/:projectId/materials` 列出当前项目素材（不含图片字节）；
+  - `POST /projects/:projectId/materials/:materialId/translate` 读取已存图片做一次视觉模型翻译（复用术语库），
+    把 `segments` / `provider` / `translatedAt` 写回该素材行；
+  - `GET /projects/:projectId/materials/:materialId/image` 返回图片字节；
+  - `DELETE /projects/:projectId/materials/:materialId` 删除素材。
+  权限：查看 `READONLY`，上传/翻译/删除 `TRANSLATOR`；不进入审核、不写翻译记忆。`docs/API.md` 与
+  `docs/openapi.json` 已同步。
+- 前端（`/materials`）：页面加载时从 `GET /materials` 恢复列表（缩略图经鉴权 `fetchObjectUrl` 读取），批量上传逐张
+  保存到后端后刷新列表；「翻译全部」逐张调用 translate 接口并更新行；「移除」「清空列表」调用 DELETE；刷新页面后
+  已上传图片、原文、各目标语言译文和完成状态都保留。
+
+**验证**：typecheck、lint、API/web build、单元 800 通过；`ai-translate.integration.test.ts` **18** 条通过（新增素材
+上传→列表→图片读取→删除持久化用例）；本地已应用迁移并部署 API 镜像 `203ca31f6828`、Web 镜像 `f338182dfc2c`。
+无头 Chrome 在 Screen coverage 项目实测：一次上传 2 张 PNG → 刷新页面后 2 行仍为「待翻译」且缩略图加载正常；
+点击「翻译全部（2）」后两行完成 → 再次刷新页面仍显示两行「已完成 · 2 段」、原文与译文
+（`Pay Now / Confirm Order`、`Cancel Order / Back to Home`）及缩略图；点击「清空列表」并刷新后为「还没有素材」，
+0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

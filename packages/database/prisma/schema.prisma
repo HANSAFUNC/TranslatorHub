@@ -301,6 +301,7 @@ model Project {
   qaIssues       QaIssue[]
   releases       Release[]
   screenMockups  ScreenMockup[]
+  materials      MaterialAsset[]
 
   @@unique([organizationId, slug])
   @@index([organizationId])
@@ -1261,4 +1262,34 @@ model AgentReportIssue {
   @@index([organizationId, fingerprint])
   @@index([organizationId, status, createdAt])
   @@map("agent_report_issues")
+}
+
+/* -------------------------------------------------------- image materials */
+
+/// One uploaded image material. The image bytes live in the row (like a mockup); translation results
+/// are stored on the same row as the parsed segments JSON, so a page refresh shows them again.
+model MaterialAsset {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  projectId      String    @map("project_id") @db.Uuid
+  name           String
+  mimeType       String    @map("mime_type")
+  byteSize       Int       @map("byte_size")
+  contentHash    String    @map("content_hash")
+  image          Bytes
+  sourceLocale   String    @map("source_locale")
+  targetLocales  String[]  @default([]) @map("target_locales")
+  /// `[{ source, translations: { [locale]: string } }]`; null until translated.
+  segments       Json?
+  provider       String?
+  translatedAt   DateTime? @map("translated_at")
+  createdById    String?   @map("created_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([projectId, createdAt])
+  @@map("material_assets")
 }
