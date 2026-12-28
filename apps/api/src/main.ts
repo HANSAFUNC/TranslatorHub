@@ -6,7 +6,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { json, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { ErrorCode, MAX_MOCKUP_BYTES, MAX_MOCKUP_REQUEST_BYTES, MAX_SCAN_REQUEST_BYTES } from '@localehub/contracts';
+import { ErrorCode, MAX_MATERIAL_BYTES, MAX_MATERIAL_REQUEST_BYTES, MAX_MOCKUP_BYTES, MAX_MOCKUP_REQUEST_BYTES, MAX_SCAN_REQUEST_BYTES } from '@localehub/contracts';
 import { contextRequestId } from './common/request-context';
 import { corsOrigins, loadEnv } from '@localehub/config';
 import { AppModule } from './app.module';
@@ -116,6 +116,13 @@ async function bootstrap(): Promise<void> {
   // Mounted after `enableCors` on purpose: a request refused here — too large, or malformed — is
   // answered by this middleware, and the browser needs the CORS headers to be able to read that
   // answer at all in the documented cross-origin deployment.
+  mountLargeBodyParser(app, {
+    path: '/api/v1/projects/:projectId/materials',
+    limitBytes: MAX_MATERIAL_REQUEST_BYTES,
+    tooLargeMessage: (megabytes) =>
+      `请求体超过 ${megabytes} MB 上限。图片本身最多 ${Math.round(MAX_MATERIAL_BYTES / 1024 / 1024)} MB（base64 后约 1.37 倍）。`,
+    tooLargeDetails: { limitBytes: MAX_MATERIAL_REQUEST_BYTES, imageLimitBytes: MAX_MATERIAL_BYTES },
+  });
   mountLargeBodyParser(app, {
     path: '/api/v1/projects/:projectId/mockups',
     limitBytes: MAX_MOCKUP_REQUEST_BYTES,

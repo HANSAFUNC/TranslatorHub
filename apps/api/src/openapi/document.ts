@@ -11,6 +11,7 @@ import { PlatformController } from '../modules/misc/platform.controller';
 import { OrganizationsController } from '../modules/organizations/organizations.controller';
 import { ProjectsController } from '../modules/projects/projects.controller';
 import { MockupsController } from '../modules/mockups/mockups.controller';
+import { MaterialsController } from '../modules/materials/materials.controller';
 import { QaController } from '../modules/qa/qa.controller';
 import { SyncController } from '../modules/sync/sync.controller';
 import { TokensController } from '../modules/tokens/tokens.controller';
@@ -68,6 +69,7 @@ const CONTROLLERS = [
   SyncController,
   QaController,
   MockupsController,
+  MaterialsController,
   ContentController,
   PlatformController,
   TokensController,
@@ -85,6 +87,7 @@ const TAGS: Record<string, string> = {
   SyncController: '同步',
   QaController: '质量',
   MockupsController: 'UI 页面',
+  MaterialsController: '素材翻译',
   ContentController: '术语、记忆、AI、审计',
   PlatformController: 'Skill、发布、导入导出',
   TokensController: 'MCP Token',

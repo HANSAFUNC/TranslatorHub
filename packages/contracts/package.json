@@ -59,6 +59,10 @@
     "./ai-policy": {
       "types": "./dist/ai-policy.d.ts",
       "default": "./dist/ai-policy.js"
+    },
+    "./material": {
+      "types": "./dist/material.d.ts",
+      "default": "./dist/material.js"
     }
   }
 }

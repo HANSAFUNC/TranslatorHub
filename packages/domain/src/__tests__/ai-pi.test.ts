@@ -133,7 +133,7 @@ describe('the pi provider', () => {
       api: 'openai-completions',
     });
     expect(registration.config.models).toEqual([
-      expect.objectContaining({ id: 'glm-test', name: 'glm-test', input: ['text'] }),
+      expect.objectContaining({ id: 'glm-test', name: 'glm-test', input: ['text', 'image'] }),
     ]);
   });
 
@@ -463,6 +463,32 @@ describe('translation candidates', () => {
     expect(captured.prompts![0]).toContain('For button (按钮) controls: 简短');
     expect(result.options['item-1']).toEqual(['Pay now', 'Pay', 'Complete payment']);
     expect(result.options['item-2']).toEqual(['Go back', 'Return', 'Back']);
+  });
+
+  it('sends the image and glossary in one vision call and parses the per-locale segments', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () =>
+        fakeSdk(captured, [
+          '{"segments":[{"source":"立即支付","translations":{"en-US":"Pay now","ja-JP":"今すぐ支払う"}}]}',
+        ]),
+    });
+    const result = await provider.translateImage({
+      imageBase64: 'AAAA',
+      mimeType: 'image/png',
+      sourceLocale: 'zh-CN',
+      targetLocales: ['en-US', 'ja-JP'],
+      glossary: 'For en-US:\n立即支付 => Pay now',
+    });
+    expect(captured.prompts).toHaveLength(1);
+    expect(captured.prompts![0]).toContain('立即支付 => Pay now');
+    expect(captured.promptOptions?.images).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/png' }]);
+    expect(result).toEqual({
+      provider: 'pi',
+      segments: [{ source: '立即支付', translations: { 'en-US': 'Pay now', 'ja-JP': '今すぐ支払う' } }],
+    });
   });
 
   it('falls back to one value when the model will not produce a list', async () => {

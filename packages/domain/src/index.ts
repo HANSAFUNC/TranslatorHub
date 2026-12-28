@@ -15,3 +15,5 @@ export * from './audit';
 export * from './redact';
 export * from './agent-reports';
 export * from './mockups';
+
+export * from './materials';

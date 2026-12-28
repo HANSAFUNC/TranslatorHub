@@ -20,6 +20,7 @@ import { SyncController } from './modules/sync/sync.controller';
 import { TokensController } from './modules/tokens/tokens.controller';
 import { QaController } from './modules/qa/qa.controller';
 import { MockupsController } from './modules/mockups/mockups.controller';
+import { MaterialsController } from './modules/materials/materials.controller';
 import { MockupsService } from './modules/mockups/mockups.service';
 import { QaService } from './modules/qa/qa.service';
 import { ContentController } from './modules/misc/content.controller';
@@ -43,6 +44,7 @@ import { UsersService } from './modules/users/users.service';
     TokensController,
     QaController,
     MockupsController,
+    MaterialsController,
     ContentController,
     PlatformController,
     McpController,

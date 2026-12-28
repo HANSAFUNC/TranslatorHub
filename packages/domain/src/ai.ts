@@ -15,7 +15,9 @@ import {
   comparePlaceholders,
   contentHash,
   isControlCategory,
+  materialImagePrompt,
   parseAiPolicy,
+  parseMaterialImageTranslation,
   parseTranslationBatch,
   parseTranslationOptions,
   resolveTranslationStyle,
@@ -27,10 +29,12 @@ import {
   type AiModelList,
   type AiModelOption,
   type ControlCategory,
+  type MaterialImageSegment,
   type ResolvedTranslationStyle,
 } from '@localehub/contracts';
 import { emitProjectEvent } from './events';
 import { resolveGlossary, termTarget } from './glossary';
+import { decodeMaterialImage, materialGlossaryLines } from './materials';
 import { upsertTranslation } from './translation-core';
 import { markTranslationMemoryUsed, translationMemoryForTargets } from './translation-memory';
 import type { PrismaClient } from '@prisma/client';
@@ -156,6 +160,14 @@ export interface AiProvider {
       memory?: readonly string[];
     }[];
   }): Promise<{ options: Record<string, string[]>; provider: string }>;
+  /** Read the visible text in one image and translate it into every target locale, in one call. */
+  translateImage(input: {
+    imageBase64: string;
+    mimeType: string;
+    sourceLocale: string;
+    targetLocales: readonly string[];
+    glossary?: string;
+  }): Promise<{ segments: MaterialImageSegment[]; provider: string }>;
   review(input: { source: string; target: string; targetLocale: string }): Promise<{ issues: { code: string; message: string; severity: 'ERROR' | 'WARNING' | 'INFO' }[]; provider: string }>;
 }
 
@@ -304,7 +316,11 @@ export class PiProvider implements AiProvider {
     } = {},
   ) {}
 
-  private async complete(system: string, user: string): Promise<string> {
+  private async complete(
+    system: string,
+    user: string,
+    images?: readonly { data: string; mimeType: string }[],
+  ): Promise<string> {
     // Any loader failure becomes the same sentence: an unresolved module three frames down says
     // "MODULE_NOT_FOUND" and leaves the operator to guess which of several providers asked for it.
     const sdk = await loadPiSdkOrThrow(this.options.load);
@@ -372,7 +388,7 @@ export class PiProvider implements AiProvider {
                     id: modelId,
                     name: modelId,
                     reasoning: false,
-                    input: ['text'],
+                    input: ['text', 'image'],
                     contextWindow: 128_000,
                     maxTokens: 16_384,
                     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -409,7 +425,18 @@ export class PiProvider implements AiProvider {
         });
         try {
           await withDeadline(
-            session.prompt(`${system}\n\n${user}`, { expandPromptTemplates: false }),
+            session.prompt(`${system}\n\n${user}`, {
+              expandPromptTemplates: false,
+              ...(images?.length
+                ? {
+                    images: images.map((image) => ({
+                      type: 'image' as const,
+                      data: image.data,
+                      mimeType: image.mimeType,
+                    })),
+                  }
+                : {}),
+            }),
             this.options.timeoutMs ?? 90_000,
           );
           // An API error does not reject `prompt`: the agent runtime records an assistant message with
@@ -563,6 +590,32 @@ export class PiProvider implements AiProvider {
       );
     }
     return { options, provider: this.id };
+  }
+
+  async translateImage(input: {
+    imageBase64: string;
+    mimeType: string;
+    sourceLocale: string;
+    targetLocales: readonly string[];
+    glossary?: string;
+  }): Promise<{ segments: MaterialImageSegment[]; provider: string }> {
+    const prompt = materialImagePrompt({
+      sourceLocale: input.sourceLocale,
+      targetLocales: input.targetLocales,
+      glossary: input.glossary,
+    });
+    const raw = await this.complete(prompt.system, prompt.user, [
+      { data: input.imageBase64, mimeType: input.mimeType },
+    ]);
+    const segments = parseMaterialImageTranslation(raw, input.targetLocales);
+    if (segments === null) {
+      throw new LocaleHubError(
+        ErrorCode.INTERNAL_ERROR,
+        `AI 返回的图片翻译结果无法解析：${raw.slice(0, 200)}`,
+        502,
+      );
+    }
+    return { segments, provider: this.id };
   }
 
   async review(input: { source: string; target: string; targetLocale: string }) {
@@ -1354,6 +1407,73 @@ export class AiService {
       return rows.filter((row) => inCategories(index, categoryFilter, { key: row.key, namespace: row.namespace.name })).length;
     });
     return { translated, failed, remaining };
+  }
+
+  /**
+   * Translate the text in an uploaded image into the project's target languages.
+   *
+   * One vision call extracts and translates all visible blocks at once; the project glossary is the
+   * only project resource applied. Nothing is stored and no review status is involved — the caller
+   * receives the recognized source blocks and translations directly.
+   */
+  async translateMaterialImage(
+    actor: ActorContext,
+    projectId: string,
+    input: { imageBase64: string; mimeType?: string | null; targetLocales?: string[] | null },
+  ) {
+    assertRole(actor, projectId, Role.TRANSLATOR);
+    const image = decodeMaterialImage({ imageBase64: input.imageBase64 });
+    const context = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id: projectId },
+        select: {
+          sourceLocale: true,
+          aiPolicy: true,
+          locales: {
+            where: { status: 'ACTIVE' },
+            orderBy: { code: 'asc' },
+            select: { code: true, isSource: true },
+          },
+        },
+      });
+      if (!project) throw new LocaleHubError(ErrorCode.NOT_FOUND, `Project ${projectId} not found`, 404);
+      const available = project.locales
+        .filter((locale) => locale.code !== project.sourceLocale && !locale.isSource)
+        .map((locale) => locale.code);
+      if (!available.length) {
+        throw new LocaleHubError(ErrorCode.VALIDATION_ERROR, '这个项目还没有目标语言，请先在项目设置里添加语言', 422);
+      }
+      const requested = [...new Set(input.targetLocales ?? [])];
+      const invalid = requested.filter((locale) => !available.includes(locale));
+      if (invalid.length) {
+        throw new LocaleHubError(ErrorCode.VALIDATION_ERROR, `不是这个项目的目标语言：${invalid.join(', ')}`, 422);
+      }
+      const targetLocales = requested.length ? requested : available;
+      const aiPolicy = parseAiPolicy(project.aiPolicy);
+      const terms = await resolveGlossary(tx, { organizationId: actor.organizationId, projectId });
+      return {
+        sourceLocale: project.sourceLocale,
+        targetLocales,
+        glossary: materialGlossaryLines(terms, targetLocales),
+        translationModel: aiPolicy.translationModel ?? null,
+      };
+    });
+    const provider = createProvider(undefined, context.translationModel);
+    const result = await provider.translateImage({
+      imageBase64: image.base64,
+      mimeType: image.mimeType,
+      sourceLocale: context.sourceLocale,
+      targetLocales: context.targetLocales,
+      glossary: context.glossary,
+    });
+    return {
+      sourceLocale: context.sourceLocale,
+      targetLocales: context.targetLocales,
+      segments: result.segments,
+      provider: result.provider,
+      mimeType: image.mimeType,
+      byteSize: image.byteSize,
+    };
   }
 
   async reviewSuggestions(actor: ActorContext, projectId: string, entryIds: string[]) {

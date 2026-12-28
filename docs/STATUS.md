@@ -4265,6 +4265,29 @@ Web 镜像 `b275912c416b`。无头 Chrome 实测：弹窗宽高均为视口 60%�
 （分别包含各自规则的 `BatchAlpha` / `BatchBeta`），两条都出现翻译变动并保持 DRAFT，0 pageerror；测试条目已恢复原值
 （`course.progress` DRAFT、`course.title` PENDING_REVIEW）。
 
+### 1.131 翻译管理新增「素材翻译」：上传图片识别并翻译为目标语言
+
+用户确认范围：「素材只传图片 翻译不需要经过审核 能复用术语库 其他都不要」。
+- 前端：翻译管理导航新增「素材翻译」（`/materials`，沿用左上当前项目）。页面上传/拖拽 PNG、JPEG、WebP 图片
+  （≤4 MB），展示图片预览与当前项目目标语言；点击「翻译图片」调用 `POST /projects/:projectId/materials/translate-image`，
+  返回后展示「识别到的原文」和每个目标语言的逐段译文（`data-material-results` / `data-material-result-locale`）。
+  不写入词条、不进入审核、不做翻译记忆或素材历史，切换项目清空当前结果。
+- 后端：新增 `MaterialsController` 路由 `POST /projects/:projectId/materials/translate-image`（`TRANSLATOR` 及以上），
+  请求 `{ imageBase64, mimeType?, targetLocales? }`，默认目标语言取项目全部启用的非源语言；`decodeMaterialImage`
+  按字节校验格式与大小（PNG/JPEG/WebP，上限 4 MB，请求体上限 6 MB 由 `main.ts` 大请求中间件挂载）。
+  `AiService.translateMaterialImage` 读取项目 `sourceLocale` / 翻译模型与 `resolveGlossary`（项目覆盖组织），
+  `materialGlossaryLines` 按目标语言格式化术语（含大小写与禁用译法提示），`PiProvider.translateImage` 通过 pi SDK
+  向模型附带图片（模型 env 注册 `input: ['text', 'image']`），系统提示要求按阅读顺序输出
+  `{"segments":[{"source":"...","translations":{"<locale>":"..."}}]}`；`parseMaterialImageTranslation` 解析并过滤
+  非法/缺失译文。不落库、不写翻译记忆、无审核流程；`docs/API.md` 与 `docs/openapi.json` 已同步。
+
+**验证**：单元 **800**（+11：图片 prompt/解析、PNG/JPEG/WebP 识别与大小/格式验证、术语格式化、Pi 图片调用）；
+`ai-translate.integration.test.ts` **17** 条通过（+1：素材路由可访问且非图片 422）；typecheck、lint、API/web build 通过；
+本地部署 API 镜像 `e300c5b26f83`、Web 镜像 `d378fc3f48a8`。无头 Chrome 在 Screen coverage 项目实测：导航出现「素材翻译」，
+上传含「立即支付 确认订单」的 PNG 并临时加入术语 `立即支付 => Pay Now` 后点击翻译，只发出 1 个
+`POST /materials/translate-image`，页面显示原文 2 段与 `en-US` 译文「立即支付 → Pay Now / 确认订单 → Confirm Order」，
+无审核控件，0 pageerror；临时术语已删除。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

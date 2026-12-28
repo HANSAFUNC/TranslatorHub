@@ -15,6 +15,7 @@ export * from './mockup-control';
 export * from './ai-policy';
 export * from './key-spelling';
 export * from './translation-style';
+export * from './material';
 export * from './ui-spec';
 export * from './ui-extract';
 export * from './ui-style';

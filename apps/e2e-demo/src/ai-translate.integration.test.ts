@@ -191,6 +191,16 @@ describe('AI drafting contract', () => {
     expect(response.body.data!.results).toEqual([]);
   }, 30_000);
 
+  it('wires the image material route and refuses a non-image payload', async () => {
+    const response = await call(`/projects/${projectId}/materials/translate-image`, {
+      method: 'POST',
+      token: session.token,
+      body: { imageBase64: Buffer.from('not an image').toString('base64') },
+    });
+    expect(response.status).toBe(422);
+    expect(response.body.error?.message).toContain('只接受 PNG、JPEG、WebP');
+  }, 30_000);
+
   it('accepts per-key rules and refuses an oversized one', async () => {
     const accepted = await call<{ results: unknown[] }>(`/projects/${projectId}/ai/translate`, {
       method: 'POST',
