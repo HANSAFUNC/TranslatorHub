@@ -36,6 +36,7 @@ import { CUSTOM_STYLE_PREFIX, MIN_TRANSLATION_OPTIONS, TRANSLATION_STYLES } from
 import { cn } from '@/lib/utils';
 
 import { SketchCanvas } from './sketch-canvas';
+import { MockupTreePicker } from './mockup-tree-picker';
 
 /**
  * The 90% detail view: the screen on the left, the translations on the right.
@@ -1007,21 +1008,14 @@ export function ScreenMockupDialog({
               </Button>
             ) : null}
             {mockups && mockups.length > 1 ? (
-              <Select value={mockupId ?? undefined} onValueChange={(value) => { setMockupId(value); setSelected(null); }}>
-                <SelectTrigger size="sm" className="w-[180px]">
-                  <SelectValue placeholder="选择界面" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {mockups.map((mockup) => (
-                      <SelectItem key={mockup.id} value={mockup.id}>
-                        {mockup.name} · {mockup.platform}
-                        {mockup.containsKey ? ' · 含当前 Key' : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <MockupTreePicker
+                mockups={mockups}
+                value={mockupId}
+                onChange={(id) => {
+                  setMockupId(id);
+                  setSelected(null);
+                }}
+              />
             ) : null}
             <Select
               value={locale ?? undefined}
