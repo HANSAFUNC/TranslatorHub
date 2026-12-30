@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorAlert } from '@/components/error-alert';
 import { PageHeader } from '@/components/page-header';
@@ -20,13 +21,19 @@ import { get, patch } from '@/lib/api';
 import { CONTROL_CATEGORIES } from '@localehub/contracts/mockup-control';
 import {
   AI_CONDITION_MAX,
+  AI_USER_PROMPT_MAX,
   categoryConditionLines,
   type AiModelChoice,
   type AiModelList,
   type AiModelOption,
   type AiPolicy,
 } from '@localehub/contracts/ai-policy';
-import { translationOptionsPrompt, resolveTranslationStyle } from '@localehub/contracts/translation-style';
+import { isZhOrEnLocale } from '@localehub/contracts/material';
+import {
+  DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE,
+  translationOptionsPrompt,
+  resolveTranslationStyle,
+} from '@localehub/contracts/translation-style';
 
 /** Placeholder examples for the AI condition fields: one hint per control kind. */
 const AI_CONDITION_HINTS: Record<string, string> = {
@@ -51,6 +58,7 @@ interface ProjectAiPolicy {
     categoryConditions?: Record<string, string>;
     translationModel?: AiModelChoice | null;
     reviewModel?: AiModelChoice | null;
+    userPrompt?: string;
   } | null;
 }
 
@@ -79,6 +87,8 @@ export default function AiConfigPage() {
   // environment default, which clears the field on save.
   const [translationModel, setTranslationModel] = useState<AiModelChoice | null | undefined>(undefined);
   const [reviewModel, setReviewModel] = useState<AiModelChoice | null | undefined>(undefined);
+  // null means "not edited yet" (use the saved template, or the default one).
+  const [userPrompt, setUserPrompt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -105,6 +115,7 @@ export default function AiConfigPage() {
     setConditions(null);
     setTranslationModel(undefined);
     setReviewModel(undefined);
+    setUserPrompt(null);
     setError(null);
   }, [projectId]);
 
@@ -114,6 +125,13 @@ export default function AiConfigPage() {
   const savedReviewModel = active?.aiPolicy?.reviewModel ?? null;
   const currentTranslationModel = translationModel === undefined ? savedTranslationModel : translationModel;
   const currentReviewModel = reviewModel === undefined ? savedReviewModel : reviewModel;
+  const savedUserPrompt = active?.aiPolicy?.userPrompt ?? '';
+  const currentUserPrompt = userPrompt === null ? savedUserPrompt || DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE : userPrompt;
+  const previewTargetLocale =
+    active?.locales?.find((locale) => locale.code !== active.sourceLocale && !isZhOrEnLocale(locale.code))?.code ??
+    'ja-JP';
+  const hasUnsavedChanges =
+    conditions !== null || translationModel !== undefined || reviewModel !== undefined || userPrompt !== null;
   const modelOptions: AiModelOption[] = (() => {
     const options = modelData?.models ?? [];
     const extras: AiModelOption[] = [];
@@ -134,7 +152,7 @@ export default function AiConfigPage() {
   const preview = (() => {
     if (!active) return null;
     const sourceLocale = active.sourceLocale;
-    const targetLocale = active.locales?.find((locale) => locale.code !== sourceLocale)?.code ?? 'en-US';
+    const targetLocale = previewTargetLocale;
     const categoryConditions = Object.fromEntries(
       Object.entries(current)
         .map(([category, condition]) => [category, condition.replace(/\s+/g, ' ').trim()] as const)
@@ -152,11 +170,18 @@ export default function AiConfigPage() {
       style: resolveTranslationStyle('default')!,
       glossary: '',
       conditions,
+      bilingual: { chinese: '确定', english: 'Confirm' },
+      userPromptTemplate: currentUserPrompt,
     });
   })();
 
   async function saveAiConfig() {
     if (!projectId) return;
+    const trimmedUserPrompt = currentUserPrompt.trim();
+    if (trimmedUserPrompt && !trimmedUserPrompt.includes('{{text}}')) {
+      setError(new Error('用户提示词必须包含 {{text}} 占位符'));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -171,11 +196,18 @@ export default function AiConfigPage() {
       if (Object.keys(categoryConditions).length) policy.categoryConditions = categoryConditions;
       if (currentTranslationModel) policy.translationModel = currentTranslationModel;
       if (currentReviewModel) policy.reviewModel = currentReviewModel;
+      if (
+        trimmedUserPrompt &&
+        trimmedUserPrompt !== DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE.trim()
+      ) {
+        policy.userPrompt = trimmedUserPrompt;
+      }
       await patch(`/projects/${projectId}`, { aiPolicy: Object.keys(policy).length ? policy : null });
       toast.success('AI 翻译配置已保存');
       setConditions(null);
       setTranslationModel(undefined);
       setReviewModel(undefined);
+      setUserPrompt(null);
       await reload();
     } catch (err) {
       setError(err);
@@ -311,22 +343,19 @@ export default function AiConfigPage() {
               </FieldGroup>
             </FieldSet>
             <div className="mt-4 flex items-center gap-2">
-              <Button
-                type="button"
-                disabled={busy || (conditions === null && translationModel === undefined && reviewModel === undefined)}
-                onClick={() => void saveAiConfig()}
-              >
+              <Button type="button" data-ai-config-save disabled={busy || !hasUnsavedChanges} onClick={() => void saveAiConfig()}>
                 {busy ? <Spinner data-icon="inline-start" /> : null}
                 保存 AI 配置
               </Button>
               <Button
                 type="button"
                 variant="outline"
-                disabled={busy || (conditions === null && translationModel === undefined && reviewModel === undefined)}
+                disabled={busy || !hasUnsavedChanges}
                 onClick={() => {
                   setConditions(null);
                   setTranslationModel(undefined);
                   setReviewModel(undefined);
+                  setUserPrompt(null);
                 }}
               >
                 还原
@@ -340,8 +369,8 @@ export default function AiConfigPage() {
             <CardHeader>
               <CardTitle className="text-base">提示词预览</CardTitle>
               <CardDescription>
-                以当前表单里的条件、示例文案「确定」（{active?.sourceLocale} →{' '}
-                {active?.locales?.find((locale) => locale.code !== active.sourceLocale)?.code ?? 'en-US'}）、默认语气与 3 条候选生成。
+                以当前表单里的条件、示例文案「确定」（{active?.sourceLocale} → {previewTargetLocale}，示例中英对照
+                「确定 / Confirm」）、默认语气与 3 条候选生成；中英对照仅用于中文、英文以外的目标语言。
                 实际请求还会带上本次选择的语气、项目术语库与同源翻译记忆。
               </CardDescription>
             </CardHeader>
@@ -353,10 +382,50 @@ export default function AiConfigPage() {
                 </pre>
               </div>
               <div className="flex flex-col gap-1">
-                <span className="text-muted-foreground font-mono text-xs uppercase">user</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground font-mono text-xs uppercase">user 提示词（可编辑模板）</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-prompt-user-reset
+                    disabled={busy || currentUserPrompt === DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE}
+                    onClick={() => setUserPrompt(DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE)}
+                  >
+                    恢复默认
+                  </Button>
+                </div>
+                <Textarea
+                  data-prompt-user-input
+                  value={currentUserPrompt}
+                  onChange={(event) => setUserPrompt(event.target.value)}
+                  maxLength={AI_USER_PROMPT_MAX}
+                  rows={9}
+                  aria-label="用户提示词模板"
+                  className="min-h-44 font-mono text-xs"
+                />
+                <p className="text-muted-foreground text-xs">
+                  可用变量：<span className="font-mono">{'{{sourceLocale}}'}</span>、
+                  <span className="font-mono">{'{{targetLocale}}'}</span>、
+                  <span className="font-mono">{'{{text}}'}</span>（必填）、
+                  <span className="font-mono">{'{{glossary}}'}</span>、
+                  <span className="font-mono">{'{{memory}}'}</span>、
+                  <span className="font-mono">{'{{bilingual}}'}</span>、
+                  <span className="font-mono">{'{{conditions}}'}</span>；保存后用于所有 AI 翻译（含 UI 页面待翻译队列）。
+                </p>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-muted-foreground font-mono text-xs uppercase">user 渲染预览（示例值）</span>
                 <pre className="bg-muted/50 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border p-3 font-mono text-xs">
                   {preview.user}
                 </pre>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" data-prompt-save disabled={busy || !hasUnsavedChanges} onClick={() => void saveAiConfig()}>
+                  {busy ? <Spinner data-icon="inline-start" /> : null}
+                  保存 AI 配置
+                </Button>
+                <span className="text-muted-foreground text-xs">修改提示词后点击保存生效</span>
               </div>
             </CardContent>
           </Card>

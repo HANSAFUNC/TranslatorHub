@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE,
   parseTranslationBatch,
   parseTranslationOptions,
+  renderTranslationUserPrompt,
   resolveTranslationStyle,
   translationBatchPrompt,
   translationOptionsPrompt,
@@ -123,6 +125,41 @@ describe('translationOptionsPrompt', () => {
     expect(user).toContain('Checkout => お会計');
   });
 
+  it('renders an editable user prompt template with per-request values', () => {
+    const rendered = renderTranslationUserPrompt(
+      'Target {{targetLocale}} / {{sourceLocale}}\n{{glossary}}\n{{bilingual}}\nText: {{text}}\nStyle: {{style}}',
+      {
+        text: '确定',
+        sourceLocale: 'zh-CN',
+        targetLocale: 'ja-JP',
+        count: 3,
+        style: resolveTranslationStyle('concise')!,
+        glossary: '确定 => OK',
+        bilingual: { chinese: '确定', english: 'Confirm' },
+      },
+    );
+    expect(rendered).toContain('Target ja-JP / zh-CN');
+    expect(rendered).toContain('Glossary:\n确定 => OK');
+    expect(rendered).toContain('Chinese: 确定');
+    expect(rendered).toContain('English: Confirm');
+    expect(rendered).toContain('Text: 确定');
+    expect(rendered).toContain('Style:');
+  });
+
+  it('uses a custom userPromptTemplate instead of the default user message', () => {
+    const { user } = translationOptionsPrompt({
+      text: '确定',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'ja-JP',
+      count: 3,
+      style: resolveTranslationStyle('default')!,
+      glossary: '',
+      userPromptTemplate: 'CUSTOM {{text}} -> {{targetLocale}}',
+    });
+    expect(user).toBe('CUSTOM 确定 -> ja-JP');
+    expect(DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE).toContain('{{text}}');
+  });
+
   it('puts Chinese and English references into the prompt for other target languages', () => {
     const { system, user } = translationOptionsPrompt({
       text: '立即支付',
@@ -204,6 +241,24 @@ describe('translationBatchPrompt and parseTranslationBatch', () => {
     expect(system).toContain('chineseReference and englishReference');
     expect(user).toContain('chineseReference');
     expect(user).toContain('Pay now');
+  });
+
+  it('renders the project userPromptTemplate per item in batch mode', () => {
+    const { system, user } = translationBatchPrompt({
+      style: resolveTranslationStyle('default')!,
+      userPromptTemplate: 'CUSTOM {{targetLocale}}: {{text}}',
+      items: [
+        {
+          id: 'item-1',
+          sourceLocale: 'zh-CN',
+          targetLocale: 'ja-JP',
+          source: '立即支付',
+          count: 3,
+        },
+      ],
+    });
+    expect(system).toContain("userPrompt");
+    expect(user).toContain('CUSTOM ja-JP: 立即支付');
   });
 
   it('reads the JSON map, filters placeholders per item and ignores missing ids', () => {

@@ -2554,6 +2554,10 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "userPrompt": {
+                            "type": "string",
+                            "maxLength": 8000
                           }
                         },
                         "additionalProperties": false

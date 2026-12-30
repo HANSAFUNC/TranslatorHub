@@ -430,6 +430,24 @@ describe('translation candidates', () => {
     expect(captured.prompts![0]).toContain('English: Pay now');
   });
 
+  it('uses a project userPromptTemplate instead of the built-in user message', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => fakeSdk(captured, ['["Custom option"]']),
+    });
+    await provider.translateOptions({
+      text: '立即支付',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'ja-JP',
+      count: 3,
+      style: style('default'),
+      userPromptTemplate: 'CUSTOM PROMPT {{targetLocale}} :: {{text}}',
+    });
+    expect(captured.prompts![0]).toContain('CUSTOM PROMPT ja-JP :: 立即支付');
+  });
+
   it('puts the project\'s fixed control conditions into the prompt, on the first call and the follow-up', async () => {
     const captured: Captured = {};
     const sdk = fakeSdk(captured, ['["Go learn"]', '["Start learning", "Begin now"]']);

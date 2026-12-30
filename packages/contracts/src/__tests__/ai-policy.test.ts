@@ -94,6 +94,28 @@ describe('normalise and read tolerantly', () => {
   });
 });
 
+describe('aiPolicy userPrompt', () => {
+  it('accepts a user prompt template and normalizes surrounding whitespace', () => {
+    const parsed = aiPolicySchema.parse({
+      userPrompt: '  Translate {{text}} to {{targetLocale}}  ',
+    });
+    expect(parsed.userPrompt).toBe('  Translate {{text}} to {{targetLocale}}  ');
+    expect(normalizeAiPolicy(parsed).userPrompt).toBe('Translate {{text}} to {{targetLocale}}');
+    expect(parseAiPolicy({ userPrompt: '  {{text}} please  ' }).userPrompt).toBe('{{text}} please');
+  });
+
+  it('refuses a user prompt without the {{text}} placeholder', () => {
+    const result = aiPolicySchema.safeParse({ userPrompt: 'Please translate politely' });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.some((issue) => issue.path.includes('userPrompt'))).toBe(true);
+  });
+
+  it('drops an empty user prompt and ignores a non-string stored value', () => {
+    expect(normalizeAiPolicy({ userPrompt: '   ' }).userPrompt).toBeUndefined();
+    expect(parseAiPolicy({ userPrompt: 42 }).userPrompt).toBeUndefined();
+  });
+});
+
 describe('categoryConditionLines', () => {
   const policy = {
     categoryConditions: {

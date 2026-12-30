@@ -24,6 +24,7 @@ import {
   parseMaterialTranslations,
   parseTranslationBatch,
   parseTranslationOptions,
+  renderTranslationUserPrompt,
   resolveTranslationStyle,
   translationBatchPrompt,
   translationOptionsPrompt,
@@ -129,6 +130,8 @@ export interface AiProvider {
     memory?: readonly string[];
     /** Chinese and English pair as parallel references for another target language. */
     bilingual?: BilingualReference | null;
+    /** Project-level user prompt template override. */
+    userPromptTemplate?: string | null;
   }): Promise<{ text: string; provider: string; confidence: number }>;
   /**
    * Several ways to say the same thing, in one call.
@@ -151,6 +154,8 @@ export interface AiProvider {
     memory?: readonly string[];
     /** Chinese and English pair as parallel references for another target language. */
     bilingual?: BilingualReference | null;
+    /** Project-level user prompt template override. */
+    userPromptTemplate?: string | null;
   }): Promise<{ options: string[]; provider: string }>;
   /**
    * Translate several strings in one model call. Each item keeps its own locale, requirements,
@@ -158,6 +163,8 @@ export interface AiProvider {
    */
   translateOptionsBatch(input: {
     style: ResolvedTranslationStyle;
+    /** Project-level user prompt template override, rendered per item. */
+    userPromptTemplate?: string | null;
     items: {
       id: string;
       key?: string;
@@ -504,8 +511,26 @@ export class PiProvider implements AiProvider {
     conditions?: readonly string[];
     memory?: readonly string[];
     bilingual?: BilingualReference | null;
+    userPromptTemplate?: string | null;
   }) {
     const glossary = formatGlossary(input.glossary ?? []);
+    const userPrompt = input.userPromptTemplate?.trim()
+      ? renderTranslationUserPrompt(input.userPromptTemplate, {
+          text: input.text,
+          sourceLocale: input.sourceLocale,
+          targetLocale: input.targetLocale,
+          count: 1,
+          style: null,
+          glossary,
+          conditions: input.conditions,
+          memory: input.memory,
+          bilingual: input.bilingual,
+        })
+      : `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n${glossary ? `Glossary:\n${glossary}\n` : ''}${
+          input.bilingual
+            ? `Bilingual reference (Chinese / English):\nChinese: ${input.bilingual.chinese}\nEnglish: ${input.bilingual.english}\n`
+            : ''
+        }\n${input.text}`;
     const text = await this.complete(
       'You are a professional software localisation engine. Return only the translated string, preserving every placeholder and markup token exactly.' +
         (input.bilingual
@@ -513,11 +538,7 @@ export class PiProvider implements AiProvider {
           : '') +
         (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : '') +
         (input.memory?.length ? ` Translation memory (previously approved; prefer when it fits): ${input.memory.join(' | ')}` : ''),
-      `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n${glossary ? `Glossary:\n${glossary}\n` : ''}${
-        input.bilingual
-          ? `Bilingual reference (Chinese / English):\nChinese: ${input.bilingual.chinese}\nEnglish: ${input.bilingual.english}\n`
-          : ''
-      }\n${input.text}`,
+      userPrompt,
     );
     return { text, provider: this.id, confidence: 0.75 };
   }
@@ -541,6 +562,7 @@ export class PiProvider implements AiProvider {
     conditions?: readonly string[];
     memory?: readonly string[];
     bilingual?: BilingualReference | null;
+    userPromptTemplate?: string | null;
   }): Promise<{ options: string[]; provider: string }> {
     const glossary = formatGlossary(input.glossary ?? []);
     const ask = { ...input, glossary };
@@ -570,6 +592,7 @@ export class PiProvider implements AiProvider {
         conditions: input.conditions,
         memory: input.memory,
         bilingual: input.bilingual,
+        userPromptTemplate: input.userPromptTemplate,
       });
       if (single.text) options = [single.text];
     }
@@ -578,6 +601,7 @@ export class PiProvider implements AiProvider {
 
   async translateOptionsBatch(input: {
     style: ResolvedTranslationStyle;
+    userPromptTemplate?: string | null;
     items: {
       id: string;
       key?: string;
@@ -594,6 +618,7 @@ export class PiProvider implements AiProvider {
     if (!input.items.length) return { options: {}, provider: this.id };
     const prompt = translationBatchPrompt({
       style: input.style,
+      userPromptTemplate: input.userPromptTemplate,
       items: input.items.map((item) => ({
         id: item.id,
         key: item.key,
@@ -1179,6 +1204,7 @@ export class AiService {
         targets: kept,
         glossary,
         translationModel: aiPolicy.translationModel ?? null,
+        userPromptTemplate: aiPolicy.userPrompt ?? null,
       };
     });
     const provider = createProvider(input.provider, context.translationModel);
@@ -1226,6 +1252,7 @@ export class AiService {
         try {
           const result = await provider.translateOptionsBatch({
             style,
+            userPromptTemplate: context.userPromptTemplate,
             items: asks.map(({ target, id }) => ({
               id,
               key: target.key,
@@ -1318,6 +1345,7 @@ export class AiService {
             conditions: target.conditions,
             memory: target.memory ? [`${target.source} => ${target.memory.targetText}`] : undefined,
             bilingual: target.bilingual,
+            userPromptTemplate: context.userPromptTemplate,
             glossary: glossaryFor(target.locale),
           }));
         } catch (error) {

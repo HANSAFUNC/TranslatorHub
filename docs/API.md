@@ -326,6 +326,7 @@ Idempotency-Key: repo-commit-a1b2-plan-xyz
 `POST /ai/translate`、`POST /ai/translate-missing` 以及 MCP `translate_entries` 都会把 Key 所在控件分类对应的条件带进
 模型提示词，结果 `results[].conditions` 回显实际带上的条件（`For button (按钮) controls: …`）。这是项目配置，
 MCP Token 不能修改（`PATCH /projects/:id` 拒绝非用户身份）。
+`aiPolicy.userPrompt`（可选，≤8000 字，必须包含 `{{text}}` 占位符）可覆盖项目级 user 提示词模板；支持变量 `{{sourceLocale}}`、`{{targetLocale}}`、`{{text}}`、`{{glossary}}`、`{{memory}}`、`{{bilingual}}`、`{{conditions}}`、`{{style}}`、`{{count}}`，用于所有 AI 翻译（单条与 `batch: true` 队列均生效）。
 对中文/英文以外的目标语言，`POST /ai/translate`（含 `batch: true` 与 UI 页面 AI 翻译/待翻译队列）、`POST /ai/translate-missing` 以及 MCP `translate_entries` 会把同一 Key 的中文原文与英文译文作为「中英对照」基准写入提示词：来源语言为中文/英文时直接使用 source，另一语言取项目 zh / en 条目的最新非空值（缺一侧时不附加）；批量模式按条目携带 `chineseReference` / `englishReference`。
 `aiPolicy` 还可带 `translationModel` / `reviewModel`（`{ provider, model }`，传 `null` 或缺省 = 跟随环境
 `PI_PROVIDER` / `PI_MODEL`）：翻译模型用于 `POST /ai/translate`、`/ai/translate-missing` 与 MCP `translate_entries`，

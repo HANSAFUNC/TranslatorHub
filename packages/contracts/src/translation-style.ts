@@ -181,6 +181,60 @@ export function parseTranslationOptions(
  * in one place, and three round trips to an agent runtime cost three times as much for a worse spread
  * (each call sees only its own idea).
  */
+/** Default editable user-prompt template shown in AI 翻译配置. */
+export const DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE = `Source ({{sourceLocale}}) -> Target ({{targetLocale}})
+{{memory}}
+{{glossary}}
+{{bilingual}}
+
+The string to translate:
+{{text}}`;
+
+export interface TranslationUserPromptInput {
+  text: string;
+  sourceLocale: string;
+  targetLocale: string;
+  count: number;
+  style?: ResolvedTranslationStyle | null;
+  glossary?: string;
+  conditions?: readonly string[];
+  memory?: readonly string[];
+  bilingual?: BilingualReference | null;
+}
+
+/**
+ * Render an editable user-prompt template with per-request values.
+ *
+ * Unknown placeholders are left untouched so a typo is visible in the preview instead of silently
+ * deleting the variable; empty sections disappear so the default template matches the built-in prompt.
+ */
+export function renderTranslationUserPrompt(template: string, input: TranslationUserPromptInput): string {
+  const memory = input.memory?.length
+    ? `Translation memory (previously approved; prefer this wording when it fits):\n${input.memory.join('\n')}`
+    : '';
+  const glossary = input.glossary ? `Glossary:\n${input.glossary}` : '';
+  const bilingual = input.bilingual
+    ? `Bilingual reference (Chinese / English):\nChinese: ${input.bilingual.chinese}\nEnglish: ${input.bilingual.english}`
+    : '';
+  const conditions = input.conditions?.length ? `Requirements: ${input.conditions.join(' ')}` : '';
+  const style = input.style?.instruction ? `Style: ${input.style.instruction}` : '';
+  const values: Record<string, string> = {
+    sourceLocale: input.sourceLocale,
+    targetLocale: input.targetLocale,
+    text: input.text,
+    count: String(input.count),
+    memory,
+    glossary,
+    bilingual,
+    conditions,
+    style,
+  };
+  return template
+    .replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key: string) => (key in values ? values[key]! : match))
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** The editable Chinese and English pair used as parallel references for other target languages. */
 export interface BilingualReference {
   chinese: string;
@@ -208,6 +262,8 @@ export function translationOptionsPrompt(input: {
   memory?: readonly string[];
   /** Chinese and English pair as parallel references when translating into another language. */
   bilingual?: BilingualReference | null;
+  /** Optional project-level template overriding the default user prompt. */
+  userPromptTemplate?: string | null;
 }): { system: string; user: string } {
   const system =
     'You are a professional software localisation engine. ' +
@@ -221,16 +277,17 @@ export function translationOptionsPrompt(input: {
       : '') +
     (input.style.instruction ? ` Style: ${input.style.instruction}` : '') +
     (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : '');
-  const user =
-    `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n` +
-    (input.memory?.length
-      ? `Translation memory (previously approved; prefer this wording when it fits):\n${input.memory.join('\n')}\n`
-      : '') +
-    (input.glossary ? `Glossary:\n${input.glossary}\n` : '') +
-    (input.bilingual
-      ? `Bilingual reference (Chinese / English):\nChinese: ${input.bilingual.chinese}\nEnglish: ${input.bilingual.english}\n`
-      : '') +
-    `\nThe string to translate:\n${input.text}`;
+  const user = input.userPromptTemplate?.trim()
+    ? renderTranslationUserPrompt(input.userPromptTemplate, input)
+    : `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n` +
+      (input.memory?.length
+        ? `Translation memory (previously approved; prefer this wording when it fits):\n${input.memory.join('\n')}\n`
+        : '') +
+      (input.glossary ? `Glossary:\n${input.glossary}\n` : '') +
+      (input.bilingual
+        ? `Bilingual reference (Chinese / English):\nChinese: ${input.bilingual.chinese}\nEnglish: ${input.bilingual.english}\n`
+        : '') +
+      `\nThe string to translate:\n${input.text}`;
   return { system, user };
 }
 
@@ -259,6 +316,8 @@ export interface TranslationBatchPromptItem {
 export function translationBatchPrompt(input: {
   style: ResolvedTranslationStyle;
   items: readonly TranslationBatchPromptItem[];
+  /** Optional project-level user prompt template rendered per item as `userPrompt`. */
+  userPromptTemplate?: string | null;
 }): { system: string; user: string } {
   const hasBilingual = input.items.some((item) => Boolean(item.bilingual?.chinese && item.bilingual?.english));
   const system =
@@ -272,6 +331,9 @@ export function translationBatchPrompt(input: {
     'Every candidate must preserve every placeholder and markup token exactly as it appears in that item\'s source ' +
     '(%s, %1$s, {name}, {{name}}, <b>…</b>), and no candidate for one item may repeat another. ' +
     'Candidates for an item should differ in wording, not in meaning.' +
+    (input.userPromptTemplate?.trim()
+      ? ' Follow each item\'s userPrompt field when present, while still returning the required JSON object. '
+      : '') +
     (input.style.instruction ? ` Style: ${input.style.instruction}` : '');
   const items = input.items.map((item) => ({
     id: item.id,
@@ -285,6 +347,21 @@ export function translationBatchPrompt(input: {
     ...(item.glossary ? { glossary: item.glossary } : {}),
     ...(item.bilingual?.chinese && item.bilingual?.english
       ? { chineseReference: item.bilingual.chinese, englishReference: item.bilingual.english }
+      : {}),
+    ...(input.userPromptTemplate?.trim()
+      ? {
+          userPrompt: renderTranslationUserPrompt(input.userPromptTemplate, {
+            text: item.source,
+            sourceLocale: item.sourceLocale,
+            targetLocale: item.targetLocale,
+            count: item.count,
+            style: input.style,
+            glossary: item.glossary,
+            conditions: item.conditions,
+            memory: item.memory,
+            bilingual: item.bilingual,
+          }),
+        }
       : {}),
   }));
   const user = `Items:\n${JSON.stringify(items, null, 2)}\n\nReturn one JSON object: {"<id>": ["candidate 1", "candidate 2", "candidate 3"], ...}`;
@@ -328,6 +405,7 @@ export function translationTopUpPrompt(input: {
   conditions?: readonly string[];
   memory?: readonly string[];
   bilingual?: BilingualReference | null;
+  userPromptTemplate?: string | null;
   already: readonly string[];
 }): { system: string; user: string } {
   const { system, user } = translationOptionsPrompt(input);

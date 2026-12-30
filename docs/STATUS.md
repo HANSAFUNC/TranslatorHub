@@ -4424,6 +4424,29 @@ Web 镜像 `8a3c0a67d056`。无头 Chrome 在 Screen coverage 项目临时加日
 `Welcome to the course` 后调用 `POST /ai/translate` 翻 ja-JP，返回 `コースへようこそ`（按英文参照翻译而非
 `源文 course.title`），随后恢复英文原值 `Course Title` 与 `PENDING_REVIEW` 状态并移除临时语言，0 error。
 
+### 1.139 AI 翻译配置：提示词预览展示中英对照，user 提示词可编辑并生效
+
+用户要求：「需要 并且用户提示词可以编辑」。
+- 契约：`aiPolicy` 新增可选 `userPrompt`（`AI_USER_PROMPT_MAX = 8000`，必须包含 `{{text}}` 占位符，否则 schema 422）；
+  `normalizeAiPolicy` / `parseAiPolicy` 保留多行模板。新增 `DEFAULT_TRANSLATION_USER_PROMPT_TEMPLATE` 与
+  `renderTranslationUserPrompt`，支持变量 `{{sourceLocale}}`、`{{targetLocale}}`、`{{text}}`、`{{glossary}}`、
+  `{{memory}}`、`{{bilingual}}`、`{{conditions}}`、`{{style}}`、`{{count}}`（未知变量保留，空段折叠）。
+- 域/Provider：`translationOptionsPrompt`、`translationBatchPrompt` 支持 `userPromptTemplate`；`PiProvider.translate` /
+  `translateOptions` / `translateOptionsBatch` 透传；`AiService.draftTranslations` 读取项目 `aiPolicy.userPrompt`
+  并用于单条与 `batch: true`（UI 页面待翻译队列）请求。
+- 前端 `/ai-config`：提示词预览的目标示例优先取中文/英文以外的目标语言（无则用 `ja-JP` 示例），示例中英对照
+  `确定 / Confirm`，system / user 均展示中英对照指令与段落；user 改为可编辑 Textarea（`data-prompt-user-input`，
+  默认带占位符模板，`恢复默认`、`保存 AI 配置`），实时渲染预览；保存后回显，空/默认模板不写入 `aiPolicy`。
+  `docs/API.md` / `docs/openapi.json` 已同步。
+
+**验证**：单元 **814**（+7：`aiPolicy.userPrompt` 校验/归一、模板渲染、单条/批量自定义模板、PiProvider 透传）；
+typecheck、lint、API/web build 通过；本地部署 API 镜像 `74cfbe11c237`、Web 镜像 `4f5b5db38c35`。无头 Chrome 实测
+`/ai-config`：预览 system 含 `Chinese and English reference`，user 渲染出 `Chinese: 确定 / English: Confirm`；
+编辑模板为 `CUSTOM {{targetLocale}} :: {{text}}` 预览实时更新，保存后 `aiPolicy.userPrompt` 落库并刷新回显；
+另以 `Every candidate MUST be prefixed with "ZX-".` 的自定义模板调用真实 `/ai/translate`（ja-JP）返回
+`ZX-コースタイトル`、`ZX-コースのタイトル`、`ZX-コース名`，证明自定义 user 提示词实际进入翻译请求；测试后已清空
+`aiPolicy` 并移除临时 ja-JP，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

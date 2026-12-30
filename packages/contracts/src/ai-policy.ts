@@ -21,6 +21,9 @@ export const AI_CONDITION_MAX = 200;
 /** Per-key instruction typed in the UI page's pending translation list; capped like a condition. */
 export const AI_KEY_RULE_MAX = 500;
 
+/** Editable project-level user prompt template; capped so one field cannot become a second system prompt. */
+export const AI_USER_PROMPT_MAX = 8000;
+
 /** One model chosen for a job: the pi provider id and the model id inside it (e.g. `ctyun/glm-5.3-flash`). */
 export const aiModelChoiceSchema = z
   .object({
@@ -50,8 +53,20 @@ export const aiPolicySchema = z
     translationModel: aiModelChoiceSchema.nullable().optional(),
     /** Model used for AI review suggestions. */
     reviewModel: aiModelChoiceSchema.nullable().optional(),
+    /** Optional override for the user prompt template; must keep the {{text}} placeholder. */
+    userPrompt: z.string().max(AI_USER_PROMPT_MAX).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((policy, ctx) => {
+    const prompt = policy.userPrompt?.trim();
+    if (prompt && !prompt.includes('{{text}}')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['userPrompt'],
+        message: '用户提示词必须包含 {{text}} 占位符',
+      });
+    }
+  });
 
 export type AiPolicy = z.infer<typeof aiPolicySchema>;
 
@@ -76,17 +91,27 @@ export function normalizeAiPolicy(policy: AiPolicy | null | undefined): AiPolicy
   };
   const translationModel = choice(policy?.translationModel);
   const reviewModel = choice(policy?.reviewModel);
+  const userPrompt =
+    typeof policy?.userPrompt === 'string'
+      ? policy.userPrompt.trim().slice(0, AI_USER_PROMPT_MAX)
+      : '';
   const out: AiPolicy = {};
   if (Object.keys(categoryConditions).length) out.categoryConditions = categoryConditions;
   if (translationModel) out.translationModel = translationModel;
   if (reviewModel) out.reviewModel = reviewModel;
+  if (userPrompt) out.userPrompt = userPrompt;
   return out;
 }
 
 /** Read a stored `aiPolicy` tolerantly: anything unrecognised is ignored, not an error on read. */
 export function parseAiPolicy(value: unknown): AiPolicy {
   if (!value || typeof value !== 'object') return {};
-  const record = value as { categoryConditions?: unknown; translationModel?: unknown; reviewModel?: unknown };
+  const record = value as {
+    categoryConditions?: unknown;
+    translationModel?: unknown;
+    reviewModel?: unknown;
+    userPrompt?: unknown;
+  };
   const raw = record.categoryConditions;
   const categoryConditions: Partial<Record<ControlCategory, string>> = {};
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -104,6 +129,7 @@ export function parseAiPolicy(value: unknown): AiPolicy {
     ...(record.reviewModel && typeof record.reviewModel === 'object'
       ? { reviewModel: record.reviewModel as AiModelChoice }
       : {}),
+    ...(typeof record.userPrompt === 'string' ? { userPrompt: record.userPrompt } : {}),
   });
   return parsed;
 }
