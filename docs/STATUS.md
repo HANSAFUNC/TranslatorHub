@@ -4378,6 +4378,19 @@ Web 镜像 `8a3c0a67d056`。无头 Chrome 在 Screen coverage 项目临时加日
 `今すぐ支払う（編集済み）/ 注文を確認` 与 `注文をキャンセル / ホームページに戻る`；刷新后两行保持已翻译与编辑后的基准；
 清空列表并移除临时日语语言，0 pageerror。
 
+### 1.136 素材翻译：点击中文/English 单元格直接行内编辑
+
+用户要求：「点击行里面的中文和英文可以手动编辑」。
+- `/materials` 列表已识别行的中文、English 单元格改为逐段可点击文本（`data-material-zh-segment` /
+  `data-material-en-segment`），点击后直接进入该行编辑态，并自动聚焦对应字段与段落的 Textarea
+  （`focusEdit`：`field + index`，通过 `data-material-edit-zh/en` 定位）；中英文两列同时展示可编辑
+  Textarea，保存/取消仍在操作列；点击其他字段可切换聚焦段，未保存前不允许切换到其他行编辑。
+  「编辑」按钮保留作为入口；未识别、识别/翻译中、编辑其他行时单元格不可编辑。
+
+**验证**：typecheck、lint、web build 通过（单元 804 不变）；本地部署 Web 镜像 `72aa380c685c`。无头 Chrome 实测：
+识别一张图片后中文、English 各 2 段均可点击；点击第一段 English 后进入编辑态（中英文各 2 个 Textarea），自动聚焦
+`data-material-edit-en="0"`；改为 `Pay now clicked` 保存后行内显示新值、状态仍为已识别，0 pageerror；测试素材已清空。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

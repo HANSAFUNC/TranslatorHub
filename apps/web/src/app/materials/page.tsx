@@ -140,6 +140,7 @@ export default function MaterialsPage() {
   const [itemStates, setItemStates] = useState<Record<string, ItemState>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<MaterialSegment[] | null>(null);
+  const [focusEdit, setFocusEdit] = useState<{ field: 'zh' | 'en'; index: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -188,9 +189,17 @@ export default function MaterialsPage() {
     setItemStates({});
     setEditingId(null);
     setEditDraft(null);
+    setFocusEdit(null);
     setError(null);
     void loadMaterials();
   }, [loadMaterials]);
+
+  useEffect(() => {
+    if (!editingId || !focusEdit) return;
+    const selector = `[data-material-edit-${focusEdit.field}="${focusEdit.index}"]`;
+    const input = document.querySelector<HTMLTextAreaElement>(selector);
+    input?.focus();
+  }, [editingId, focusEdit]);
 
   function toggleSelected(id: string, checked: boolean) {
     setSelectedIds((current) => {
@@ -297,23 +306,28 @@ export default function MaterialsPage() {
     }
   }
 
-  function startEdit(material: MaterialDto): void {
+  function startEdit(material: MaterialDto, field: 'zh' | 'en' = 'zh', index = 0): void {
     if (!material.recognizedAt || !material.segments || busy) return;
+    if (editingId !== null && editingId !== material.id) return;
     setError(null);
-    setEditingId(material.id);
-    setEditDraft(
-      material.segments.map((segment) => ({
-        zh: segment.zh ?? '',
-        en: segment.en ?? '',
-        translations: segment.translations ?? {},
-      })),
-    );
+    if (editingId !== material.id) {
+      setEditingId(material.id);
+      setEditDraft(
+        material.segments.map((segment) => ({
+          zh: segment.zh ?? '',
+          en: segment.en ?? '',
+          translations: segment.translations ?? {},
+        })),
+      );
+    }
+    setFocusEdit({ field, index });
   }
 
   function cancelEdit(): void {
     if (savingEdit) return;
     setEditingId(null);
     setEditDraft(null);
+    setFocusEdit(null);
   }
 
   function updateEditDraft(index: number, field: 'zh' | 'en', value: string): void {
@@ -333,6 +347,7 @@ export default function MaterialsPage() {
       setMaterials((current) => current.map((row) => (row.id === updated.id ? updated : row)));
       setEditingId(null);
       setEditDraft(null);
+      setFocusEdit(null);
     } catch (err) {
       setError(err);
     } finally {
@@ -354,6 +369,7 @@ export default function MaterialsPage() {
       if (editingId === id) {
         setEditingId(null);
         setEditDraft(null);
+        setFocusEdit(null);
       }
       setItemStates((current) => {
         const next = { ...current };
@@ -377,6 +393,7 @@ export default function MaterialsPage() {
       setItemStates({});
       setEditingId(null);
       setEditDraft(null);
+      setFocusEdit(null);
     } catch (err) {
       setError(err);
       await loadMaterials();
@@ -637,7 +654,21 @@ export default function MaterialsPage() {
                                 </div>
                               ) : recognized && segments ? (
                                 segments.length ? (
-                                  segments.map((segment) => segment.zh || '—').join('\n')
+                                  <div className="flex flex-col gap-0.5">
+                                    {segments.map((segment, index) => (
+                                      <button
+                                        key={index}
+                                        type="button"
+                                        data-material-zh-segment={index}
+                                        onClick={() => startEdit(material, 'zh', index)}
+                                        disabled={busy || (editingId !== null && editingId !== material.id)}
+                                        title="点击编辑中文"
+                                        className="hover:bg-muted/60 block w-full cursor-text rounded px-1 py-0.5 text-left whitespace-pre-wrap disabled:cursor-default disabled:hover:bg-transparent"
+                                      >
+                                        {segment.zh || <span className="text-muted-foreground">—</span>}
+                                      </button>
+                                    ))}
+                                  </div>
                                 ) : (
                                   <span className="text-muted-foreground italic">未识别到文字</span>
                                 )
@@ -664,7 +695,21 @@ export default function MaterialsPage() {
                                 </div>
                               ) : recognized && segments ? (
                                 segments.length ? (
-                                  segments.map((segment) => segment.en || '—').join('\n')
+                                  <div className="flex flex-col gap-0.5">
+                                    {segments.map((segment, index) => (
+                                      <button
+                                        key={index}
+                                        type="button"
+                                        data-material-en-segment={index}
+                                        onClick={() => startEdit(material, 'en', index)}
+                                        disabled={busy || (editingId !== null && editingId !== material.id)}
+                                        title="点击编辑 English"
+                                        className="hover:bg-muted/60 block w-full cursor-text rounded px-1 py-0.5 text-left whitespace-pre-wrap disabled:cursor-default disabled:hover:bg-transparent"
+                                      >
+                                        {segment.en || <span className="text-muted-foreground">—</span>}
+                                      </button>
+                                    ))}
+                                  </div>
                                 ) : (
                                   <span className="text-muted-foreground italic">—</span>
                                 )
@@ -728,7 +773,7 @@ export default function MaterialsPage() {
                                     variant="outline"
                                     size="sm"
                                     data-material-edit={material.id}
-                                    disabled={busy || !recognized || !segments}
+                                    disabled={busy || editingId !== null || !recognized || !segments}
                                     onClick={() => startEdit(material)}
                                     title={recognized ? '编辑中英文' : '先识别中英文后再编辑'}
                                   >
