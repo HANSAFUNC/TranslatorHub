@@ -4350,6 +4350,34 @@ Screen coverage 项目一次选择 2 张 PNG（「立即支付 确认订单」�
 点击后触发按钮与对话框标题切到该页面；搜索「个人IP海报-AI换装」时 Web 与 iOS 各自分支下各有一条，平台未混合，
 0 pageerror。
 
+### 1.135 素材翻译改为「先识别中英文 → 可编辑 → 再翻译其他语言」
+
+用户要求：「素材翻译列表要弄成可选 然后有2个按钮 识别按钮 和翻译按钮 一开始只识别中英文 然后中英文可以编辑 以这两个为基准再翻译其他语言」。
+- 数据库：`material_assets` 增加 `recognized_at`（迁移 `20261230000000_material_recognized_at`）；`segments` 改为
+  `[{ zh, en, translations }]`，`recognizedAt` 标记识别完成，`translatedAt` 标记其他语言翻译完成。
+- 后端：`MaterialsController` / `MaterialsService` 与 AI 能力改为两阶段：
+  - `POST /projects/:id/materials/:materialId/recognize`：视觉模型识别图片为可编辑的中英文基准
+    `segments: [{ zh, en }]`（复用术语库，保存 `recognizedAt`，清空其他语言译文）；
+  - `PATCH /projects/:id/materials/:materialId/segments`：保存编辑后的中英文基准，清空其他语言译文与
+    `translatedAt`，需要重新翻译；
+  - `POST /projects/:id/materials/:materialId/translate`：以保存/编辑后的 `zh`、`en` 为并行基准，一次文本模型调用
+    翻译成项目中文/英文以外的目标语言（`isZhOrEnLocale` 过滤 zh-* / en-*），写回 `translations` 与 `translatedAt`；
+    未识别前翻译/编辑返回 409「请先识别中英文」。
+  - 新增 `materialRecognizePrompt` / `parseMaterialRecognition`、`materialTranslatePrompt` /
+    `parseMaterialTranslations`、`isZhOrEnLocale`；`docs/API.md` 与 `docs/openapi.json` 已同步。
+- 前端 `/materials`：列表新增全选/单选复选框（默认全选）；按钮改为「识别（n）」「翻译（n）」；中文与 English
+  两列常驻，识别后每行可点「编辑」在行内逐段修改中英文并「保存」；其他目标语言列为项目中文/英文以外的语言
+  （如日语、法语），识别后显示「待翻译」，翻译后显示译文；刷新后选择/识别/编辑/翻译结果均保留；仍不进入审核、
+  不写翻译记忆。
+
+**验证**：单元 **804**（+4：识别/翻译 prompt 与解析、`isZhOrEnLocale`、Pi 识别与基准翻译调用）；`ai-translate.integration.test.ts`
+**19** 条通过（+1：未识别前翻译/编辑 409）；typecheck、lint、API/web build 通过；本地部署 API 镜像 `175fd9790829`、
+Web 镜像 `8a3c0a67d056`。无头 Chrome 在 Screen coverage 项目临时加日语后实测：上传 2 张图片默认全选，
+「识别（2）」调用 2 次 recognize 得到中文/English 基准（`立即支付 / 确认订单` → `Pay Now / Confirm Order`）；
+编辑第一张为 `立即支付（已编辑）` / `Pay now (edited)` 并保存；「翻译（2）」调用 2 次 translate，日语结果分别为
+`今すぐ支払う（編集済み）/ 注文を確認` 与 `注文をキャンセル / ホームページに戻る`；刷新后两行保持已翻译与编辑后的基准；
+清空列表并移除临时日语语言，0 pageerror。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

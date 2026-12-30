@@ -193,7 +193,7 @@ describe('AI drafting contract', () => {
 
   it('persists an image material, serves its bytes and deletes it', async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
-    const uploaded = await call<{ id: string; segments: unknown; translatedAt: string | null }>(
+    const uploaded = await call<{ id: string; segments: unknown; recognizedAt: string | null; translatedAt: string | null }>(
       `/projects/${projectId}/materials`,
       {
         method: 'POST',
@@ -203,6 +203,7 @@ describe('AI drafting contract', () => {
     );
     expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
     expect(uploaded.body.data!.segments).toBeNull();
+    expect(uploaded.body.data!.recognizedAt).toBeNull();
     expect(uploaded.body.data!.translatedAt).toBeNull();
 
     const list = await call<{ id: string }[]>(`/projects/${projectId}/materials`, { token: session.token });
@@ -219,6 +220,31 @@ describe('AI drafting contract', () => {
       token: session.token,
     });
     expect(removed.status).toBe(200);
+  }, 30_000);
+
+  it('requires recognition before translating or editing a material', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const uploaded = await call<{ id: string }>(`/projects/${projectId}/materials`, {
+      method: 'POST',
+      token: session.token,
+      body: { name: 'stage.png', imageBase64: png.toString('base64') },
+    });
+    expect(uploaded.status, JSON.stringify(uploaded.body.error)).toBe(201);
+    const id = uploaded.body.data!.id;
+    const translated = await call(`/projects/${projectId}/materials/${id}/translate`, {
+      method: 'POST',
+      token: session.token,
+      body: {},
+    });
+    expect(translated.status).toBe(409);
+    expect(translated.body.error?.message).toContain('请先识别中英文');
+    const edited = await call(`/projects/${projectId}/materials/${id}/segments`, {
+      method: 'PATCH',
+      token: session.token,
+      body: { segments: [{ zh: '你好', en: 'Hello' }] },
+    });
+    expect(edited.status).toBe(409);
+    await call(`/projects/${projectId}/materials/${id}`, { method: 'DELETE', token: session.token });
   }, 30_000);
 
   it('refuses a non-image material upload', async () => {

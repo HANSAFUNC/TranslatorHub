@@ -15,9 +15,12 @@ import {
   comparePlaceholders,
   contentHash,
   isControlCategory,
-  materialImagePrompt,
+  isZhOrEnLocale,
+  materialRecognizePrompt,
+  materialTranslatePrompt,
   parseAiPolicy,
-  parseMaterialImageTranslation,
+  parseMaterialRecognition,
+  parseMaterialTranslations,
   parseTranslationBatch,
   parseTranslationOptions,
   resolveTranslationStyle,
@@ -29,7 +32,8 @@ import {
   type AiModelList,
   type AiModelOption,
   type ControlCategory,
-  type MaterialImageSegment,
+  type MaterialBaseSegment,
+  type MaterialTranslatedSegment,
   type ResolvedTranslationStyle,
 } from '@localehub/contracts';
 import { emitProjectEvent } from './events';
@@ -160,14 +164,18 @@ export interface AiProvider {
       memory?: readonly string[];
     }[];
   }): Promise<{ options: Record<string, string[]>; provider: string }>;
-  /** Read the visible text in one image and translate it into every target locale, in one call. */
-  translateImage(input: {
+  /** Read the visible text in one image into editable Chinese and English base segments. */
+  recognizeImage(input: {
     imageBase64: string;
     mimeType: string;
-    sourceLocale: string;
+    glossary?: string;
+  }): Promise<{ segments: MaterialBaseSegment[]; provider: string }>;
+  /** Translate editable zh/en base segments into the remaining target languages in one call. */
+  translateMaterialSegments(input: {
+    segments: readonly MaterialBaseSegment[];
     targetLocales: readonly string[];
     glossary?: string;
-  }): Promise<{ segments: MaterialImageSegment[]; provider: string }>;
+  }): Promise<{ segments: MaterialTranslatedSegment[]; provider: string }>;
   review(input: { source: string; target: string; targetLocale: string }): Promise<{ issues: { code: string; message: string; severity: 'ERROR' | 'WARNING' | 'INFO' }[]; provider: string }>;
 }
 
@@ -592,26 +600,43 @@ export class PiProvider implements AiProvider {
     return { options, provider: this.id };
   }
 
-  async translateImage(input: {
+  async recognizeImage(input: {
     imageBase64: string;
     mimeType: string;
-    sourceLocale: string;
-    targetLocales: readonly string[];
     glossary?: string;
-  }): Promise<{ segments: MaterialImageSegment[]; provider: string }> {
-    const prompt = materialImagePrompt({
-      sourceLocale: input.sourceLocale,
-      targetLocales: input.targetLocales,
-      glossary: input.glossary,
-    });
+  }): Promise<{ segments: MaterialBaseSegment[]; provider: string }> {
+    const prompt = materialRecognizePrompt({ glossary: input.glossary });
     const raw = await this.complete(prompt.system, prompt.user, [
       { data: input.imageBase64, mimeType: input.mimeType },
     ]);
-    const segments = parseMaterialImageTranslation(raw, input.targetLocales);
+    const segments = parseMaterialRecognition(raw);
     if (segments === null) {
       throw new LocaleHubError(
         ErrorCode.INTERNAL_ERROR,
-        `AI 返回的图片翻译结果无法解析：${raw.slice(0, 200)}`,
+        `AI 返回的图片识别结果无法解析：${raw.slice(0, 200)}`,
+        502,
+      );
+    }
+    return { segments, provider: this.id };
+  }
+
+  async translateMaterialSegments(input: {
+    segments: readonly MaterialBaseSegment[];
+    targetLocales: readonly string[];
+    glossary?: string;
+  }): Promise<{ segments: MaterialTranslatedSegment[]; provider: string }> {
+    if (!input.segments.length) return { segments: [], provider: this.id };
+    const prompt = materialTranslatePrompt({
+      segments: input.segments,
+      targetLocales: input.targetLocales,
+      glossary: input.glossary,
+    });
+    const raw = await this.complete(prompt.system, prompt.user);
+    const segments = parseMaterialTranslations(raw, input.segments, input.targetLocales);
+    if (segments === null) {
+      throw new LocaleHubError(
+        ErrorCode.INTERNAL_ERROR,
+        `AI 返回的其他语言译文无法解析：${raw.slice(0, 200)}`,
         502,
       );
     }
@@ -1410,19 +1435,64 @@ export class AiService {
   }
 
   /**
-   * Translate the text in an uploaded image into the project's target languages.
+   * Recognize an uploaded image into editable Chinese and English base segments.
    *
-   * One vision call extracts and translates all visible blocks at once; the project glossary is the
-   * only project resource applied. Nothing is stored and no review status is involved — the caller
-   * receives the recognized source blocks and translations directly.
+   * Only the zh/en bases are produced here; the caller edits them and then calls
+   * `translateMaterialSegments` for the project's other languages. The project glossary applies.
    */
-  async translateMaterialImage(
+  async recognizeMaterialImage(
     actor: ActorContext,
     projectId: string,
-    input: { imageBase64: string; mimeType?: string | null; targetLocales?: string[] | null },
+    input: { imageBase64: string },
   ) {
     assertRole(actor, projectId, Role.TRANSLATOR);
     const image = decodeMaterialImage({ imageBase64: input.imageBase64 });
+    const context = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
+      const project = await tx.project.findUnique({
+        where: { id: projectId },
+        select: { sourceLocale: true, aiPolicy: true },
+      });
+      if (!project) throw new LocaleHubError(ErrorCode.NOT_FOUND, `Project ${projectId} not found`, 404);
+      const aiPolicy = parseAiPolicy(project.aiPolicy);
+      const terms = await resolveGlossary(tx, { organizationId: actor.organizationId, projectId });
+      const baseLocales = [...new Set(['zh-CN', 'en-US', project.sourceLocale])];
+      return {
+        sourceLocale: project.sourceLocale,
+        glossary: materialGlossaryLines(terms, baseLocales),
+        translationModel: aiPolicy.translationModel ?? null,
+      };
+    });
+    const provider = createProvider(undefined, context.translationModel);
+    const result = await provider.recognizeImage({
+      imageBase64: image.base64,
+      mimeType: image.mimeType,
+      glossary: context.glossary,
+    });
+    return {
+      sourceLocale: context.sourceLocale,
+      segments: result.segments,
+      provider: result.provider,
+      mimeType: image.mimeType,
+      byteSize: image.byteSize,
+    };
+  }
+
+  /**
+   * Translate the editable zh/en base segments into the project's other target languages.
+   *
+   * Chinese and English are the bases, not targets: any project locale whose code starts with zh or
+   * en is skipped, and the remaining active target locales are translated together in one call.
+   */
+  async translateMaterialSegments(
+    actor: ActorContext,
+    projectId: string,
+    input: { segments: MaterialBaseSegment[]; targetLocales?: string[] | null },
+  ) {
+    assertRole(actor, projectId, Role.TRANSLATOR);
+    const segments = input.segments.map((segment) => ({
+      zh: segment.zh ?? '',
+      en: segment.en ?? '',
+    }));
     const context = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
       const project = await tx.project.findUnique({
         where: { id: projectId },
@@ -1438,15 +1508,22 @@ export class AiService {
       });
       if (!project) throw new LocaleHubError(ErrorCode.NOT_FOUND, `Project ${projectId} not found`, 404);
       const available = project.locales
-        .filter((locale) => locale.code !== project.sourceLocale && !locale.isSource)
+        .filter(
+          (locale) =>
+            locale.code !== project.sourceLocale && !locale.isSource && !isZhOrEnLocale(locale.code),
+        )
         .map((locale) => locale.code);
       if (!available.length) {
-        throw new LocaleHubError(ErrorCode.VALIDATION_ERROR, '这个项目还没有目标语言，请先在项目设置里添加语言', 422);
+        throw new LocaleHubError(
+          ErrorCode.VALIDATION_ERROR,
+          '这个项目没有中文/英文以外的目标语言，无法继续翻译其他语言',
+          422,
+        );
       }
       const requested = [...new Set(input.targetLocales ?? [])];
       const invalid = requested.filter((locale) => !available.includes(locale));
       if (invalid.length) {
-        throw new LocaleHubError(ErrorCode.VALIDATION_ERROR, `不是这个项目的目标语言：${invalid.join(', ')}`, 422);
+        throw new LocaleHubError(ErrorCode.VALIDATION_ERROR, `不是这个项目的其他目标语言：${invalid.join(', ')}`, 422);
       }
       const targetLocales = requested.length ? requested : available;
       const aiPolicy = parseAiPolicy(project.aiPolicy);
@@ -1459,10 +1536,8 @@ export class AiService {
       };
     });
     const provider = createProvider(undefined, context.translationModel);
-    const result = await provider.translateImage({
-      imageBase64: image.base64,
-      mimeType: image.mimeType,
-      sourceLocale: context.sourceLocale,
+    const result = await provider.translateMaterialSegments({
+      segments,
       targetLocales: context.targetLocales,
       glossary: context.glossary,
     });
@@ -1471,8 +1546,6 @@ export class AiService {
       targetLocales: context.targetLocales,
       segments: result.segments,
       provider: result.provider,
-      mimeType: image.mimeType,
-      byteSize: image.byteSize,
     };
   }
 

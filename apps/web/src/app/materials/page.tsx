@@ -1,22 +1,24 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ImageIcon, Sparkles } from 'lucide-react';
+import { ImageIcon, ScanText, Sparkles } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Textarea } from '@/components/ui/textarea';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorAlert } from '@/components/error-alert';
 import { PageHeader } from '@/components/page-header';
 import { useSelectedProject } from '@/components/project-context';
 import { useAsync } from '@/components/use-async';
-import { del, fetchObjectUrl, get, post } from '@/lib/api';
+import { del, fetchObjectUrl, get, patch, post } from '@/lib/api';
 import { localeDisplayName } from '@localehub/contracts/locale';
-import { MAX_MATERIAL_BYTES } from '@localehub/contracts/material';
+import { MAX_MATERIAL_BYTES, isZhOrEnLocale } from '@localehub/contracts/material';
 import { cn } from '@/lib/utils';
 
 interface ProjectDetail {
@@ -26,8 +28,9 @@ interface ProjectDetail {
 }
 
 interface MaterialSegment {
-  source: string;
-  translations: Record<string, string>;
+  zh: string;
+  en: string;
+  translations?: Record<string, string>;
 }
 
 interface MaterialDto {
@@ -41,6 +44,7 @@ interface MaterialDto {
   targetLocales: string[];
   segments: MaterialSegment[] | null;
   provider: string | null;
+  recognizedAt: string | null;
   translatedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -48,7 +52,7 @@ interface MaterialDto {
 }
 
 interface ItemState {
-  status: 'translating' | 'error';
+  status: 'recognizing' | 'translating' | 'error';
   error?: unknown;
 }
 
@@ -109,10 +113,10 @@ function MaterialThumbnail({ path, name }: { path: string; name: string }) {
 }
 
 /**
- * 素材翻译：批量上传图片，按列表展示素材、原文和各目标语言译文。
+ * 素材翻译：批量上传图片，先识别中英文并允许编辑，再以中英文为基准翻译其他目标语言。
  *
- * Uploads and translation results are persisted in `material_assets`; a refresh reloads the same
- * list. No review workflow, translation memory or repository sync is involved.
+ * Uploads, recognized bases and translations are persisted in `material_assets`; a refresh reloads
+ * the same list. No review workflow, translation memory or repository sync is involved.
  */
 export default function MaterialsPage() {
   const { projectId, loading: projectsLoading, error: projectsError } = useSelectedProject();
@@ -126,11 +130,16 @@ export default function MaterialsPage() {
   );
 
   const [materials, setMaterials] = useState<MaterialDto[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<unknown>(null);
   const [uploading, setUploading] = useState(false);
+  const [recognizing, setRecognizing] = useState(false);
   const [translating, setTranslating] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [itemStates, setItemStates] = useState<Record<string, ItemState>>({});
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<MaterialSegment[] | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -144,11 +153,17 @@ export default function MaterialsPage() {
         .map((locale) => locale.code),
     [activeProject],
   );
-  const pendingCount = materials.filter((material) => !material.translatedAt).length;
+  const otherLocales = useMemo(() => targetLocales.filter((code) => !isZhOrEnLocale(code)), [targetLocales]);
+  const selectedMaterials = materials.filter((material) => selectedIds.has(material.id));
+  const recognizeTargets = selectedMaterials.filter((material) => !material.recognizedAt);
+  const translateTargets = selectedMaterials.filter((material) => material.recognizedAt && !material.translatedAt);
+  const allSelected = materials.length > 0 && selectedMaterials.length === materials.length;
+  const busy = uploading || recognizing || translating || savingEdit;
 
   const loadMaterials = useCallback(async () => {
     if (!projectId) {
       setMaterials([]);
+      setSelectedIds(new Set());
       setListLoading(false);
       return;
     }
@@ -158,6 +173,7 @@ export default function MaterialsPage() {
       const rows = await get<MaterialDto[]>(`/projects/${projectId}/materials`);
       if (seq !== loadSeq.current) return;
       setMaterials(rows);
+      setSelectedIds(new Set(rows.map((row) => row.id)));
       setListError(null);
     } catch (err) {
       if (seq === loadSeq.current) setListError(err);
@@ -168,13 +184,29 @@ export default function MaterialsPage() {
 
   useEffect(() => {
     setMaterials([]);
+    setSelectedIds(new Set());
     setItemStates({});
+    setEditingId(null);
+    setEditDraft(null);
     setError(null);
     void loadMaterials();
   }, [loadMaterials]);
 
+  function toggleSelected(id: string, checked: boolean) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll(checked: boolean) {
+    setSelectedIds(checked ? new Set(materials.map((material) => material.id)) : new Set());
+  }
+
   async function chooseFiles(next: File[]): Promise<void> {
-    if (!projectId || !next.length || uploading || translating) return;
+    if (!projectId || !next.length || busy) return;
     setError(null);
     setUploading(true);
     let firstError: unknown = null;
@@ -205,9 +237,40 @@ export default function MaterialsPage() {
     }
   }
 
-  async function translateAll(): Promise<void> {
-    if (!projectId || translating) return;
-    const targets = materials.filter((material) => !material.translatedAt);
+  async function recognizeSelected(): Promise<void> {
+    if (!projectId || recognizing || translating) return;
+    const targets = materials.filter((material) => selectedIds.has(material.id) && !material.recognizedAt);
+    if (!targets.length) return;
+    setError(null);
+    setRecognizing(true);
+    try {
+      for (const material of targets) {
+        setItemStates((current) => ({ ...current, [material.id]: { status: 'recognizing' } }));
+        try {
+          const updated = await post<MaterialDto>(`/projects/${projectId}/materials/${material.id}/recognize`, {});
+          setMaterials((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+          setItemStates((current) => {
+            const next = { ...current };
+            delete next[material.id];
+            return next;
+          });
+        } catch (err) {
+          setItemStates((current) => ({
+            ...current,
+            [material.id]: { status: 'error', error: err },
+          }));
+        }
+      }
+    } finally {
+      setRecognizing(false);
+    }
+  }
+
+  async function translateSelected(): Promise<void> {
+    if (!projectId || recognizing || translating || !otherLocales.length) return;
+    const targets = materials.filter(
+      (material) => selectedIds.has(material.id) && material.recognizedAt && !material.translatedAt,
+    );
     if (!targets.length) return;
     setError(null);
     setTranslating(true);
@@ -234,12 +297,64 @@ export default function MaterialsPage() {
     }
   }
 
+  function startEdit(material: MaterialDto): void {
+    if (!material.recognizedAt || !material.segments || busy) return;
+    setError(null);
+    setEditingId(material.id);
+    setEditDraft(
+      material.segments.map((segment) => ({
+        zh: segment.zh ?? '',
+        en: segment.en ?? '',
+        translations: segment.translations ?? {},
+      })),
+    );
+  }
+
+  function cancelEdit(): void {
+    if (savingEdit) return;
+    setEditingId(null);
+    setEditDraft(null);
+  }
+
+  function updateEditDraft(index: number, field: 'zh' | 'en', value: string): void {
+    setEditDraft((current) =>
+      current ? current.map((segment, at) => (at === index ? { ...segment, [field]: value } : segment)) : current,
+    );
+  }
+
+  async function saveEdit(materialId: string): Promise<void> {
+    if (!projectId || !editDraft || savingEdit) return;
+    setSavingEdit(true);
+    setError(null);
+    try {
+      const updated = await patch<MaterialDto>(`/projects/${projectId}/materials/${materialId}/segments`, {
+        segments: editDraft.map((segment) => ({ zh: segment.zh, en: segment.en })),
+      });
+      setMaterials((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      setEditingId(null);
+      setEditDraft(null);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   async function removeMaterial(id: string): Promise<void> {
-    if (!projectId || translating) return;
+    if (!projectId || busy) return;
     setError(null);
     try {
       await del(`/projects/${projectId}/materials/${id}`);
       setMaterials((current) => current.filter((material) => material.id !== id));
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+      if (editingId === id) {
+        setEditingId(null);
+        setEditDraft(null);
+      }
       setItemStates((current) => {
         const next = { ...current };
         delete next[id];
@@ -251,14 +366,17 @@ export default function MaterialsPage() {
   }
 
   async function clearMaterials(): Promise<void> {
-    if (!projectId || translating || !materials.length) return;
+    if (!projectId || busy || !materials.length) return;
     setError(null);
     try {
       for (const material of materials) {
         await del(`/projects/${projectId}/materials/${material.id}`);
       }
       setMaterials([]);
+      setSelectedIds(new Set());
       setItemStates({});
+      setEditingId(null);
+      setEditDraft(null);
     } catch (err) {
       setError(err);
       await loadMaterials();
@@ -268,7 +386,7 @@ export default function MaterialsPage() {
   if (projectsLoading && !projectId) {
     return (
       <>
-        <PageHeader title="素材翻译" description="批量上传图片素材，识别图片里的文字并翻译成当前项目的目标语言。" />
+        <PageHeader title="素材翻译" description="批量上传图片素材，先识别中英文，再以中英文为基准翻译其他语言。" />
         <Skeleton className="h-64 w-full" />
       </>
     );
@@ -278,7 +396,7 @@ export default function MaterialsPage() {
     <>
       <PageHeader
         title="素材翻译"
-        description="批量上传图片素材，识别图片里的文字并翻译成当前项目的目标语言；复用项目术语库，不需要审核。"
+        description="批量上传图片素材，先识别中英文并允许编辑，再以中英文为基准翻译成当前项目的其他目标语言；复用项目术语库，不需要审核。"
       />
 
       <ErrorAlert error={projectsError ?? detailError ?? listError} />
@@ -300,17 +418,24 @@ export default function MaterialsPage() {
                 <Skeleton className="h-32 w-full" />
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs" data-material-target-locales>
-                    <span className="text-muted-foreground">目标语言：</span>
-                    {targetLocales.length ? (
-                      targetLocales.map((code) => (
-                        <Badge key={code} variant="outline" className="font-mono text-[10px]">
-                          {localeDisplayName(code)}
-                        </Badge>
-                      ))
-                    ) : (
-                      <span className="text-destructive">当前项目还没有目标语言，请先在项目设置里添加语言。</span>
-                    )}
+                  <div className="flex flex-col gap-1.5 text-xs" data-material-target-locales>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted-foreground">基准语言：</span>
+                      <Badge variant="outline">中文</Badge>
+                      <Badge variant="outline">English</Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted-foreground">其他目标语言：</span>
+                      {otherLocales.length ? (
+                        otherLocales.map((code) => (
+                          <Badge key={code} variant="outline" className="font-mono text-[10px]">
+                            {localeDisplayName(code)}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-destructive">当前项目没有中文/英文以外的目标语言，无法继续翻译其他语言。</span>
+                      )}
+                    </div>
                   </div>
 
                   <input
@@ -348,7 +473,7 @@ export default function MaterialsPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={uploading || translating}
+                      disabled={busy}
                       onClick={() => inputRef.current?.click()}
                     >
                       {uploading ? <Spinner data-icon="inline-start" /> : null}
@@ -359,15 +484,38 @@ export default function MaterialsPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
+                      data-material-recognize
+                      disabled={busy || !recognizeTargets.length}
+                      onClick={() => void recognizeSelected()}
+                      title={
+                        recognizeTargets.length
+                          ? `识别已选中的 ${recognizeTargets.length} 张图片为中英文`
+                          : '先勾选待识别的图片'
+                      }
+                    >
+                      {recognizing ? <Spinner data-icon="inline-start" /> : <ScanText data-icon="inline-start" />}
+                      {recognizing ? '识别中…' : `识别${recognizeTargets.length ? `（${recognizeTargets.length}）` : ''}`}
+                    </Button>
+                    <Button
+                      type="button"
                       data-material-translate
-                      disabled={!pendingCount || translating || uploading || !targetLocales.length}
-                      onClick={() => void translateAll()}
+                      disabled={busy || !translateTargets.length || !otherLocales.length}
+                      onClick={() => void translateSelected()}
+                      title={
+                        !otherLocales.length
+                          ? '项目没有中文/英文以外的目标语言'
+                          : translateTargets.length
+                            ? `以中英文为基准翻译已选中的 ${translateTargets.length} 张图片的其他语言`
+                            : '先勾选已识别且尚未翻译其他语言的图片'
+                      }
                     >
                       {translating ? <Spinner data-icon="inline-start" /> : <Sparkles data-icon="inline-start" />}
-                      {translating ? '识别并翻译中…' : `翻译全部${pendingCount ? `（${pendingCount}）` : ''}`}
+                      {translating ? '翻译中…' : `翻译${translateTargets.length ? `（${translateTargets.length}）` : ''}`}
                     </Button>
                     <span className="text-muted-foreground text-xs">
-                      {translating ? '正在逐张读取图片文字并翻译，请稍候…' : '上传和翻译结果会保存到当前项目，刷新页面后仍然保留。'}
+                      {translating
+                        ? '正在逐张翻译其他语言，请稍候…'
+                        : '先勾选素材点「识别」得到可编辑的中英文，再点「翻译」生成其他语言；上传与结果会保存到当前项目。'}
                     </span>
                   </div>
                 </>
@@ -382,14 +530,16 @@ export default function MaterialsPage() {
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle className="text-base">素材列表（{materials.length}）</CardTitle>
-                  <CardDescription>左侧为素材图片，右侧同一行展示识别出的原文和各目标语言译文；结果已保存。</CardDescription>
+                  <CardDescription>
+                    勾选素材后可批量识别或翻译；中英文可编辑，其他语言以中英文为基准翻译。
+                  </CardDescription>
                 </div>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
                   data-material-clear-all
-                  disabled={translating || uploading}
+                  disabled={busy}
                   onClick={() => void clearMaterials()}
                 >
                   清空列表
@@ -400,31 +550,48 @@ export default function MaterialsPage() {
                   <Table data-material-list>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="min-w-52">素材</TableHead>
-                        <TableHead className="min-w-56">
-                          原文
-                          {activeProject ? (
-                            <span className="text-muted-foreground ml-1 font-mono text-[10px]">{activeProject.sourceLocale}</span>
-                          ) : null}
+                        <TableHead className="w-10">
+                          <Checkbox
+                            checked={allSelected ? true : selectedMaterials.length > 0 ? 'indeterminate' : false}
+                            onCheckedChange={(checked) => toggleSelectAll(checked === true)}
+                            disabled={busy}
+                            aria-label="全选素材"
+                            data-material-select-all
+                          />
                         </TableHead>
-                        {targetLocales.map((locale) => (
+                        <TableHead className="min-w-52">素材</TableHead>
+                        <TableHead className="min-w-56">中文</TableHead>
+                        <TableHead className="min-w-56">English</TableHead>
+                        {otherLocales.map((locale) => (
                           <TableHead key={locale} className="min-w-56">
                             {localeDisplayName(locale)}
                             <span className="text-muted-foreground ml-1 font-mono text-[10px]">{locale}</span>
                           </TableHead>
                         ))}
-                        <TableHead className="w-20 text-right">操作</TableHead>
+                        <TableHead className="min-w-28 text-right">操作</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {materials.map((material) => {
                         const state = itemStates[material.id];
+                        const isRecognizing = state?.status === 'recognizing';
                         const isTranslating = state?.status === 'translating';
                         const failed = state?.status === 'error';
+                        const recognized = Boolean(material.recognizedAt);
                         const translated = Boolean(material.translatedAt);
                         const segments = material.segments;
+                        const editing = editingId === material.id && editDraft !== null;
                         return (
                           <TableRow key={material.id} data-material-row={material.id}>
+                            <TableCell className="align-top">
+                              <Checkbox
+                                checked={selectedIds.has(material.id)}
+                                onCheckedChange={(checked) => toggleSelected(material.id, checked === true)}
+                                disabled={busy}
+                                aria-label={`选择 ${material.name}`}
+                                data-material-select={material.id}
+                              />
+                            </TableCell>
                             <TableCell className="max-w-64 align-top whitespace-normal">
                               <div className="flex flex-col gap-1.5">
                                 <MaterialThumbnail path={material.imagePath} name={material.name} />
@@ -433,39 +600,81 @@ export default function MaterialsPage() {
                                 </div>
                                 <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-[10px]">
                                   <span>{formatBytes(material.byteSize)}</span>
-                                  {isTranslating ? (
+                                  {isRecognizing ? (
+                                    <Badge variant="info">识别中…</Badge>
+                                  ) : isTranslating ? (
                                     <Badge variant="info">翻译中…</Badge>
                                   ) : failed ? (
                                     <Badge variant="destructive">失败</Badge>
                                   ) : translated ? (
-                                    <Badge variant="success">已完成</Badge>
+                                    <Badge variant="success">已翻译</Badge>
+                                  ) : recognized ? (
+                                    <Badge variant="info">已识别</Badge>
                                   ) : (
-                                    <Badge variant="muted">待翻译</Badge>
+                                    <Badge variant="muted">待识别</Badge>
                                   )}
-                                  {translated && segments ? <span>· {segments.length} 段</span> : null}
+                                  {segments ? <span>· {segments.length} 段</span> : null}
                                 </div>
                                 {failed ? (
                                   <div className="text-destructive text-xs break-words">{errorMessage(state?.error)}</div>
                                 ) : null}
                               </div>
                             </TableCell>
-                            <TableCell
-                              className="min-w-56 align-top text-sm whitespace-pre-wrap"
-                              data-material-source={material.id}
-                            >
-                              {translated && segments ? (
+                            <TableCell className="min-w-56 align-top text-sm whitespace-pre-wrap" data-material-zh={material.id}>
+                              {editing && editDraft ? (
+                                <div className="flex flex-col gap-2">
+                                  {editDraft.map((segment, index) => (
+                                    <Textarea
+                                      key={index}
+                                      data-material-edit-zh={index}
+                                      value={segment.zh}
+                                      onChange={(event) => updateEditDraft(index, 'zh', event.target.value)}
+                                      rows={2}
+                                      className="min-h-14 text-xs"
+                                      aria-label={`第 ${index + 1} 段中文`}
+                                    />
+                                  ))}
+                                </div>
+                              ) : recognized && segments ? (
                                 segments.length ? (
-                                  segments.map((segment) => segment.source).join('\n')
+                                  segments.map((segment) => segment.zh || '—').join('\n')
                                 ) : (
                                   <span className="text-muted-foreground italic">未识别到文字</span>
                                 )
-                              ) : isTranslating ? (
+                              ) : isRecognizing ? (
                                 <span className="text-muted-foreground text-xs">识别中…</span>
                               ) : (
-                                <span className="text-muted-foreground text-xs">待翻译</span>
+                                <span className="text-muted-foreground text-xs">待识别</span>
                               )}
                             </TableCell>
-                            {targetLocales.map((locale) => (
+                            <TableCell className="min-w-56 align-top text-sm whitespace-pre-wrap" data-material-en={material.id}>
+                              {editing && editDraft ? (
+                                <div className="flex flex-col gap-2">
+                                  {editDraft.map((segment, index) => (
+                                    <Textarea
+                                      key={index}
+                                      data-material-edit-en={index}
+                                      value={segment.en}
+                                      onChange={(event) => updateEditDraft(index, 'en', event.target.value)}
+                                      rows={2}
+                                      className="min-h-14 text-xs"
+                                      aria-label={`第 ${index + 1} 段英文`}
+                                    />
+                                  ))}
+                                </div>
+                              ) : recognized && segments ? (
+                                segments.length ? (
+                                  segments.map((segment) => segment.en || '—').join('\n')
+                                ) : (
+                                  <span className="text-muted-foreground italic">—</span>
+                                )
+                              ) : isRecognizing ? (
+                                <span className="text-muted-foreground text-xs">识别中…</span>
+                              ) : (
+                                <span className="text-muted-foreground text-xs">待识别</span>
+                              )}
+                            </TableCell>
+                            {otherLocales.map((locale) => (
                               <TableCell
                                 key={locale}
                                 className="min-w-56 align-top text-sm whitespace-pre-wrap"
@@ -474,29 +683,69 @@ export default function MaterialsPage() {
                                 {translated && segments ? (
                                   segments.length ? (
                                     segments
-                                      .map((segment) => segment.translations[locale] || '（无译文）')
+                                      .map((segment) => segment.translations?.[locale] || '—')
                                       .join('\n')
                                   ) : (
                                     <span className="text-muted-foreground italic">—</span>
                                   )
                                 ) : isTranslating ? (
                                   <span className="text-muted-foreground text-xs">翻译中…</span>
+                                ) : recognized ? (
+                                  <span className="text-muted-foreground text-xs">待翻译</span>
                                 ) : (
                                   <span className="text-muted-foreground text-xs">—</span>
                                 )}
                               </TableCell>
                             ))}
-                            <TableCell className="text-right align-top">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                data-material-remove={material.id}
-                                disabled={translating || uploading}
-                                onClick={() => void removeMaterial(material.id)}
-                              >
-                                移除
-                              </Button>
+                            <TableCell className="text-right align-top whitespace-nowrap">
+                              {editing ? (
+                                <div className="flex flex-col items-end gap-1">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    data-material-edit-save={material.id}
+                                    disabled={savingEdit}
+                                    onClick={() => void saveEdit(material.id)}
+                                  >
+                                    {savingEdit ? <Spinner data-icon="inline-start" /> : null}
+                                    保存
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    data-material-edit-cancel
+                                    disabled={savingEdit}
+                                    onClick={cancelEdit}
+                                  >
+                                    取消
+                                  </Button>
+                                </div>
+                              ) : (
+                                <div className="flex flex-col items-end gap-1">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    data-material-edit={material.id}
+                                    disabled={busy || !recognized || !segments}
+                                    onClick={() => startEdit(material)}
+                                    title={recognized ? '编辑中英文' : '先识别中英文后再编辑'}
+                                  >
+                                    编辑
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    data-material-remove={material.id}
+                                    disabled={busy}
+                                    onClick={() => void removeMaterial(material.id)}
+                                  >
+                                    移除
+                                  </Button>
+                                </div>
+                              )}
                             </TableCell>
                           </TableRow>
                         );
@@ -510,7 +759,7 @@ export default function MaterialsPage() {
             <EmptyState
               icon={<ImageIcon />}
               title="还没有素材"
-              description="上传图片后会保存在当前项目，并在这里列出原文和译文。"
+              description="上传图片后会保存在当前项目，先识别中英文，再翻译其他语言。"
             />
           )}
         </div>

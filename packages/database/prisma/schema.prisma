@@ -1282,6 +1282,7 @@ model MaterialAsset {
   /// `[{ source, translations: { [locale]: string } }]`; null until translated.
   segments       Json?
   provider       String?
+  recognizedAt   DateTime? @map("recognized_at")
   translatedAt   DateTime? @map("translated_at")
   createdById    String?   @map("created_by_id") @db.Uuid
   createdAt      DateTime  @default(now()) @map("created_at")

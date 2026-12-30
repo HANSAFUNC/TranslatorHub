@@ -465,21 +465,16 @@ describe('translation candidates', () => {
     expect(result.options['item-2']).toEqual(['Go back', 'Return', 'Back']);
   });
 
-  it('sends the image and glossary in one vision call and parses the per-locale segments', async () => {
+  it('recognizes an image into zh/en bases in one vision call', async () => {
     const captured: Captured = {};
     const provider = new PiProvider({
       provider: 'test-provider',
       model: 'test-model',
-      load: async () =>
-        fakeSdk(captured, [
-          '{"segments":[{"source":"立即支付","translations":{"en-US":"Pay now","ja-JP":"今すぐ支払う"}}]}',
-        ]),
+      load: async () => fakeSdk(captured, ['{"segments":[{"zh":"立即支付","en":"Pay now"}]}']),
     });
-    const result = await provider.translateImage({
+    const result = await provider.recognizeImage({
       imageBase64: 'AAAA',
       mimeType: 'image/png',
-      sourceLocale: 'zh-CN',
-      targetLocales: ['en-US', 'ja-JP'],
       glossary: 'For en-US:\n立即支付 => Pay now',
     });
     expect(captured.prompts).toHaveLength(1);
@@ -487,7 +482,32 @@ describe('translation candidates', () => {
     expect(captured.promptOptions?.images).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/png' }]);
     expect(result).toEqual({
       provider: 'pi',
-      segments: [{ source: '立即支付', translations: { 'en-US': 'Pay now', 'ja-JP': '今すぐ支払う' } }],
+      segments: [{ zh: '立即支付', en: 'Pay now' }],
+    });
+  });
+
+  it('translates zh/en bases into other locales in one text call', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () =>
+        fakeSdk(captured, [
+          '{"segments":[{"zh":"立即支付","en":"Pay now","translations":{"ja-JP":"今すぐ支払う"}}]}',
+        ]),
+    });
+    const result = await provider.translateMaterialSegments({
+      segments: [{ zh: '立即支付', en: 'Pay now' }],
+      targetLocales: ['ja-JP'],
+      glossary: 'For ja-JP:\n立即支付 => 今すぐ支払う',
+    });
+    expect(captured.prompts).toHaveLength(1);
+    expect(captured.prompts![0]).toContain('今すぐ支払う');
+    expect(captured.prompts![0]).toContain('Pay now');
+    expect(captured.promptOptions?.images).toBeUndefined();
+    expect(result).toEqual({
+      provider: 'pi',
+      segments: [{ zh: '立即支付', en: 'Pay now', translations: { 'ja-JP': '今すぐ支払う' } }],
     });
   });
 

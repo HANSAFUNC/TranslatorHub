@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { Role, localeTagSchema } from '@localehub/contracts';
 import { z } from 'zod';
@@ -14,8 +14,19 @@ const uploadSchema = z.object({
 });
 
 const translateSchema = z.object({
-  /** Omitted means every active target locale of the project. */
+  /** Omitted means every active target locale other than Chinese/English. */
   targetLocales: z.array(localeTagSchema).max(80).optional(),
+});
+
+const segmentsSchema = z.object({
+  segments: z
+    .array(
+      z.object({
+        zh: z.string().max(10000),
+        en: z.string().max(10000),
+      }),
+    )
+    .max(2000),
 });
 
 @Controller('projects/:projectId/materials')
@@ -37,6 +48,16 @@ export class MaterialsController {
     return this.materials.upload(actor, projectId, body);
   }
 
+  @Post(':materialId/recognize')
+  @RequireRole(Role.TRANSLATOR)
+  async recognize(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Param('materialId') materialId: string,
+  ) {
+    return this.materials.recognize(actor, projectId, materialId);
+  }
+
   @Post(':materialId/translate')
   @RequireRole(Role.TRANSLATOR)
   async translate(
@@ -46,6 +67,17 @@ export class MaterialsController {
     @Body(zodBody(translateSchema)) body: z.infer<typeof translateSchema>,
   ) {
     return this.materials.translate(actor, projectId, materialId, body);
+  }
+
+  @Patch(':materialId/segments')
+  @RequireRole(Role.TRANSLATOR)
+  async updateSegments(
+    @Actor() actor: ActorContext,
+    @Param('projectId') projectId: string,
+    @Param('materialId') materialId: string,
+    @Body(zodBody(segmentsSchema)) body: z.infer<typeof segmentsSchema>,
+  ) {
+    return this.materials.updateSegments(actor, projectId, materialId, body);
   }
 
   @RawResponse()
