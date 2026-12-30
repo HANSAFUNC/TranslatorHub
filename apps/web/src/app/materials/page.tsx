@@ -138,6 +138,7 @@ export default function MaterialsPage() {
   const [translating, setTranslating] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [itemStates, setItemStates] = useState<Record<string, ItemState>>({});
+  const [editedIds, setEditedIds] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<MaterialSegment[] | null>(null);
   const [focusEdit, setFocusEdit] = useState<{ field: 'zh' | 'en'; index: number } | null>(null);
@@ -187,6 +188,7 @@ export default function MaterialsPage() {
     setMaterials([]);
     setSelectedIds(new Set());
     setItemStates({});
+    setEditedIds(new Set());
     setEditingId(null);
     setEditDraft(null);
     setFocusEdit(null);
@@ -275,6 +277,35 @@ export default function MaterialsPage() {
     }
   }
 
+  async function translateOne(material: MaterialDto): Promise<void> {
+    if (!projectId || translating || recognizing || !material.recognizedAt || material.translatedAt) return;
+    setError(null);
+    setTranslating(true);
+    setItemStates((current) => ({ ...current, [material.id]: { status: 'translating' } }));
+    try {
+      const updated = await post<MaterialDto>(`/projects/${projectId}/materials/${material.id}/translate`, {});
+      setMaterials((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      setEditedIds((current) => {
+        if (!current.has(updated.id)) return current;
+        const next = new Set(current);
+        next.delete(updated.id);
+        return next;
+      });
+      setItemStates((current) => {
+        const next = { ...current };
+        delete next[material.id];
+        return next;
+      });
+    } catch (err) {
+      setItemStates((current) => ({
+        ...current,
+        [material.id]: { status: 'error', error: err },
+      }));
+    } finally {
+      setTranslating(false);
+    }
+  }
+
   async function translateSelected(): Promise<void> {
     if (!projectId || recognizing || translating || !otherLocales.length) return;
     const targets = materials.filter(
@@ -345,6 +376,7 @@ export default function MaterialsPage() {
         segments: editDraft.map((segment) => ({ zh: segment.zh, en: segment.en })),
       });
       setMaterials((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      setEditedIds((current) => new Set(current).add(updated.id));
       setEditingId(null);
       setEditDraft(null);
       setFocusEdit(null);
@@ -362,6 +394,12 @@ export default function MaterialsPage() {
       await del(`/projects/${projectId}/materials/${id}`);
       setMaterials((current) => current.filter((material) => material.id !== id));
       setSelectedIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+      setEditedIds((current) => {
+        if (!current.has(id)) return current;
         const next = new Set(current);
         next.delete(id);
         return next;
@@ -390,6 +428,7 @@ export default function MaterialsPage() {
       }
       setMaterials([]);
       setSelectedIds(new Set());
+      setEditedIds(new Set());
       setItemStates({});
       setEditingId(null);
       setEditDraft(null);
@@ -768,6 +807,19 @@ export default function MaterialsPage() {
                                 </div>
                               ) : (
                                 <div className="flex flex-col items-end gap-1">
+                                  {recognized && !translated && segments && otherLocales.length ? (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      data-material-translate-row={material.id}
+                                      disabled={busy}
+                                      onClick={() => void translateOne(material)}
+                                      title="以当前中英文为基准翻译其他语言"
+                                    >
+                                      {editedIds.has(material.id) ? '重新翻译' : '翻译'}
+                                    </Button>
+                                  ) : null}
                                   <Button
                                     type="button"
                                     variant="outline"
