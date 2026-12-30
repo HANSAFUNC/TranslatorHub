@@ -4408,7 +4408,7 @@ Web 镜像 `8a3c0a67d056`。无头 Chrome 在 Screen coverage 项目临时加日
 ### 1.138 UI 页面与其他 AI 翻译：其他语言以中英对照为基准
 
 用户要求：「UI页面的翻译也是 所有都以中英对照来翻译到其他语言」。
-- AI 翻译核心（`scroll` 到所有走 `AiService.draftTranslations` 的入口）：`POST /ai/translate`（含 `batch: true`
+- AI 翻译核心（所有走 `AiService.draftTranslations` 的入口）：`POST /ai/translate`（含 `batch: true`
   与 UI 页面行内 AI 翻译、待翻译队列）、`POST /ai/translate-missing`、MCP `translate_entries`。目标语言不是中文/
   英文（`isZhOrEnLocale` 判断 zh-* / en-*）时，在同一事务里读取该 Key 的中文与英文文本作为「中英对照」基准：
   来源语言为中文/英文时使用 `source`，另一语言取项目对应 zh / en 目标语言的最新非空译文（`baseLanguage` 识别，
