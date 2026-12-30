@@ -4405,6 +4405,25 @@ Web 镜像 `8a3c0a67d056`。无头 Chrome 在 Screen coverage 项目临时加日
 点击后重新调用翻译接口，行恢复「已翻译」、行内「重新翻译」按钮消失；顶部批量翻译也同步变为可用，0 pageerror；
 测试素材已清空、临时日语语言已移除。
 
+### 1.138 UI 页面与其他 AI 翻译：其他语言以中英对照为基准
+
+用户要求：「UI页面的翻译也是 所有都以中英对照来翻译到其他语言」。
+- AI 翻译核心（`scroll` 到所有走 `AiService.draftTranslations` 的入口）：`POST /ai/translate`（含 `batch: true`
+  与 UI 页面行内 AI 翻译、待翻译队列）、`POST /ai/translate-missing`、MCP `translate_entries`。目标语言不是中文/
+  英文（`isZhOrEnLocale` 判断 zh-* / en-*）时，在同一事务里读取该 Key 的中文与英文文本作为「中英对照」基准：
+  来源语言为中文/英文时使用 `source`，另一语言取项目对应 zh / en 目标语言的最新非空译文（`baseLanguage` 识别，
+  覆盖 zh-Hans / zh-CN、en-US 等）。缺任意一侧时退回原 source-only 行为，不阻塞翻译。
+- 提示词：`translationOptionsPrompt` 增加 `bilingual: { chinese, english }`，system 要求以中英对照为基准并优先
+  术语库，user 增加 `Bilingual reference (Chinese / English)`；`translationBatchPrompt` 条目增加
+  `chineseReference` / `englishReference`；`PiProvider.translate` / `translateOptions` / `translateOptionsBatch`
+  全链路透传；素材翻译的两阶段流程保持不变（本身以可编辑 zh/en 为基准）。
+- 未改前端、接口契约或数据库。
+
+**验证**：单元 **807**（+3：单个/批量提示词包含中英参照、PiProvider 透传）；typecheck、lint、API build 通过；
+本地部署 API 镜像 `436d90f498bb`。接口实测 Screen coverage 项目临时加 ja-JP，将 `course.title` 的英文改为
+`Welcome to the course` 后调用 `POST /ai/translate` 翻 ja-JP，返回 `コースへようこそ`（按英文参照翻译而非
+`源文 course.title`），随后恢复英文原值 `Course Title` 与 `PENDING_REVIEW` 状态并移除临时语言，0 error。
+
 ## 附：最终验证记录（本文件写入后重跑）
 
 | 命令                                             | 结果                                    |

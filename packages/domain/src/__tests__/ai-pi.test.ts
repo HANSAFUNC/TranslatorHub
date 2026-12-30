@@ -411,6 +411,25 @@ describe('translation candidates', () => {
     expect(captured.prompts![0]).toContain('Checkout => お会計');
   });
 
+  it('passes the Chinese/English bilingual reference into the translation prompt', async () => {
+    const captured: Captured = {};
+    const provider = new PiProvider({
+      provider: 'test-provider',
+      model: 'test-model',
+      load: async () => fakeSdk(captured, ['["今すぐ支払う","支払う","決済"]']),
+    });
+    await provider.translateOptions({
+      text: '立即支付',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'ja-JP',
+      count: 3,
+      style: style('default'),
+      bilingual: { chinese: '立即支付', english: 'Pay now' },
+    });
+    expect(captured.prompts![0]).toContain('Chinese: 立即支付');
+    expect(captured.prompts![0]).toContain('English: Pay now');
+  });
+
   it('puts the project\'s fixed control conditions into the prompt, on the first call and the follow-up', async () => {
     const captured: Captured = {};
     const sdk = fakeSdk(captured, ['["Go learn"]', '["Start learning", "Begin now"]']);

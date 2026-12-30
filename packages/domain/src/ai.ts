@@ -8,6 +8,7 @@ import {
   MIN_TRANSLATION_OPTIONS,
   Role,
   CONTROL_CATEGORY_IDS,
+  baseLanguage,
   canonicalizeLocaleTag,
   categoryConditionLines,
   classifyControlCategory,
@@ -30,6 +31,7 @@ import {
   translationTopUpPrompt,
   type AiModelChoice,
   type AiModelList,
+  type BilingualReference,
   type AiModelOption,
   type ControlCategory,
   type MaterialBaseSegment,
@@ -125,6 +127,8 @@ export interface AiProvider {
     conditions?: readonly string[];
     /** Same-source lines from the organisation's translation memory, offered as reference. */
     memory?: readonly string[];
+    /** Chinese and English pair as parallel references for another target language. */
+    bilingual?: BilingualReference | null;
   }): Promise<{ text: string; provider: string; confidence: number }>;
   /**
    * Several ways to say the same thing, in one call.
@@ -145,6 +149,8 @@ export interface AiProvider {
     conditions?: readonly string[];
     /** Same-source lines from the organisation's translation memory, offered as reference. */
     memory?: readonly string[];
+    /** Chinese and English pair as parallel references for another target language. */
+    bilingual?: BilingualReference | null;
   }): Promise<{ options: string[]; provider: string }>;
   /**
    * Translate several strings in one model call. Each item keeps its own locale, requirements,
@@ -162,6 +168,7 @@ export interface AiProvider {
       glossary?: string;
       conditions?: readonly string[];
       memory?: readonly string[];
+      bilingual?: BilingualReference | null;
     }[];
   }): Promise<{ options: Record<string, string[]>; provider: string }>;
   /** Read the visible text in one image into editable Chinese and English base segments. */
@@ -496,13 +503,21 @@ export class PiProvider implements AiProvider {
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
     conditions?: readonly string[];
     memory?: readonly string[];
+    bilingual?: BilingualReference | null;
   }) {
     const glossary = formatGlossary(input.glossary ?? []);
     const text = await this.complete(
       'You are a professional software localisation engine. Return only the translated string, preserving every placeholder and markup token exactly.' +
+        (input.bilingual
+          ? ' Use both the Chinese and English reference texts as the basis for the translation; keep their shared meaning and prefer the glossary terminology when they differ in wording.'
+          : '') +
         (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : '') +
         (input.memory?.length ? ` Translation memory (previously approved; prefer when it fits): ${input.memory.join(' | ')}` : ''),
-      `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n${glossary ? `Glossary:\n${glossary}\n` : ''}\n${input.text}`,
+      `Source (${input.sourceLocale}) -> Target (${input.targetLocale})\n${glossary ? `Glossary:\n${glossary}\n` : ''}${
+        input.bilingual
+          ? `Bilingual reference (Chinese / English):\nChinese: ${input.bilingual.chinese}\nEnglish: ${input.bilingual.english}\n`
+          : ''
+      }\n${input.text}`,
     );
     return { text, provider: this.id, confidence: 0.75 };
   }
@@ -525,6 +540,7 @@ export class PiProvider implements AiProvider {
     glossary?: { term: string; translation: string; caseSensitive?: boolean; forbidden?: string[] }[];
     conditions?: readonly string[];
     memory?: readonly string[];
+    bilingual?: BilingualReference | null;
   }): Promise<{ options: string[]; provider: string }> {
     const glossary = formatGlossary(input.glossary ?? []);
     const ask = { ...input, glossary };
@@ -553,6 +569,7 @@ export class PiProvider implements AiProvider {
         glossary: input.glossary,
         conditions: input.conditions,
         memory: input.memory,
+        bilingual: input.bilingual,
       });
       if (single.text) options = [single.text];
     }
@@ -571,6 +588,7 @@ export class PiProvider implements AiProvider {
       glossary?: string;
       conditions?: readonly string[];
       memory?: readonly string[];
+      bilingual?: BilingualReference | null;
     }[];
   }): Promise<{ options: Record<string, string[]>; provider: string }> {
     if (!input.items.length) return { options: {}, provider: this.id };
@@ -586,6 +604,7 @@ export class PiProvider implements AiProvider {
         glossary: item.glossary,
         conditions: item.conditions,
         memory: item.memory,
+        bilingual: item.bilingual,
       })),
     });
     const raw = await this.complete(prompt.system, prompt.user);
@@ -991,6 +1010,8 @@ export class AiService {
       conditions: string[];
       /** Exact same-source translation from the organisation's memory, when there is one. */
       memory: { id: string; targetText: string } | null;
+      /** Chinese/English pair used as parallel references for non-zh/en target languages. */
+      bilingual: BilingualReference | null;
     }
 
     // Read, model, write — three separate transactions, and the middle one is deliberately outside any.
@@ -1002,7 +1023,11 @@ export class AiService {
     const context = await this.tenant.withOrganization(actor.organizationId, async (tx) => {
       const project = await tx.project.findUniqueOrThrow({
         where: { id: projectId },
-        select: { sourceLocale: true, aiPolicy: true },
+        select: {
+          sourceLocale: true,
+          aiPolicy: true,
+          locales: { where: { status: 'ACTIVE' }, select: { code: true } },
+        },
       });
       // The standing per-category conditions are a project setting: applied to every request, and
       // read here in the same transaction as the keys so a save mid-request cannot half-apply.
@@ -1039,6 +1064,7 @@ export class AiService {
               sourceVersionId: entry.key.sourceVersions[0]?.id ?? null,
               conditions: [],
               memory: null,
+              bilingual: null,
             });
           }
         }
@@ -1078,7 +1104,37 @@ export class AiService {
               sourceVersionId: row.sourceVersions[0]?.id ?? null,
               conditions: [],
               memory: null,
+              bilingual: null,
             });
+          }
+        }
+      }
+
+      // For languages other than Chinese/English, offer the same key's Chinese and English texts as
+      // a bilingual reference. Read in the same transaction as the strings, so the reference cannot
+      // come from a different revision of the project.
+      const zhByKey = new Map<string, string>();
+      const enByKey = new Map<string, string>();
+      if (targets.some((target) => !isZhOrEnLocale(target.locale)) && targets.length) {
+        const keyIds = [...new Set(targets.map((target) => target.keyId))];
+        const referenceCodes = project.locales
+          .map((locale) => locale.code)
+          .filter((code) => baseLanguage(code) === 'zh' || baseLanguage(code) === 'en');
+        if (referenceCodes.length) {
+          const referenceRows = await tx.translationEntry.findMany({
+            where: {
+              projectId,
+              keyId: { in: keyIds },
+              localeCode: { in: referenceCodes },
+              value: { not: '' },
+            },
+            select: { keyId: true, localeCode: true, value: true },
+            orderBy: { updatedAt: 'desc' },
+          });
+          for (const row of referenceRows) {
+            const language = baseLanguage(row.localeCode);
+            if (language === 'zh' && !zhByKey.has(row.keyId)) zhByKey.set(row.keyId, row.value);
+            if (language === 'en' && !enByKey.has(row.keyId)) enByKey.set(row.keyId, row.value);
           }
         }
       }
@@ -1104,7 +1160,16 @@ export class AiService {
         const conditions = categoryConditionLines(aiPolicy, categories);
         const rule = ruleIndex.get(`${target.namespace}\u0000${target.key}`);
         if (rule) conditions.push(rule);
-        return { ...target, conditions, memory };
+        const sourceLanguage = baseLanguage(project.sourceLocale);
+        const chineseReference =
+          sourceLanguage === 'zh' ? target.source : (zhByKey.get(target.keyId) ?? '');
+        const englishReference =
+          sourceLanguage === 'en' ? target.source : (enByKey.get(target.keyId) ?? '');
+        const bilingual =
+          !isZhOrEnLocale(target.locale) && chineseReference.trim() && englishReference.trim()
+            ? { chinese: chineseReference, english: englishReference }
+            : null;
+        return { ...target, conditions, memory, bilingual };
       });
       const kept = categoryFilter
         ? annotated.filter((target) => inCategories(categoryIndex!, categoryFilter, target))
@@ -1171,6 +1236,7 @@ export class AiService {
               glossary: formatGlossary(glossaryFor(target.locale)),
               conditions: target.conditions,
               memory: target.memory ? [`${target.source} => ${target.memory.targetText}`] : undefined,
+              bilingual: target.bilingual,
             })),
           });
           batchOptions = result.options;
@@ -1251,6 +1317,7 @@ export class AiService {
             style,
             conditions: target.conditions,
             memory: target.memory ? [`${target.source} => ${target.memory.targetText}`] : undefined,
+            bilingual: target.bilingual,
             glossary: glossaryFor(target.locale),
           }));
         } catch (error) {

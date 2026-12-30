@@ -123,6 +123,21 @@ describe('translationOptionsPrompt', () => {
     expect(user).toContain('Checkout => お会計');
   });
 
+  it('puts Chinese and English references into the prompt for other target languages', () => {
+    const { system, user } = translationOptionsPrompt({
+      text: '立即支付',
+      sourceLocale: 'zh-CN',
+      targetLocale: 'ja-JP',
+      count: 3,
+      style: resolveTranslationStyle('default')!,
+      glossary: '',
+      bilingual: { chinese: '立即支付', english: 'Pay now' },
+    });
+    expect(system).toContain('Chinese and English reference');
+    expect(user).toContain('Chinese: 立即支付');
+    expect(user).toContain('English: Pay now');
+  });
+
   it('includes the project\'s fixed control conditions alongside the style', () => {
     const { system } = translationOptionsPrompt({
       text: '去学习',
@@ -170,6 +185,25 @@ describe('translationBatchPrompt and parseTranslationBatch', () => {
     expect(user).toContain('不超过 8 个字');
     expect(user).toContain('キャンセル');
     expect(user).toContain('确定 => Confirm');
+  });
+
+  it('passes chineseReference and englishReference for an item into the batch prompt', () => {
+    const { system, user } = translationBatchPrompt({
+      style: resolveTranslationStyle('default')!,
+      items: [
+        {
+          id: 'item-1',
+          sourceLocale: 'zh-CN',
+          targetLocale: 'ja-JP',
+          source: '立即支付',
+          count: 3,
+          bilingual: { chinese: '立即支付', english: 'Pay now' },
+        },
+      ],
+    });
+    expect(system).toContain('chineseReference and englishReference');
+    expect(user).toContain('chineseReference');
+    expect(user).toContain('Pay now');
   });
 
   it('reads the JSON map, filters placeholders per item and ignores missing ids', () => {

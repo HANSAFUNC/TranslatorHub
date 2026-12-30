@@ -181,6 +181,12 @@ export function parseTranslationOptions(
  * in one place, and three round trips to an agent runtime cost three times as much for a worse spread
  * (each call sees only its own idea).
  */
+/** The editable Chinese and English pair used as parallel references for other target languages. */
+export interface BilingualReference {
+  chinese: string;
+  english: string;
+}
+
 export function translationOptionsPrompt(input: {
   text: string;
   sourceLocale: string;
@@ -200,6 +206,8 @@ export function translationOptionsPrompt(input: {
    * when it still fits, not copy blindly (context or product version can differ).
    */
   memory?: readonly string[];
+  /** Chinese and English pair as parallel references when translating into another language. */
+  bilingual?: BilingualReference | null;
 }): { system: string; user: string } {
   const system =
     'You are a professional software localisation engine. ' +
@@ -208,6 +216,9 @@ export function translationOptionsPrompt(input: {
     'Every candidate must preserve every placeholder and markup token exactly as it appears in the source ' +
     '(%s, %1$s, {name}, {{name}}, <b>…</b>), and no candidate may repeat another. ' +
     'Candidates should differ in wording, not in meaning.' +
+    (input.bilingual
+      ? ' Use both the Chinese and English reference texts as the basis for the translation; keep their shared meaning and prefer the glossary terminology when they differ in wording.'
+      : '') +
     (input.style.instruction ? ` Style: ${input.style.instruction}` : '') +
     (input.conditions?.length ? ` Requirements: ${input.conditions.join(' ')}` : '');
   const user =
@@ -216,6 +227,9 @@ export function translationOptionsPrompt(input: {
       ? `Translation memory (previously approved; prefer this wording when it fits):\n${input.memory.join('\n')}\n`
       : '') +
     (input.glossary ? `Glossary:\n${input.glossary}\n` : '') +
+    (input.bilingual
+      ? `Bilingual reference (Chinese / English):\nChinese: ${input.bilingual.chinese}\nEnglish: ${input.bilingual.english}\n`
+      : '') +
     `\nThe string to translate:\n${input.text}`;
   return { system, user };
 }
@@ -231,6 +245,8 @@ export interface TranslationBatchPromptItem {
   glossary?: string;
   conditions?: readonly string[];
   memory?: readonly string[];
+  /** Present when this item is being translated into a language other than Chinese/English. */
+  bilingual?: BilingualReference | null;
 }
 
 /**
@@ -244,11 +260,15 @@ export function translationBatchPrompt(input: {
   style: ResolvedTranslationStyle;
   items: readonly TranslationBatchPromptItem[];
 }): { system: string; user: string } {
+  const hasBilingual = input.items.some((item) => Boolean(item.bilingual?.chinese && item.bilingual?.english));
   const system =
     'You are a professional software localisation engine. ' +
     'Translate every item in the JSON array below and return one JSON object mapping each item id to an array of exactly the requested number of candidate translations. ' +
     'Return JSON only — no prose, no numbering, no markdown fences. ' +
     "Apply each item's own sourceLocale, targetLocale, requirements, memory and glossary only to that item. " +
+    (hasBilingual
+      ? 'For any item with both chineseReference and englishReference, use both the Chinese and English references as the basis for that translation, keep their shared meaning and prefer the glossary terminology. '
+      : '') +
     'Every candidate must preserve every placeholder and markup token exactly as it appears in that item\'s source ' +
     '(%s, %1$s, {name}, {{name}}, <b>…</b>), and no candidate for one item may repeat another. ' +
     'Candidates for an item should differ in wording, not in meaning.' +
@@ -263,6 +283,9 @@ export function translationBatchPrompt(input: {
     ...(item.conditions?.length ? { requirements: item.conditions } : {}),
     ...(item.memory?.length ? { memory: item.memory } : {}),
     ...(item.glossary ? { glossary: item.glossary } : {}),
+    ...(item.bilingual?.chinese && item.bilingual?.english
+      ? { chineseReference: item.bilingual.chinese, englishReference: item.bilingual.english }
+      : {}),
   }));
   const user = `Items:\n${JSON.stringify(items, null, 2)}\n\nReturn one JSON object: {"<id>": ["candidate 1", "candidate 2", "candidate 3"], ...}`;
   return { system, user };
@@ -304,6 +327,7 @@ export function translationTopUpPrompt(input: {
   glossary: string;
   conditions?: readonly string[];
   memory?: readonly string[];
+  bilingual?: BilingualReference | null;
   already: readonly string[];
 }): { system: string; user: string } {
   const { system, user } = translationOptionsPrompt(input);
